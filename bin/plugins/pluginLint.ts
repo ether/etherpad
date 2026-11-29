@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import semver from 'semver';
 
 // File names ESLint 9 reads as a flat config.
 export const FLAT_CONFIG_NAMES = [
@@ -43,24 +44,32 @@ export type EslintConfigResult = {
   removed: string[],
   // True when eslint.config.mjs was (or would be) written from the template.
   wroteFlatConfig: boolean,
+  // True when the plugin lints with a flat config afterwards, so it needs at
+  // least FLAT_CONFIG_DEV_DEPS. False while a customised legacy config waits
+  // to be migrated by hand: moving that plugin to ESLint 9 would stop it
+  // reading its own config.
+  usesFlatConfig: boolean,
 };
 
 const normalize = (s: string) => s.replace(/\r\n/g, '\n').trim();
 
 // Make sure the plugin uses an ESLint flat config:
-// - a plugin that already has one keeps it, and any leftover legacy config is
-//   removed because ESLint 9 ignores it;
+// - a plugin that already has one keeps it, and a leftover stock legacy config
+//   is removed because ESLint 9 ignores it;
 // - a plugin with only the stock legacy config, or none at all, gets
 //   lib/eslint.config.mjs;
-// - a customised legacy config is left alone with a warning.
-// The caller bumps the ESLint devDependencies when wroteFlatConfig is true.
+// - a customised legacy config is never removed, only warned about.
+// The caller raises the ESLint devDependencies when usesFlatConfig is true.
 export const syncEslintConfig = (
     pluginPath: string, flatTemplate: string, autoFix: boolean, logger: Logger,
 ): EslintConfigResult => {
   const exists = (f: string) => fs.existsSync(path.join(pluginPath, f));
   const flat = FLAT_CONFIG_NAMES.filter(exists);
   const legacy = LEGACY_CONFIG_NAMES.filter(exists);
-  const result: EslintConfigResult = {removed: [], wroteFlatConfig: false};
+  const custom = legacy.filter((f) => normalize(
+      fs.readFileSync(path.join(pluginPath, f), 'utf8')) !== normalize(STOCK_LEGACY_CONFIG));
+  const stock = legacy.filter((f) => !custom.includes(f));
+  const result: EslintConfigResult = {removed: [], wroteFlatConfig: false, usesFlatConfig: false};
 
   const remove = (f: string, why: string) => {
     logger.warn(`${f} ${why}; ${autoFix ? 'removing it' : 'please remove it'}`);
@@ -69,23 +78,43 @@ export const syncEslintConfig = (
   };
 
   if (flat.length > 0) {
-    for (const f of legacy) remove(f, `is ignored because ${flat[0]} exists`);
+    for (const f of stock) remove(f, `is the stock legacy ESLint config and ${flat[0]} exists`);
+    if (custom.length > 0) {
+      logger.warn(`${custom.join(', ')} is a customised legacy ESLint config that ESLint 9 ` +
+                  `ignores; move any rules it still needs into ${flat[0]} and delete it by hand`);
+    }
+    result.usesFlatConfig = true;
     return result;
   }
 
-  const custom = legacy.filter((f) => normalize(
-      fs.readFileSync(path.join(pluginPath, f), 'utf8')) !== normalize(STOCK_LEGACY_CONFIG));
   if (custom.length > 0) {
     logger.warn(`${custom.join(', ')} is a customised legacy ESLint config; ` +
                 'move it to eslint.config.mjs by hand (ESLint 9 ignores it)');
     return result;
   }
 
-  for (const f of legacy) remove(f, 'is the stock legacy ESLint config');
+  for (const f of stock) remove(f, 'is the stock legacy ESLint config');
   logger.warn(`eslint.config.mjs not found; ${autoFix ? 'adding' : 'please add'} the template copy`);
   if (autoFix) fs.writeFileSync(path.join(pluginPath, 'eslint.config.mjs'), flatTemplate);
   result.wroteFlatConfig = true;
+  result.usesFlatConfig = true;
   return result;
+};
+
+// The devDependencies a flat-config plugin is missing or has below
+// FLAT_CONFIG_DEV_DEPS. Ranges that are not valid semver are left alone.
+export const flatConfigDevDepBumps = (devDeps: {[pkg: string]: string} = {}) => {
+  const want: {[pkg: string]: string} = {};
+  for (const [pkg, ver] of Object.entries(FLAT_CONFIG_DEV_DEPS)) {
+    const got = devDeps[pkg];
+    if (got == null) {
+      want[pkg] = ver;
+    } else if (semver.validRange(got) != null &&
+               semver.lt(semver.minVersion(got)!, semver.minVersion(ver)!)) {
+      want[pkg] = ver;
+    }
+  }
+  return want;
 };
 
 // Plugin CI takes its pnpm version from core's package.json, so a plugin's own

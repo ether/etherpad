@@ -71,10 +71,11 @@ checkPlugin does not bump the plugin version; the plugin's `npmpublish.yml`
 does that when the push lands.
 
 Plugins lint with ESLint 9 and a flat config. checkPlugin keeps a plugin's own
-`eslint.config.*`, deletes a leftover `.eslintrc.*` next to it (ESLint 9
-ignores those), and moves a plugin that only has the stock `.eslintrc.cjs`, or
-no config at all, to `lib/eslint.config.mjs`. A customised `.eslintrc.*` gets a
-warning and has to be migrated by hand.
+`eslint.config.*`, deletes a leftover stock `.eslintrc.cjs` next to it (ESLint 9
+ignores it), and moves a plugin that only has the stock `.eslintrc.cjs`, or no
+config at all, to `lib/eslint.config.mjs`. A plugin on a flat config gets at
+least eslint 9 and eslint-config-etherpad 5.0.4. A customised `.eslintrc.*` is
+never deleted: it gets a warning and has to be migrated by hand.
 
 Every workflow template gets pnpm from core's `packageManager` field, so plugin
 CI runs the same pnpm as core and no template sets a pnpm `version:`. A

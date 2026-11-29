@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-  STOCK_LEGACY_CONFIG, dropPnpmPin, syncEslintConfig,
+  STOCK_LEGACY_CONFIG, dropPnpmPin, flatConfigDevDepBumps, syncEslintConfig,
 } from '../../../../bin/plugins/pluginLint';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
@@ -114,7 +114,7 @@ describe(`${__filename} templates`, function () {
     fs.writeFileSync(path.join(dir, 'eslint.config.mjs'), 'export default [];\n');
     fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), STOCK_LEGACY_CONFIG);
     const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
-    assert.deepEqual(res, {removed: ['.eslintrc.cjs'], wroteFlatConfig: false});
+    assert.deepEqual(res, {removed: ['.eslintrc.cjs'], wroteFlatConfig: false, usesFlatConfig: true});
     assert.equal(fs.readFileSync(path.join(dir, 'eslint.config.mjs'), 'utf8'),
         'export default [];\n');
     assert.equal(fs.existsSync(path.join(dir, '.eslintrc.cjs')), false);
@@ -123,7 +123,7 @@ describe(`${__filename} templates`, function () {
   it('moves a stock legacy config to the flat config', function () {
     fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), STOCK_LEGACY_CONFIG);
     const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
-    assert.deepEqual(res, {removed: ['.eslintrc.cjs'], wroteFlatConfig: true});
+    assert.deepEqual(res, {removed: ['.eslintrc.cjs'], wroteFlatConfig: true, usesFlatConfig: true});
     assert.equal(fs.readFileSync(path.join(dir, 'eslint.config.mjs'), 'utf8'),
         read('eslint.config.mjs'));
     assert.equal(fs.existsSync(path.join(dir, '.eslintrc.cjs')), false);
@@ -131,7 +131,7 @@ describe(`${__filename} templates`, function () {
 
   it('adds the flat config to a plugin with no ESLint config', function () {
     const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
-    assert.deepEqual(res, {removed: [], wroteFlatConfig: true});
+    assert.deepEqual(res, {removed: [], wroteFlatConfig: true, usesFlatConfig: true});
     assert.deepEqual(fs.readdirSync(dir), ['eslint.config.mjs']);
   });
 
@@ -139,8 +139,28 @@ describe(`${__filename} templates`, function () {
     const custom = `${STOCK_LEGACY_CONFIG}module.exports.rules = {};\n`;
     fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), custom);
     const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
-    assert.deepEqual(res, {removed: [], wroteFlatConfig: false});
+    // Not on a flat config, so the caller must not move it to ESLint 9.
+    assert.deepEqual(res, {removed: [], wroteFlatConfig: false, usesFlatConfig: false});
     assert.deepEqual(fs.readdirSync(dir), ['.eslintrc.cjs']);
+  });
+
+  it('keeps a customised legacy config next to a flat config', function () {
+    const custom = `${STOCK_LEGACY_CONFIG}module.exports.rules = {};\n`;
+    fs.writeFileSync(path.join(dir, 'eslint.config.mjs'), 'export default [];\n');
+    fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), custom);
+    const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
+    assert.deepEqual(res, {removed: [], wroteFlatConfig: false, usesFlatConfig: true});
+    assert.equal(fs.readFileSync(path.join(dir, '.eslintrc.cjs'), 'utf8'), custom);
+  });
+
+  it('raises ESLint to 9 for a flat config but keeps newer pins', function () {
+    assert.deepEqual(flatConfigDevDepBumps({'eslint': '^8.57.1'}),
+        {'eslint': '^9.39.5', 'eslint-config-etherpad': '^5.0.4'});
+    assert.deepEqual(flatConfigDevDepBumps({
+      'eslint': '^10.15.0', 'eslint-config-etherpad': '^5.0.4',
+    }), {});
+    assert.deepEqual(flatConfigDevDepBumps(undefined),
+        {'eslint': '^9.39.5', 'eslint-config-etherpad': '^5.0.4'});
   });
 
   it('changes nothing without autofix', function () {
