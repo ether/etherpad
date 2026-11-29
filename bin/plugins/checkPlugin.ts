@@ -21,6 +21,7 @@ import childProcess from 'node:child_process';
 import log4js from 'log4js';
 import path from 'node:path';
 import semver from "semver";
+import {dropPnpmPin, flatConfigDevDepBumps, syncEslintConfig} from './pluginLint';
 
 // Template files that some plugins deliberately customise. checkPlugin leaves
 // these alone instead of overwriting them with the copy in bin/plugins/lib/.
@@ -44,8 +45,8 @@ const KEEP_FILES: {[plugin: string]: string[]} = {
   ep_who_did_what: ['.github/workflows/frontend-tests.yml', '.github/workflows/backend-tests.yml'],
   // Installs ep_file_menu_toolbar, whose Edit menu this plugin extends.
   ep_copy_paste_select_all: ['.github/workflows/frontend-tests.yml'],
-  // Runs core from the workspace root and pins pnpm via packageManager.
-  ep_dynamic_default_content: ['.github/workflows/frontend-tests.yml', '.github/workflows/lint.yml'],
+  // Runs core from the workspace root.
+  ep_dynamic_default_content: ['.github/workflows/frontend-tests.yml'],
   // Builds the admin SPA for the /admin access specs.
   ep_openid_connect: ['.github/workflows/backend-tests.yml'],
 };
@@ -246,11 +247,9 @@ log4js.configure({
     const parsedPackageJSON = JSON.parse(packageJSON);
 
     await updateDeps(parsedPackageJSON, 'devDependencies', {
-      // Match the plugin fleet, but never rewrite an existing pin: some plugins
-      // are already on newer majors (e.g. eslint 10), and changing the
-      // TypeScript version can break plugin code.
-      'eslint': {ver: '^8.57.1', overwrite: false},
-      'eslint-config-etherpad': {ver: '^5.0.0', overwrite: false},
+      // Never rewrite an existing pin: changing the TypeScript version can
+      // break plugin code. eslint and eslint-config-etherpad are handled with
+      // the ESLint config below.
       'typescript': {ver: '~6.0.3', overwrite: false},
       // These were moved to eslint-config-etherpad's dependencies so they can be removed:
       '@typescript-eslint/eslint-plugin': null,
@@ -292,19 +291,21 @@ log4js.configure({
       delete parsedPackageJSON.eslintConfig;
       await writePackageJson(parsedPackageJSON);
     }
-    if (files.includes('.eslintrc.js')) {
-      const [from, to] = [`${pluginPath}/.eslintrc.js`, `${pluginPath}/.eslintrc.cjs`];
-      if (!files.includes('.eslintrc.cjs')) {
-        if (autoFix) {
-          await fsp.rename(from, to);
-        } else {
-          logger.warn(`please rename ${from} to ${to}`);
-        }
-      } else {
-        logger.error(`both ${from} and ${to} exist; delete ${from}`);
-      }
-    } else {
-      await checkFile('bin/plugins/lib/eslintrc.cjs', '.eslintrc.cjs', false);
+    // ESLint 9 only reads flat configs (eslint.config.*). Never write a legacy
+    // .eslintrc.cjs: ESLint 9 ignores it, and it confuses anyone reading the
+    // plugin.
+    const {usesFlatConfig} = syncEslintConfig(
+        pluginPath, await fsp.readFile('bin/plugins/lib/eslint.config.mjs', 'utf8'), autoFix, logger);
+    if (usesFlatConfig) {
+      // A flat config needs ESLint 9 and eslint-config-etherpad 5.0.4. Newer
+      // pins (e.g. eslint 10) are kept.
+      await updateDeps(parsedPackageJSON, 'devDependencies',
+          flatConfigDevDepBumps(parsedPackageJSON.devDependencies));
+    }
+
+    // Plugin CI installs core's pnpm (see lib/*.yml), so drop a plugin's own pin.
+    if (dropPnpmPin(parsedPackageJSON, autoFix, logger) && autoFix) {
+      await writePackageJson(parsedPackageJSON);
     }
 
     if (checkEntries(parsedPackageJSON, {
@@ -517,7 +518,9 @@ log4js.configure({
 
   // Install dependencies so we can run ESLint. This should also create or update package-lock.json
   // if autoFix is enabled.
-  const npmInstall = `pnpm install`;
+  // pnpm defaults to --frozen-lockfile under CI, which would fail after the
+  // autofixes above changed package.json, so let autofix update the lockfile.
+  const npmInstall = autoFix ? 'pnpm install --no-frozen-lockfile' : 'pnpm install';
   execSync(npmInstall, {stdio: 'inherit'});
   // Create the ep_etherpad-lite symlink if necessary. This must be done after running `npm install`
   // because that command nukes the symlink.

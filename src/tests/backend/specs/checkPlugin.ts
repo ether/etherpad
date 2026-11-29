@@ -9,7 +9,11 @@
 import {strict as assert} from 'assert';
 import * as childProcess from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import {
+  STOCK_LEGACY_CONFIG, dropPnpmPin, flatConfigDevDepBumps, syncEslintConfig,
+} from '../../../../bin/plugins/pluginLint';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const BIN_DIR = path.join(REPO_ROOT, 'bin');
@@ -57,5 +61,121 @@ describe(__filename, function () {
     assert.match(`${res.stdout}\n${res.stderr}`, /version '1\.2' is not valid semver/);
     assert.equal(git(plugin, 'status', '--porcelain'), '');
     assert.equal(git(remote, 'rev-parse', 'main'), before);
+  });
+});
+
+// The plugin fleet is on ESLint 9 with a flat config (eslint.config.mjs). The
+// daily sync must not put back the legacy .eslintrc.cjs, the TypeScript 7
+// Dependabot ignore, or a pnpm setup that clashes with the plugin.
+describe(`${__filename} templates`, function () {
+  const LIB = path.join(REPO_ROOT, 'bin', 'plugins', 'lib');
+  const read = (f: string) => fs.readFileSync(path.join(LIB, f), 'utf8');
+  const silent = {info: () => {}, warn: () => {}};
+  let dir: string;
+
+  beforeEach(function () {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'checkPlugin-eslint-'));
+  });
+
+  afterEach(function () {
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+
+  it('ships a flat ESLint config and no legacy one', function () {
+    assert.match(read('eslint.config.mjs'), /eslint-config-etherpad\/flat\/plugin\.js/);
+    assert.equal(fs.existsSync(path.join(LIB, 'eslintrc.cjs')), false);
+  });
+
+  it('dependabot.yml keeps TypeScript below 7', function () {
+    assert.match(read('dependabot.yml'),
+        /- dependency-name: "typescript"\s+versions: \[">=7"\]/);
+  });
+
+  it('no workflow pins a pnpm version', function () {
+    for (const f of fs.readdirSync(LIB).filter((f) => f.endsWith('.yml'))) {
+      const yml = read(f);
+      const blocks = yml.split(/\n(?=\s*-)/).filter((b) => b.includes('pnpm/action-setup'));
+      for (const b of blocks) {
+        // `version:` together with a packageManager field fails with
+        // "Multiple versions of pnpm specified".
+        assert.doesNotMatch(b, /^\s*version:/m, `${f} pins pnpm:\n${b}`);
+      }
+    }
+  });
+
+  it('lint.yml takes pnpm from core, not from the plugin', function () {
+    const yml = read('lint.yml');
+    assert.match(yml, /repository: ether\/etherpad\n\s+path: core\n/);
+    assert.match(yml, /package_json_file: \.\/core\/package\.json/);
+    assert.match(yml, /working-directory: plugin\n\s+run: pnpm run lint/);
+  });
+
+  it('keeps an existing flat config and removes a leftover .eslintrc.cjs', function () {
+    fs.writeFileSync(path.join(dir, 'eslint.config.mjs'), 'export default [];\n');
+    fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), STOCK_LEGACY_CONFIG);
+    const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
+    assert.deepEqual(res, {removed: ['.eslintrc.cjs'], wroteFlatConfig: false, usesFlatConfig: true});
+    assert.equal(fs.readFileSync(path.join(dir, 'eslint.config.mjs'), 'utf8'),
+        'export default [];\n');
+    assert.equal(fs.existsSync(path.join(dir, '.eslintrc.cjs')), false);
+  });
+
+  it('moves a stock legacy config to the flat config', function () {
+    fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), STOCK_LEGACY_CONFIG);
+    const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
+    assert.deepEqual(res, {removed: ['.eslintrc.cjs'], wroteFlatConfig: true, usesFlatConfig: true});
+    assert.equal(fs.readFileSync(path.join(dir, 'eslint.config.mjs'), 'utf8'),
+        read('eslint.config.mjs'));
+    assert.equal(fs.existsSync(path.join(dir, '.eslintrc.cjs')), false);
+  });
+
+  it('adds the flat config to a plugin with no ESLint config', function () {
+    const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
+    assert.deepEqual(res, {removed: [], wroteFlatConfig: true, usesFlatConfig: true});
+    assert.deepEqual(fs.readdirSync(dir), ['eslint.config.mjs']);
+  });
+
+  it('leaves a customised legacy config alone', function () {
+    const custom = `${STOCK_LEGACY_CONFIG}module.exports.rules = {};\n`;
+    fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), custom);
+    const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
+    // Not on a flat config, so the caller must not move it to ESLint 9.
+    assert.deepEqual(res, {removed: [], wroteFlatConfig: false, usesFlatConfig: false});
+    assert.deepEqual(fs.readdirSync(dir), ['.eslintrc.cjs']);
+  });
+
+  it('keeps a customised legacy config next to a flat config', function () {
+    const custom = `${STOCK_LEGACY_CONFIG}module.exports.rules = {};\n`;
+    fs.writeFileSync(path.join(dir, 'eslint.config.mjs'), 'export default [];\n');
+    fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), custom);
+    const res = syncEslintConfig(dir, read('eslint.config.mjs'), true, silent);
+    assert.deepEqual(res, {removed: [], wroteFlatConfig: false, usesFlatConfig: true});
+    assert.equal(fs.readFileSync(path.join(dir, '.eslintrc.cjs'), 'utf8'), custom);
+  });
+
+  it('raises ESLint to 9 for a flat config but keeps newer pins', function () {
+    assert.deepEqual(flatConfigDevDepBumps({'eslint': '^8.57.1'}),
+        {'eslint': '^9.39.5', 'eslint-config-etherpad': '^5.0.4'});
+    assert.deepEqual(flatConfigDevDepBumps({
+      'eslint': '^10.15.0', 'eslint-config-etherpad': '^5.0.4',
+    }), {});
+    assert.deepEqual(flatConfigDevDepBumps(undefined),
+        {'eslint': '^9.39.5', 'eslint-config-etherpad': '^5.0.4'});
+  });
+
+  it('changes nothing without autofix', function () {
+    fs.writeFileSync(path.join(dir, 'eslint.config.mjs'), 'export default [];\n');
+    fs.writeFileSync(path.join(dir, '.eslintrc.cjs'), STOCK_LEGACY_CONFIG);
+    syncEslintConfig(dir, read('eslint.config.mjs'), false, silent);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['.eslintrc.cjs', 'eslint.config.mjs']);
+  });
+
+  it('drops a plugin pnpm pin', function () {
+    const pkg: any = {name: 'ep_x', packageManager: 'pnpm@10.33.0'};
+    assert.equal(dropPnpmPin(pkg, true, silent), true);
+    assert.equal('packageManager' in pkg, false);
+    const yarn: any = {packageManager: 'yarn@4.0.0'};
+    assert.equal(dropPnpmPin(yarn, true, silent), false);
+    assert.equal(yarn.packageManager, 'yarn@4.0.0');
   });
 });
