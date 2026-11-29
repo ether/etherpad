@@ -7,13 +7,24 @@ jobs:
   lint:
     name: ESLint
     runs-on: ubuntu-latest
-    # `eslint .` executes .eslintrc.cjs and every installed ESLint plugin, so
+    # `eslint .` executes eslint.config.mjs and every installed ESLint plugin, so
     # don't hand it the caller's contents:write / id-token:write token.
     permissions:
       contents: read
     steps:
       - name: Check out plugin repository
         uses: actions/checkout@v7
+        with:
+          path: plugin
+      # Only core's package.json is needed: its packageManager field sets the
+      # pnpm version, the same one the backend and frontend test workflows use.
+      - name: Check out Etherpad core's package.json
+        uses: actions/checkout@v7
+        with:
+          repository: ether/etherpad
+          path: core
+          sparse-checkout: /package.json
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v7
         name: Install Node.js
         with:
@@ -21,7 +32,9 @@ jobs:
       - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
-          version: 10
+          # No `version:`: pnpm comes from core's packageManager, so it follows
+          # core and never clashes with a version input.
+          package_json_file: ./core/package.json
           run_install: false
       - name: Get pnpm store directory
         shell: bash
@@ -30,10 +43,12 @@ jobs:
         name: Setup pnpm cache
         with:
           path: ${{ env.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('plugin/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
       - name: Install dependencies
+        working-directory: plugin
         run: pnpm install --ignore-scripts
       - name: Run ESLint
+        working-directory: plugin
         run: pnpm run lint
