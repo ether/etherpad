@@ -177,6 +177,7 @@
 	"update.page.changelog": "تبدیلی دا لاگ",
 	"update.page.up_to_date": "تساں تازہ ترین ورژن ورتیدے پئے ہئو۔",
 	"update.page.disabled": "اپ ڈیٹ چیک بند ہن (updates.tier = \"off\")۔",
+	"update.off.dismiss": "مکاؤ",
 	"update.page.unauthorized": "تساں کوں اپ ڈیٹ دی حالت ݙیکھݨ دی اجازت نہیں۔",
 	"update.page.error": "اپ ڈیٹ دی حالت لوڈ نہیں تھی سڳدی (حالت {{status}})۔",
 	"update.badge.severe": "ایس سرور تے ایتھر پیڈ ٻہوں پرانا ہے۔ اپݨے ایڈمن کوں ݙسو۔",

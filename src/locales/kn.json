@@ -2,6 +2,7 @@
 	"@metadata": {
 		"authors": [
 			"Nayvik",
+			"Srf123",
 			"ಮಲ್ನಾಡಾಚ್ ಕೊಂಕ್ಣೊ"
 		]
 	},
@@ -23,7 +24,7 @@
 	"admin_settings": "ವ್ಯವಸ್ಥೆಗಳು",
 	"admin_settings.page-title": "ವ್ಯವಸ್ಥೆಗಳು - ಈಥರ್‌ಪ್ಯಾಡ್",
 	"index.newPad": "ಹೊಸ ಪ್ಯಾಡ್",
-	"index.createOpenPad": "ಅಥವಾ ಈ ಹೆಸರಿನ ಪ್ಯಾಡನ್ನು ಸೃಷ್ಟಿಸು/ತೆರೆ:",
+	"index.createOpenPad": "ಹೆಸರಿನಿಂದ ಪ್ಯಾಡನ್ನು ತೆರೆಯಿರಿ",
 	"pad.toolbar.bold.title": "ದಟ್ಟ (Ctrl-B)",
 	"pad.toolbar.italic.title": "ಓರೆ (Ctrl-I)",
 	"pad.toolbar.underline.title": "ಕೆಳಗೆರೆ (Ctrl-U)",
