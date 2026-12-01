@@ -88,4 +88,23 @@ test.describe('history banner authors', function () {
     });
     await expect(page.locator('#history-banner-authors')).toContainText('Bob', {timeout: 10000});
   });
+
+  test('banner stays readable at mobile width', async function ({page}) {
+    await page.setViewportSize({width: 390, height: 667});
+    await goToNewPad(page);
+
+    await page.click('.buttonicon-history');
+    await page.waitForSelector('#history-controls:not([hidden])', {state: 'visible'});
+    await page.waitForSelector('#history-frame');
+
+    // The banner must not push the page into horizontal scroll.
+    const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    // The authors segment must keep a readable width instead of being
+    // squeezed to a sliver between the date and the return button.
+    const authorsWidth = await page.locator('#history-banner-authors').evaluate(
+        (el) => el.getBoundingClientRect().width);
+    expect(authorsWidth).toBeGreaterThanOrEqual(150);
+  });
 });

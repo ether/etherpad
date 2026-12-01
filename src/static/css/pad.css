@@ -125,7 +125,8 @@ input {
 .history-banner {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   padding: 10px 16px;
   background: #fff8e1;
   border-bottom: 1px solid #f0d27a;
@@ -135,14 +136,22 @@ input {
 }
 .history-banner[hidden] { display: none; }
 .history-banner-label   { font-weight: 600; }
+.history-banner-label,
 .history-banner-rev,
-.history-banner-date    { opacity: 0.85; }
+.history-banner-date    { opacity: 0.85; white-space: nowrap; }
 .history-banner-authors {
   opacity: 0.85;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Narrow screens: the banner's other segments fill the first row; give the
+ * authors their own full-width row so they are not squeezed to a sliver. */
+@media (max-width: 600px) {
+  .history-banner-authors {
+    flex: 1 1 100%;
+  }
 }
 .history-banner #history-banner-return { margin-left: auto; }
 
