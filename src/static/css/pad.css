@@ -137,6 +137,13 @@ input {
 .history-banner-label   { font-weight: 600; }
 .history-banner-rev,
 .history-banner-date    { opacity: 0.85; }
+.history-banner-authors {
+  opacity: 0.85;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .history-banner #history-banner-return { margin-left: auto; }
 
 /* The history iframe takes the place of the live ACE editor by occupying the
