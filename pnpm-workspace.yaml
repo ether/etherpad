@@ -24,6 +24,7 @@ strictDepBuilds: false
 # As of pnpm 11, overrides must live here (root package.json's pnpm.overrides
 # is no longer read). Force-bump transitive deps with known CVEs.
 overrides:
+  rolldown: '1.2.19'
   '@babel/core@<7.29.6': '>=7.29.6'
   '@opentelemetry/core@<2.8.0': '>=2.8.0'
   basic-ftp@<5.3.1: '>=5.3.1 <6.0.0'
