@@ -62,7 +62,7 @@
     "measured-core": "^2.0.0",
     "mime-types": "^3.0.2",
     "mongodb": "^7.9.1",
-    "mssql": "^12.8.3",
+    "mssql": "^12.8.4",
     "mysql2": "^3.26.0",
     "nano": "^11.0.8",
     "nodemailer": "^10.6.2",
