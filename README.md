@@ -174,6 +174,10 @@ volumes:
 
 Find [here](doc/docker.md) information on running Etherpad in a container.
 
+You can also deploy it on your own server with Appdonia:
+
+[![Deploy on Appdonia](https://appdonia.com/images/badges/deploy-on-appdonia.svg)](https://appdonia.com/self-host/etherpad)
+
 ## Plugins
 
 Etherpad is very customizable through plugins.
