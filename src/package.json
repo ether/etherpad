@@ -66,7 +66,7 @@
     "mysql2": "^3.26.0",
     "nano": "^11.0.8",
     "nodemailer": "^10.6.3",
-    "oidc-provider": "9.15.1",
+    "oidc-provider": "9.16.0",
     "openapi-backend": "^5.26.1",
     "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
