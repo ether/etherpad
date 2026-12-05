@@ -1457,7 +1457,12 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
     // read form data if method was POST
     let formData: MapArrayType<any> = {};
     if (method.toLowerCase() === 'post' || method.toLowerCase() === "delete") {
-      if (!req.headers['content-type'] || req.headers['content-type']!.startsWith('application/json')) {
+      // Media types are case-insensitive (RFC 9110 section 8.3.1) and express.json()
+      // matches them that way, so compare lowercased. Otherwise a body sent as
+      // e.g. "Application/JSON" is already consumed by express.json() and
+      // formidable below waits forever for a stream that never ends.
+      const contentType = (req.headers['content-type'] || '').toLowerCase();
+      if (!contentType || contentType.startsWith('application/json')) {
         // parse json
         formData = req.body;
       } else {
