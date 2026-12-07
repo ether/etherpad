@@ -18,8 +18,8 @@ describe(__filename, function () {
   let rejections: any[] = [];
   const onUnhandledRejection = (reason: any) => { rejections.push(reason); };
 
-  const addTestComponent = (handleMessage: Function) => {
-    socketIoRouter.addComponent(testComponent, {
+  const addTestComponent = (handleMessage: Function, name = testComponent) => {
+    socketIoRouter.addComponent(name, {
       setSocketIO() {},
       handleConnect() {},
       handleDisconnect() {},
@@ -101,11 +101,25 @@ describe(__filename, function () {
     });
   }
 
+  it('only routes to a component named __proto__ while it is registered', async function () {
+    const component = '__proto__';
+    const unknown = {name: 'Error', message: `unknown message component: ${component}`};
+    const socket = await connect();
+    addTestComponent(() => 'ok', component);
+    try {
+      assert.deepEqual(await sendWithAck(socket, {component}), {err: null, val: 'ok'});
+    } finally {
+      socketIoRouter.deleteComponent(component);
+    }
+    assert.deepEqual((await sendWithAck(socket, {component})).err, unknown);
+    await assertStillRouting(socket);
+  });
+
   it('answers when a component rejects without an Error', async function () {
     addTestComponent(() => Promise.reject(undefined));
     const socket = await connect();
     const {err} = await sendWithAck(socket, {component: testComponent});
-    assert.notEqual(err, null);
+    assert.deepEqual(err, {name: 'Error', message: 'internal error'});
     await assertStillRouting(socket);
   });
 

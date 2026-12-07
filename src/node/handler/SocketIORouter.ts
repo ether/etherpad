@@ -34,7 +34,7 @@ const logger = log4js.getLogger('socket.io');
  * key is the component name
  * value is the component module
  */
-const components:MapArrayType<any> = {};
+const components:MapArrayType<any> = Object.create(null);
 
 let io:any;
 
@@ -92,7 +92,8 @@ exports.setSocketIO = (_io:any) => {
           (err) => {
             logger.error(
                 `Error handling ${component} message from ${socket.id}: ${err?.stack || err}`);
-            ack({name: err?.name, message: err?.message}); // socket.io can't handle Error objects.
+            // socket.io can't handle Error objects.
+            ack({name: err?.name ?? 'Error', message: err?.message ?? 'internal error'});
           }).catch((err) => logger.error(`Error replying to ${socket.id}: ${err}`));
     });
 
