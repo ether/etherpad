@@ -77,19 +77,24 @@ exports.setSocketIO = (_io:any) => {
       components[i].handleConnect(socket);
     }
 
-    socket.on('message', (message: any, ack: any = () => {}) => (async () => {
-      if (!message.component || !components[message.component]) {
-        throw new Error(`unknown message component: ${message.component}`);
-      }
-      logger.debug(`from ${socket.id}:`, message);
-      return await components[message.component].handleMessage(socket, message);
-    })().then(
-        (val) => ack(null, val),
-        (err) => {
-          logger.error(
-              `Error handling ${message.component} message from ${socket.id}: ${err.stack || err}`);
-          ack({name: err.name, message: err.message}); // socket.io can't handle Error objects.
-        }));
+    socket.on('message', (message: any, ackArg: any) => {
+      // Both arguments come straight from the client, so check them before use.
+      const ack = typeof ackArg === 'function' ? ackArg : () => {};
+      const component = typeof message?.component === 'string' ? message.component : null;
+      (async () => {
+        if (component == null || !Object.hasOwn(components, component)) {
+          throw new Error(`unknown message component: ${component}`);
+        }
+        logger.debug(`from ${socket.id}:`, message);
+        return await components[component].handleMessage(socket, message);
+      })().then(
+          (val) => ack(null, val),
+          (err) => {
+            logger.error(
+                `Error handling ${component} message from ${socket.id}: ${err?.stack || err}`);
+            ack({name: err?.name, message: err?.message}); // socket.io can't handle Error objects.
+          }).catch((err) => logger.error(`Error replying to ${socket.id}: ${err}`));
+    });
 
     socket.on('disconnect', (reason: string) => {
       logger.debug(`${socket.id} disconnected: ${reason}`);

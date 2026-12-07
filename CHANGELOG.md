@@ -1,7 +1,10 @@
 # 3.3.23
 
+3.3.23 is a security hardening release. The socket.io message router now checks what clients send before using it, and the basic auth password is compared in constant time. Upgrading is recommended.
+
 ### Security
 
+- **Socket.io — the message router checks client input before using it (#8631).** The `message` event handler now handles a missing or non-object message, a non-string component name and a non-function ack without an unhandled error, and only routes to registered components. Well-formed messages and their replies are unchanged. Reported by @fizzbeom.
 - **Basic auth — the password is compared in constant time (#8572).** The HTTP basic auth fallback compared the submitted password with `!==`, which stops at the first differing character, so response timing could hint at how much of a guess was right. It now uses `crypto.timingSafeEqual`, like the API key check. Which passwords are accepted is unchanged. Contributed by @ofri-peretz.
 
 ### Notable fixes
