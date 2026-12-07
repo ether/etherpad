@@ -1,3 +1,12 @@
+# 3.3.24
+
+3.3.24 fixes Etherpad failing to start on MySQL 8 after upgrading to 3.3.23. If you use MySQL, upgrade straight to this version.
+
+### Notable fixes
+
+- **MySQL — Etherpad connects to MySQL 8 without TLS again (#8632).** 3.3.23 updated the `mysql2` driver to a version that no longer fetches the server's public key over an unencrypted connection. `caching_sha2_password`, the MySQL 8 default login method, needs that key, so Etherpad could exit at startup or fail after MySQL was restarted. Etherpad now sets `allowPublicKeyRetrieval` to `true` by default, which restores the behaviour of 3.3.22, and logs a warning when MySQL is on another host and TLS is not configured. If the network between Etherpad and MySQL is not trusted, use TLS with certificate verification. See `doc/database.md`.
+- **Command line — the database import and migration scripts start again (#8632).** `importSqlFile`, `migrateDB` and `migrateDirtyDBtoRealDB` exited with `ERR_PACKAGE_PATH_NOT_EXPORTED` because of how they loaded `ueberdb2`.
+
 # 3.3.23
 
 3.3.23 is a security hardening release. The socket.io message router now checks what clients send before using it, and the basic auth password is compared in constant time. Upgrading is recommended.
