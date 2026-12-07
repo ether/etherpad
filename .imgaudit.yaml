@@ -1,0 +1,9 @@
+# imgaudit configuration. See docs/configuration.md in amirparsadd/imgaudit.
+#
+# Advisory only: report findings without failing CI.
+fail-on: none
+
+# Etherpad's own image is built and published by this project. Checking that
+# the tag exists, supports arm64, or is not stale would be circular.
+ignore-images:
+  - etherpad/etherpad*
