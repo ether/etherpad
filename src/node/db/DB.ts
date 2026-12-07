@@ -42,7 +42,7 @@ exports.init = async () => {
   const {Database} = await import('ueberdb2');
   exports.db = new Database(
       settings.dbType as DatabaseType,
-      withDbSettingsDefaults(settings.dbType, settings.dbSettings),
+      withDbSettingsDefaults(settings.dbType, settings.dbSettings, logger),
       null,
       logger);
   await exports.db.init();

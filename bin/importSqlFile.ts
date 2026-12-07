@@ -5,10 +5,11 @@
 import fs from 'node:fs';
 import log4js from 'log4js';
 import readline from 'readline';
-import {Database, DatabaseType} from "ueberdb2";
+import type {DatabaseType} from "ueberdb2";
 import process from "node:process";
 
 import settings from 'ep_etherpad-lite/node/utils/Settings';
+import {withDbSettingsDefaults} from 'ep_etherpad-lite/node/db/dbSettingsDefaults';
 process.on('unhandledRejection', (err) => { throw err; });
 const startTime = Date.now();
 
@@ -56,9 +57,11 @@ const unescape = (val: string) => {
     writeInterval: 100,
     json: false, // data is already json encoded
   };
+  // ueberdb2 is ESM-only; load it via dynamic import.
+  const {Database} = await import('ueberdb2');
   const db = new Database( // eslint-disable-line new-cap
       settings.dbType as DatabaseType,
-      settings.dbSettings,
+      withDbSettingsDefaults(settings.dbType, settings.dbSettings, console),
       dbWrapperSettings,
       log4js.getLogger('ueberDB'));
 

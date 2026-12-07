@@ -115,19 +115,26 @@ instead of TCP, replace `host`/`port` with `"socketPath": "/var/run/mysqld/mysql
 
 ### Connecting over a network
 
-MySQL 8 users log in with `caching_sha2_password` by default. On a connection without TLS, the
-client has to fetch the server's public key first, and Etherpad allows this by default
-(`"allowPublicKeyRetrieval": true`). Someone who can intercept the traffic between Etherpad and MySQL
-could use this to recover the database password. If that network is not trusted, use TLS:
+If the network between Etherpad and MySQL is not trusted, use TLS. Add an `ssl` entry to your existing
+`dbSettings`, and set `host` to a name that is in the server's certificate:
 
 ```json
 "dbSettings": {
-  "ssl": {"ca": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
+  "host": "mysql.example.com",
+  "ssl": {
+    "ca": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+    "verifyIdentity": true
+  }
 }
 ```
 
-Add the `ssl` entry to your existing `dbSettings`. You can also set `"allowPublicKeyRetrieval": false`
-to refuse fetching the key over an unencrypted connection.
+MySQL 8 users log in with `caching_sha2_password` by default. Without TLS, the client may have to fetch
+the server's public key first. Etherpad allows this by default so that existing installs keep working,
+but someone who can intercept the traffic could use it to recover the database password. Etherpad logs
+a warning at startup when `host` is not the local machine and TLS is not configured. Set
+`"allowPublicKeyRetrieval": true` to accept the risk and silence the warning, or `false` to refuse to
+fetch the key. Setting it to `false` does not encrypt the connection: queries and pad content are
+still sent in the clear without TLS.
 
 ## PostgreSQL
 
