@@ -22,6 +22,7 @@
  */
 
 import type {DatabaseType} from 'ueberdb2';
+import {withDbSettingsDefaults} from './dbSettingsDefaults';
 import settings from '../utils/Settings';
 import log4js from 'log4js';
 const stats = require('../stats')
@@ -39,7 +40,11 @@ exports.db = null;
 exports.init = async () => {
   // ueberdb2 v6 is ESM-only; load via dynamic import so CJS consumers work.
   const {Database} = await import('ueberdb2');
-  exports.db = new Database(settings.dbType as DatabaseType, settings.dbSettings, null, logger);
+  exports.db = new Database(
+      settings.dbType as DatabaseType,
+      withDbSettingsDefaults(settings.dbType, settings.dbSettings),
+      null,
+      logger);
   await exports.db.init();
   if (exports.db.metrics != null) {
     for (const [metric, value] of Object.entries(exports.db.metrics)) {

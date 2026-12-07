@@ -113,6 +113,22 @@ Setting `charset` to `utf8mb4` is strongly recommended so that the full range of
 Unicode (including emoji) is stored correctly. To connect over a local socket
 instead of TCP, replace `host`/`port` with `"socketPath": "/var/run/mysqld/mysqld.sock"`.
 
+### Connecting over a network
+
+MySQL 8 users log in with `caching_sha2_password` by default. On a connection without TLS, the
+client has to fetch the server's public key first, and Etherpad allows this by default
+(`"allowPublicKeyRetrieval": true`). Someone who can intercept the traffic between Etherpad and MySQL
+could use this to recover the database password. If that network is not trusted, use TLS:
+
+```json
+"dbSettings": {
+  "ssl": {"ca": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----"}
+}
+```
+
+Add the `ssl` entry to your existing `dbSettings`. You can also set `"allowPublicKeyRetrieval": false`
+to refuse fetching the key over an unencrypted connection.
+
 ## PostgreSQL
 
 Create the user and a database owned by it:
