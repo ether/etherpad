@@ -1,3 +1,17 @@
+# 3.3.23
+
+3.3.23 is a security hardening release. The socket.io message router now checks what clients send before using it, and the basic auth password is compared in constant time. Upgrading is recommended.
+
+### Security
+
+- **Socket.io — the message router checks client input before using it (#8631).** The `message` event handler now handles a missing or non-object message, a non-string component name and a non-function ack without an unhandled error, and only routes to registered components. Well-formed messages and their replies are unchanged. Reported by @fizzbeom.
+- **Basic auth — the password is compared in constant time (#8572).** The HTTP basic auth fallback compared the submitted password with `!==`, which stops at the first differing character, so response timing could hint at how much of a guess was right. It now uses `crypto.timingSafeEqual`, like the API key check. Which passwords are accepted is unchanged. Contributed by @ofri-peretz.
+
+### Notable fixes
+
+- **Updates — pads no longer call `/api/version-status` when `updates.tier` is `"off"` (#8573).** The server does not register that endpoint when the tier is off, but the pad still requested it on every load, leaving a 404 in the browser's network tab. The server now sends `clientVars.updateCheck: false` and the pad skips the request. Other tiers are unchanged. Reported by @n-goncalves.
+- **Admin UI — no more `/admin/update/status` request when `updates.tier` is `"off"` (#8573).** The server does not register that route when the tier is off, but the admin banner and update page still requested it. The admin UI now reads the tier from its settings socket and skips the request. Instead it shows a notice that update notifications are turned off, so you may not hear about security updates, with how to turn them back on (`updates.tier` in `settings.json` or the `UPDATES_TIER` environment variable) and a link to the update docs. The notice can be dismissed for the browser session. The troubleshooting page also stops showing "Update available: undefined" when `privacy.updateCheck` is `false`. Other tiers are unchanged.
+
 # 3.3.22
 
 3.3.22 is a security hardening release. It tightens several admin, OIDC, updater and static-file code paths, and fixes the OIDC login page hanging, plugin uninstall breaking core, and an almost empty admin plugin catalog. Upgrading is recommended.

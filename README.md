@@ -64,7 +64,7 @@ For more than a decade, Etherpad has quietly underpinned the documents that matt
 
 ### Quick install (one-liner)
 
-The fastest way to get Etherpad running. Requires `git` and Node.js >= 24.
+The fastest way to get Etherpad running. Requires `git` and Node.js >= 24 (26 LTS recommended).
 
 **macOS / Linux / WSL:**
 
@@ -158,14 +158,14 @@ volumes:
 
 ### Requirements
 
-[Node.js](https://nodejs.org/) >= 24.
+[Node.js](https://nodejs.org/) >= 24 and [pnpm](https://pnpm.io/) >= 12. Node.js 26 (current LTS) is recommended. CI tests 24 and 26.
 
 ### Windows, macOS, Linux
 
-1. Download the latest Node.js runtime from [nodejs.org](https://nodejs.org/).
+1. Download the latest Node.js LTS runtime (26) from [nodejs.org](https://nodejs.org/).
 2. Install pnpm: `npm install -g pnpm` (Administrator privileges may be required).
-3. Clone the repository: `git clone -b master`
-4. Run `pnpm i`
+3. Clone the repository: `git clone -b master https://github.com/ether/etherpad.git`
+4. Enter the repository (`cd etherpad`), then run `pnpm i`
 5. Run `pnpm run build:etherpad`
 6. Run `pnpm run prod`
 7. Visit `http://localhost:9001` in your browser.
