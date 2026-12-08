@@ -1,0 +1,47 @@
+# Advisory container image audit.
+#
+# Scans Dockerfiles, Compose files, Docker Bake HCL files and GitHub workflows
+# for image references that do not exist, use mutable tags, are stale, or are
+# past end-of-life. This workflow is intentionally non-blocking (fail-on: none);
+# findings are reported as annotations for review only.
+name: Container image audit
+
+on:
+  pull_request:
+    paths:
+      - '**/Dockerfile'
+      - '**/Dockerfile.*'
+      - '**/*.Dockerfile'
+      - '**/Containerfile'
+      - '**/docker-compose*.y*ml'
+      - '**/compose*.y*ml'
+      - '**/*.hcl'
+      - '.github/workflows/**'
+      - '.imgaudit.y*ml'
+  schedule:
+    # Weekly, Mondays at 06:00 UTC.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: imgaudit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  imgaudit:
+    name: Audit image references
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Run imgaudit
+        uses: amirparsadd/imgaudit@49a764e92fcfcb3407dccb8882510b6cccc145c6 # v1.1.2
+        with:
+          version: v1.1.2
+          fail-on: none
+          format: github
