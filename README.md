@@ -239,6 +239,7 @@ Run the following command in your Etherpad folder to upgrade
 1. Stop any running Etherpad (manual, systemd ...)
 2. Get present version
 ```sh
+git pull
 git -P tag --contains
 ```
 3. List versions available
