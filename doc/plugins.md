@@ -12,8 +12,23 @@ plugins from npm, using `pnpm run plugins install ep_flubberworms` in Etherpad's
 Also see [wiki article](https://github.com/ether/etherpad-lite/wiki/Available-Plugins) for more info.
 
 You can also browse to `http://yourEtherpadInstan.ce/admin/plugins`, which will
-list all installed plugins and those available on npm. It even provides
+list all installed plugins and those in the plugin catalog. It even provides
 functionality to search through all available plugins.
+
+### Getting your plugin listed
+
+The catalog that the admin UI shows comes from
+`https://static.etherpad.org/plugins.json` (the `updateServer` setting). It
+lists only the plugins named in the
+[ether/plugin-list](https://github.com/ether/plugin-list) repository, so
+publishing a package to npm does not add it to the catalog by itself.
+
+To get a plugin listed, publish it to npm first. Then open a pull request on
+ether/plugin-list that adds it to `dependencies` in `package.json` with an
+exact published version, such as `"ep_example": "1.2.3"`. A malware check
+runs on the pull request. Once it is merged, the plugin is tested against the
+latest Etherpad release and appears in the catalog. Later releases are picked
+up automatically. Being listed does not make a plugin official; see below.
 
 The catalog does not offer every package it knows about. A plugin is left out
 when npm marks the published version as deprecated, when the plugin registry
