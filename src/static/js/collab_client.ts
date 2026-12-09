@@ -92,7 +92,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     });
   }
 
-  const handleUserChanges = () => {
+  const handleUserChanges = (flush = false) => {
     if (editor.getInInternationalComposition()) {
       // handleUserChanges() will be called again once composition ends so there's no need to set up
       // a future call before returning.
@@ -123,8 +123,8 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     }
 
     const earliestCommit = lastCommitTime + commitDelay;
-    if (now < earliestCommit) {
-      setTimeout(handleUserChanges, earliestCommit - now);
+    if (!flush && now < earliestCommit) {
+      setTimeout(() => handleUserChanges(), earliestCommit - now);
       return;
     }
 
@@ -508,6 +508,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     getCurrentRevisionNumber,
     getMissedChanges,
     hasUnacceptedCommit: () => stateMessage != null,
+    flushPendingChanges: () => handleUserChanges(true),
     callWhenNotCommitting,
     addHistoricalAuthors: tellAceAboutHistoricalAuthors,
     setChannelState,
@@ -522,7 +523,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
 
   editor.setProperty('userAuthor', userId);
   editor.setBaseAttributedText(serverVars.initialAttributedText, serverVars.apool);
-  editor.setUserChangeNotificationCallback(handleUserChanges);
+  editor.setUserChangeNotificationCallback(() => handleUserChanges());
 
   setUpSocket();
   return self;

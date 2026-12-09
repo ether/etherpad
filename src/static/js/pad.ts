@@ -794,7 +794,13 @@ const pad = {
       $('#colorpicker').farbtastic({callback: '#mycolorpickerpreview', width: 220});
       $('#readonlyinput').on('click', () => { padeditbar.setEmbedLinks(); });
       padcookie.init();
-      padMode.init();
+      padMode.init({
+        beforeEnterHistory: () => {
+          if (!pad.collabClient) return;
+          padeditor.ace?.callWithAce(() => {}, 'enterHistory', true);
+          pad.collabClient.flushPendingChanges();
+        },
+      });
       await handshake();
       this._afterHandshake();
     })());
