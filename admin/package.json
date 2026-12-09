@@ -14,7 +14,7 @@
     "test": "pnpm gen:api && tsx --test 'src/**/__tests__/*.test.ts' 'src/**/__tests__/*.test.tsx'"
   },
   "dependencies": {
-    "@radix-ui/react-switch": "^1.4.3",
+    "@radix-ui/react-switch": "^1.4.4",
     "@tanstack/react-query": "^5.108.7",
     "@tanstack/react-query-devtools": "^5.108.6",
     "jsonc-parser": "^3.3.1",
