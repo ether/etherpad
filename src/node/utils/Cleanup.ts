@@ -4,6 +4,7 @@ import {AChangeSet} from "../types/PadType";
 import {Revision} from "../types/Revision";
 
 import {timesLimit, firstSatisfies} from './promises';
+import randomString from './randomstring';
 const padManager = require('ep_etherpad-lite/node/db/PadManager');
 const db = require('ep_etherpad-lite/node/db/DB');
 const Changeset = require('ep_etherpad-lite/static/js/Changeset');
@@ -14,7 +15,13 @@ const logger = log4js.getLogger('cleanup');
 
 export const deleteAllRevisions = async (padID: string): Promise<void> => {
 
-  const randomPadId = padID + 'aertdfdf' + Math.random().toString(10)
+  // Scratch pad that briefly holds a copy of the content. Use crypto
+  // randomness so its name cannot be predicted, and build it from the group
+  // prefix (if any) plus a fixed-length suffix rather than appending to the
+  // full pad name: appending pushed long pad names past the 50-character
+  // padId limit, so copyPadWithoutHistory() rejected them.
+  const groupPrefix = /^g\.[a-zA-Z0-9]{16}\$/.exec(padID)?.[0] ?? '';
+  const randomPadId = `${groupPrefix}compact-${randomString(16)}`;
 
   let pad = await padManager.getPad(padID);
   await pad.copyPadWithoutHistory(randomPadId, false);
