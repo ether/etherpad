@@ -40,25 +40,32 @@ let tmpDir: string;
 let apiKeyFile: string;
 let credentialsFile: string;
 
-// The restart re-binds the HTTP server (hooks.aCallAll('restartServer')), and
-// under the test runner that picks a fresh port because settings.port is 0.
-// Pin the port the runner chose so the shared agent built by common.init()
-// stays usable for the specs that run after this file, and address requests by
-// whatever port the server currently listens on.
+// The two production restart paths, as driven by the admin settings socket and
+// by the plugin installer once its task queue drains. Both end with the
+// 'restartServer' hook, which closes and re-binds the HTTP listener; that is
+// not what these tests are about and it races the port on Windows, so it is
+// skipped here. Everything before it (reloadSettings, loadApiKey, the
+// loadSettings hook) runs for real.
+const hooks = require('../../../../static/js/pluginfw/hooks');
+const withoutRebind = async (fn: () => Promise<void>) => {
+  const realACallAll = hooks.aCallAll;
+  hooks.aCallAll = async (hookName: string, ...args: any[]) =>
+    hookName === 'restartServer' ? [] : await realACallAll.call(hooks, hookName, ...args);
+  const port = settings.port;
+  try {
+    await fn();
+  } finally {
+    hooks.aCallAll = realACallAll;
+    // reloadSettings() re-reads settings.json; keep the port the runner chose.
+    settings.port = port;
+  }
+};
+const adminRestart = () => withoutRebind(restartServerInProcess);
+const installRestart = () => withoutRebind(restartAfterInstallTasks);
+
 const currentPort = () => {
   const addr = (expressHooks as any).server?.address();
   return addr && typeof addr === 'object' ? addr.port : settings.port;
-};
-
-// The two production restart paths, as driven by the admin settings socket and
-// by the plugin installer once its task queue drains.
-const adminRestart = async () => {
-  settings.port = currentPort();
-  await restartServerInProcess();
-};
-const installRestart = async () => {
-  settings.port = currentPort();
-  await restartAfterInstallTasks();
 };
 
 const callApiWithKey = (key: string) =>
