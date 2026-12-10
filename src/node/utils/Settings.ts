@@ -409,6 +409,14 @@ export type SettingsType = {
   getPublicSettings: () => Pick<SettingsType, "title" | "skinVariants"|"randomVersionString"|"skinName"|"toolbar"| "exposeVersion"| "gitVersion" | "enableDarkMode" | "enablePadWideSettings" | "enablePluginPadOptions" | "privacyBanner">,
 }
 
+/**
+ * Built-in default for `authenticationMethod`. reloadSettings() restores this
+ * before applying the configuration files, so removing an override from
+ * settings.json/credentials.json has the same effect after an in-process
+ * restart as it does after a fresh start.
+ */
+const DEFAULT_AUTHENTICATION_METHOD = 'sso';
+
 const settings: SettingsType = {
   /* Root path of the installation */
   root: absolutePaths.findEtherpadRoot(),
@@ -579,7 +587,7 @@ const settings: SettingsType = {
   The default value is sso
   If you want to use the old authentication system, change this to apikey
  */
-  authenticationMethod: 'sso',
+  authenticationMethod: DEFAULT_AUTHENTICATION_METHOD,
   /*
  * The Type of the database
  */
@@ -1290,6 +1298,12 @@ const lookupEnvironmentVariables = (obj: MapArrayType<any>) => {
 
 
 export const reloadSettings = () => {
+    // storeSettings() only writes keys that are present in the files, so an
+    // override that was removed from both of them would otherwise survive an
+    // in-process restart while a fresh start would use the built-in default.
+    // Reset authenticationMethod first so the two agree.
+    settings.authenticationMethod = DEFAULT_AUTHENTICATION_METHOD;
+
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);
     storeSettings(settingsParsed);

@@ -41,6 +41,7 @@ import {
 } from './pluginTrust';
 
 import {findEtherpadRoot} from '../../../node/utils/AbsolutePaths';
+import {loadApiKey} from '../../../node/handler/APIKeyHandler';
 const logger = log4js.getLogger('plugins');
 const npmRegistry = 'https://registry.npmjs.org';
 
@@ -49,12 +50,25 @@ export const node_modules = path.join(findEtherpadRoot(),'src', 'node_modules');
 
 export const installedPluginsPath = path.join(settings.root, 'var/installed_plugins.json');
 
+/**
+ * The restart half of "all install tasks finished": reload the configuration
+ * and re-apply everything that depends on it.
+ *
+ * Keep the API key binding in sync with the reloaded settings (see
+ * APIKeyHandler): a rotated or retired key must not survive this restart.
+ * Exported so tests can drive the same path the task queue uses.
+ */
+export const restartAfterInstallTasks = async () => {
+  reloadSettings();
+  loadApiKey();
+  await hooks.aCallAll('loadSettings', {settings});
+  await hooks.aCallAll('restartServer');
+};
+
 const onAllTasksFinished = async () => {
   await plugins.update();
   await persistInstalledPlugins();
-  reloadSettings();
-  await hooks.aCallAll('loadSettings', {settings});
-  await hooks.aCallAll('restartServer');
+  await restartAfterInstallTasks();
 };
 
 const headers = {

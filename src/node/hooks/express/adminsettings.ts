@@ -14,6 +14,7 @@ const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
 import {deleteRevisions} from '../../utils/Cleanup';
+import {loadApiKey} from '../../handler/APIKeyHandler';
 
 
 const queryPadLimit = 12;
@@ -499,15 +500,33 @@ exports.socketio = (hookName: string, {io}: any) => {
 
     socket.on('restartServer', async () => {
       logger.info('Admin request to restart server through a socket on /admin/settings');
-      reloadSettings();
-      await plugins.update();
-      await hooks.aCallAll('loadSettings', {settings});
-      await hooks.aCallAll('restartServer');
+      await restartServerInProcess();
     });
   });
 };
 
 
+/**
+ * The in-process restart triggered from the admin settings page: reload the
+ * configuration and re-apply everything that depends on it.
+ *
+ * Settings may have changed the API auth mode or rotated the key; because this
+ * restart keeps modules cached, the key binding is refreshed explicitly so a
+ * retired key stops working right away. Exported so tests can drive the same
+ * path the socket handler uses.
+ */
+const restartServerInProcess = async () => {
+  reloadSettings();
+  loadApiKey();
+  await plugins.update();
+  await hooks.aCallAll('loadSettings', {settings});
+  await hooks.aCallAll('restartServer');
+};
+
 const searchPad = async (query: PadSearchQuery) => {
 
 }
+
+// Plain CommonJS export: this module's hooks are registered through
+// exports.socketio, and an ES `export` would hide them from the loader.
+exports.restartServerInProcess = restartServerInProcess;
