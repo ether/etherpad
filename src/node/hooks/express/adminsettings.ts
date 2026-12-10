@@ -500,18 +500,28 @@ exports.socketio = (hookName: string, {io}: any) => {
 
     socket.on('restartServer', async () => {
       logger.info('Admin request to restart server through a socket on /admin/settings');
-      reloadSettings();
-      // Settings may have changed the API auth mode or rotated the key; this
-      // in-process restart keeps modules cached, so refresh the key binding
-      // explicitly (a retired key must stop working right away).
-      loadApiKey();
-      await plugins.update();
-      await hooks.aCallAll('loadSettings', {settings});
-      await hooks.aCallAll('restartServer');
+      await restartServerInProcess();
     });
   });
 };
 
+
+/**
+ * The in-process restart triggered from the admin settings page: reload the
+ * configuration and re-apply everything that depends on it.
+ *
+ * Settings may have changed the API auth mode or rotated the key; because this
+ * restart keeps modules cached, the key binding is refreshed explicitly so a
+ * retired key stops working right away. Exported so tests can drive the same
+ * path the socket handler uses.
+ */
+export const restartServerInProcess = async () => {
+  reloadSettings();
+  loadApiKey();
+  await plugins.update();
+  await hooks.aCallAll('loadSettings', {settings});
+  await hooks.aCallAll('restartServer');
+};
 
 const searchPad = async (query: PadSearchQuery) => {
 

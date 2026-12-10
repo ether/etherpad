@@ -50,15 +50,25 @@ export const node_modules = path.join(findEtherpadRoot(),'src', 'node_modules');
 
 export const installedPluginsPath = path.join(settings.root, 'var/installed_plugins.json');
 
-const onAllTasksFinished = async () => {
-  await plugins.update();
-  await persistInstalledPlugins();
+/**
+ * The restart half of "all install tasks finished": reload the configuration
+ * and re-apply everything that depends on it.
+ *
+ * Keep the API key binding in sync with the reloaded settings (see
+ * APIKeyHandler): a rotated or retired key must not survive this restart.
+ * Exported so tests can drive the same path the task queue uses.
+ */
+export const restartAfterInstallTasks = async () => {
   reloadSettings();
-  // Keep the API key binding in sync with the reloaded settings (see
-  // APIKeyHandler): a rotated or retired key must not survive this restart.
   loadApiKey();
   await hooks.aCallAll('loadSettings', {settings});
   await hooks.aCallAll('restartServer');
+};
+
+const onAllTasksFinished = async () => {
+  await plugins.update();
+  await persistInstalledPlugins();
+  await restartAfterInstallTasks();
 };
 
 const headers = {
