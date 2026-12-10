@@ -1,3 +1,12 @@
+# 3.3.25
+
+3.3.25 is a security hardening release. Pad imports are now accepted only from this server's own pages, and API key changes take effect when settings are reloaded from the admin page. Upgrading is recommended.
+
+### Security
+
+- **Import — pad imports are accepted only from this server's pages (#8651).** `POST /p/:pad/import` was authorised by the session cookie alone. It now applies the same origin rules as the pad's socket.io connection: a browser request whose `Sec-Fetch-Site` or `Origin` header shows it came from another site gets a 403. Browsers that send neither header are accepted when the request carries the pad's socket token, which the pad UI now sends with its import. Requests without browser headers (curl, scripts, API tooling) and imports from the pad UI are unchanged. Rejected requests are logged. Reported by @a1barad1.
+- **API — the API key is reloaded when settings are reloaded (#8650).** The API key was read once at startup, so after switching `authenticationMethod` away from `apikey`, or replacing `APIKEY.txt`, the old key kept working until a full process restart. The restart from the admin settings page and the restart after a plugin install now reload the key, and in `apikey` mode the API returns 401 when no usable key is loaded. `APIKEY.txt` is now created when the server starts rather than when the handler is first loaded, so the plugin command line no longer creates one. Reported by @a1barad1.
+
 # 3.3.24
 
 3.3.24 fixes Etherpad failing to start on MySQL 8 after upgrading to 3.3.23. If you use MySQL, upgrade straight to this version.
