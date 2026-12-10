@@ -29,7 +29,7 @@ import assert from 'assert';
 import settings from '../../../../node/utils/Settings';
 import {argv} from '../../../../node/utils/Cli';
 import {getApiKey} from '../../../../node/handler/APIKeyHandler';
-import {restartServerInProcess} from '../../../../node/hooks/express/adminsettings';
+const {restartServerInProcess} = require('../../../../node/hooks/express/adminsettings');
 import {restartAfterInstallTasks} from '../../../../static/js/pluginfw/installer';
 import supertest from 'supertest';
 import * as expressHooks from '../../../../node/hooks/express';

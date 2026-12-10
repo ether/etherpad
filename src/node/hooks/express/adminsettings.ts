@@ -515,7 +515,7 @@ exports.socketio = (hookName: string, {io}: any) => {
  * retired key stops working right away. Exported so tests can drive the same
  * path the socket handler uses.
  */
-export const restartServerInProcess = async () => {
+const restartServerInProcess = async () => {
   reloadSettings();
   loadApiKey();
   await plugins.update();
@@ -526,3 +526,7 @@ export const restartServerInProcess = async () => {
 const searchPad = async (query: PadSearchQuery) => {
 
 }
+
+// Plain CommonJS export: this module's hooks are registered through
+// exports.socketio, and an ES `export` would hide them from the loader.
+exports.restartServerInProcess = restartServerInProcess;
