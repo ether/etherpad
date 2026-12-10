@@ -15,7 +15,8 @@ import {sanitizeHost, sanitizePublicURL} from './sanitizeOrigin';
  * for itself whether the page that opened the socket is Etherpad.
  *
  * The same rules are applied to cookie-authorized state-changing HTTP requests
- * (POST /p/:pad/import), which also honour `socketIo.allowedOrigins`.
+ * (POST /p/:pad/import), which pass a pad socket token instead of an admin one
+ * as `tokenValid`.
  *
  * None of the checks below depend on the Host header surviving a reverse
  * proxy, so a proxy that rewrites Host (and sends no X-Forwarded-Host) does

@@ -76,6 +76,7 @@ const connect = (etherpadBaseUrl, namespace = '/', options = {}) => {
 
 if (typeof exports === 'object') {
   exports.connect = connect;
+  exports.fetchPadSocketToken = fetchPadSocketToken;
 } else {
-  window.socketio = {connect};
+  window.socketio = {connect, fetchPadSocketToken};
 }

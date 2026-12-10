@@ -6,17 +6,14 @@
  * The endpoint authorizes from cookies alone, and cookies are attached per
  * *site*: a page on a sibling subdomain (other.example.com next to
  * pad.example.com) is same-site, so a SameSite=Lax session cookie travels with
- * its cross-origin POST. The handler therefore looks at Fetch Metadata /
- * Origin (and at `socketIo.allowedOrigins`) instead of the cookie by itself.
+ * its cross-origin POST. The handler therefore looks at Fetch Metadata, Origin
+ * and the pad socket token instead of the cookie by itself.
  */
 
-import os from 'node:os';
-import path from 'node:path';
-import {promises as fs} from 'fs';
+import setCookieParser from 'set-cookie-parser';
 const assert = require('assert').strict;
 const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
-import settings from '../../../node/utils/Settings';
 
 describe(__filename, function () {
   let agent: any;
@@ -27,16 +24,6 @@ describe(__filename, function () {
 
   const IMPORTED_TEXT = 'text from the imported file\n';
 
-  let upload: string;
-  before(async function () {
-    upload = path.join(os.tmpdir(), `import-origin-${process.pid}.txt`);
-    await fs.writeFile(upload, IMPORTED_TEXT);
-  });
-
-  after(async function () {
-    await fs.unlink(upload).catch(() => undefined);
-  });
-
   const seedPad = async (padId: string): Promise<string> => {
     try { await padManager.removePad(padId); } catch { /* noop */ }
     const pad = await padManager.getPad(padId, '\n');
@@ -44,7 +31,26 @@ describe(__filename, function () {
     return pad.text();
   };
 
-  const postImport = (padId: string) => agent.post(`/p/${padId}/import`).attach('file', upload);
+  // An in-memory upload, like the other import tests.
+  const postImport = (padId: string) => agent.post(`/p/${padId}/import`).attach(
+      'file', Buffer.from(IMPORTED_TEXT), {filename: 'import.txt', contentType: 'text/plain'});
+
+  // The cookies a browser sends to this server, taken from a pad page load.
+  const visitorCookies = async (): Promise<string> => {
+    const res = await agent.get('/p/testImportOriginCookies').expect(200);
+    const parsed = setCookieParser.parse(res, {map: true});
+    return Object.entries(parsed)
+        .map(([name, cookie]: [string, any]) => `${name}=${encodeURIComponent(cookie.value)}`)
+        .join('; ');
+  };
+
+  // The token the pad client fetches from GET /pad-socket-token and sends with
+  // requests that need to prove they come from an Etherpad page.
+  const tokenFor = async (cookie: string): Promise<string> => {
+    const res = await agent.get('/pad-socket-token').set('Cookie', cookie).expect(200);
+    assert.strictEqual(typeof res.body.token, 'string');
+    return res.body.token;
+  };
 
   describe('rejects cross-origin imports', function () {
     it('rejects a sibling-subdomain request (Sec-Fetch-Site: same-site) and leaves the pad alone',
@@ -120,38 +126,38 @@ describe(__filename, function () {
       assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
     });
 
-    it('accepts an origin listed in socketIo.allowedOrigins', async function () {
-      const padId = 'testImportOriginAllowedListOk';
-      await seedPad(padId);
-      const prev = settings.socketIo?.allowedOrigins;
-      settings.socketIo.allowedOrigins = ['http://trusted.example.com'];
-      try {
-        // No Sec-Fetch-Site: only the allowlist can accept this one.
-        const res = await postImport(padId)
-            .set('origin', 'http://trusted.example.com')
-            .expect(200);
-        assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
-        const pad = await padManager.getPad(padId);
-        assert.ok(pad.text().includes(IMPORTED_TEXT), pad.text());
-      } finally {
-        settings.socketIo.allowedOrigins = prev;
-      }
-    });
+    it('accepts a Host-rewriting proxy request without Fetch Metadata when the token matches',
+        async function () {
+          // nginx `proxy_set_header Host $proxy_host`: Etherpad sees its upstream
+          // address as Host and no X-Forwarded-Host, and the browser sends Origin
+          // but no Sec-Fetch-Site. Only the token can accept this one.
+          const padId = 'testImportOriginProxyTokenOk';
+          await seedPad(padId);
+          const cookie = await visitorCookies();
+          const res = await postImport(padId)
+              .set('Cookie', cookie)
+              .set('origin', 'https://pad.example.com')
+              .set('x-pad-socket-token', await tokenFor(cookie))
+              .expect(200);
+          assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
+          const pad = await padManager.getPad(padId);
+          assert.ok(pad.text().includes(IMPORTED_TEXT), pad.text());
+        });
 
-    it('still rejects an origin that is not in socketIo.allowedOrigins', async function () {
-      const padId = 'testImportOriginNotAllowedList';
+    it('rejects a foreign origin without a valid token', async function () {
+      const padId = 'testImportOriginProxyNoToken';
       const before = await seedPad(padId);
-      const prev = settings.socketIo?.allowedOrigins;
-      settings.socketIo.allowedOrigins = ['http://trusted.example.com'];
-      try {
-        await postImport(padId)
-            .set('sec-fetch-site', 'cross-site')
-            .set('origin', 'http://other.example.com')
-            .expect(403);
+      const cookie = await visitorCookies();
+      // A token issued for another visitor's cookies does not help either.
+      const otherCookie = await visitorCookies();
+      for (const token of [undefined, await tokenFor(otherCookie)]) {
+        const req = postImport(padId)
+            .set('Cookie', cookie)
+            .set('origin', 'https://other.example.com');
+        if (token != null) req.set('x-pad-socket-token', token);
+        await req.expect(403);
         const pad = await padManager.getPad(padId);
         assert.strictEqual(pad.text(), before);
-      } finally {
-        settings.socketIo.allowedOrigins = prev;
       }
     });
   });

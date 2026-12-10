@@ -12,7 +12,9 @@ import readOnlyManager from '../../db/ReadOnlyManager';
 const rateLimit = require('express-rate-limit');
 const securityManager = require('../../db/SecurityManager');
 const webaccess = require('./webaccess');
-import {checkSocketOrigin} from '../../utils/socketOrigin';
+import {
+  checkSocketOrigin, isValidPadSocketToken, padCredentialBinding,
+} from '../../utils/socketOrigin';
 import log4js from 'log4js';
 
 const logger = log4js.getLogger('importExport');
@@ -102,23 +104,28 @@ exports.expressCreateServer = (hookName:string, args:ArgsExpressType, cb:Functio
    * (other.example.com next to pad.example.com) is same-site, so a
    * SameSite=Lax session cookie still goes out with its request. Browser
    * requests whose `Sec-Fetch-Site` is neither same-origin nor none, and whose
-   * `Origin` does not belong to this server or to
-   * `socketIo.allowedOrigins`, are therefore rejected (the rules live in
+   * `Origin` belongs to neither this server nor the pad socket token the
+   * request carries, are therefore rejected (the rules live in
    * utils/socketOrigin.ts and are shared with the socket.io namespaces).
-   * Requests carrying neither header come from non-browser clients (curl,
-   * scripts, API tooling) and keep working unchanged.
+   * The pad client sends the same token it uses for the pad socket, so the
+   * check also works when the browser sends no Fetch Metadata and a reverse
+   * proxy rewrites Host. Requests carrying neither header come from
+   * non-browser clients (curl, scripts, API tooling) and keep working
+   * unchanged.
    */
   const checkImportOrigin = (req:any, res:any):boolean => {
     const decision = checkSocketOrigin(req, {
       trustProxy: settings.trustProxy,
       publicURL: settings.publicURL,
-      allowedOrigins: settings.socketIo?.allowedOrigins,
+      tokenValid: isValidPadSocketToken(
+          padCredentialBinding(req, settings.cookie.prefix), req.headers['x-pad-socket-token']),
     });
     if (decision.allowed) return true;
-    logger.warn(`Rejected pad import of "${req.params.pad}" from Origin ` +
-        `${JSON.stringify(String(decision.origin).slice(0, 255))}: ${decision.reason}. ` +
-        'If this origin should be allowed to import, add it to ' +
-        '"socketIo.allowedOrigins" in settings.json.');
+    // Both values come from the request; serialize them so control characters
+    // cannot shape the log line.
+    logger.warn(`Rejected pad import of ${JSON.stringify(String(req.params.pad).slice(0, 255))} ` +
+        `from Origin ${JSON.stringify(String(decision.origin).slice(0, 255))}: ` +
+        `${decision.reason}.`);
     res.status(403).send('Forbidden');
     return false;
   };
