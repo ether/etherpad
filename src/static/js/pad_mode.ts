@@ -158,7 +158,7 @@ class PadModeController {
       return;
     }
     if (this.historyRequest) {
-      this.historyRequest.rev = rev;
+      if (rev != null) this.historyRequest.rev = rev;
       return;
     }
     const request = {rev};
@@ -189,7 +189,7 @@ class PadModeController {
     if (window.location.hash !== desiredHash) {
       this.syncingHash = true;
       try {
-        history.pushState(null, '', `${window.location.pathname}${desiredHash}`);
+        history.pushState(null, '', `${window.location.pathname}${window.location.search}${desiredHash}`);
       } finally {
         this.syncingHash = false;
       }
@@ -225,7 +225,7 @@ class PadModeController {
     if (parseRevFromHash(window.location.hash) == null) return;
     this.syncingHash = true;
     try {
-      history.replaceState(null, '', window.location.pathname);
+      history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     } finally {
       this.syncingHash = false;
     }
@@ -687,7 +687,7 @@ class PadModeController {
     if (window.location.hash === desired) return;
     this.syncingHash = true;
     try {
-      history.replaceState(null, '', `${window.location.pathname}${desired}`);
+      history.replaceState(null, '', `${window.location.pathname}${window.location.search}${desired}`);
     } finally {
       this.syncingHash = false;
     }

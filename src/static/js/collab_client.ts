@@ -107,13 +107,14 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
       return;
     }
     if (pendingFlush) {
-      if (!getSocket() || channelState !== 'CONNECTED') {
-        pendingFlush.finish(false);
+      // Capture local DOM edits even while a previous commit or remote revision is pending.
+      const hasUncommittedChanges = editor.incorporatePendingChanges();
+      if (!committing && !hasUncommittedChanges) {
+        pendingFlush.finish(true);
         return;
       }
-      // Capture DOM edits that the editor's idle timer hasn't incorporated yet.
-      if (!committing && !isPendingRevision && !editor.incorporatePendingChanges()) {
-        pendingFlush.finish(true);
+      if (!getSocket() || channelState !== 'CONNECTED') {
+        pendingFlush.finish(false);
         return;
       }
     }
@@ -263,6 +264,9 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
           return;
         }
         rev = newRev;
+        // The user can still edit while waiting to enter History. Capture those edits
+        // before applying remote changes, even if the native selection has been cleared.
+        if (pendingFlush) editor.incorporatePendingChanges();
         editor.applyChangesToBase(changeset, author, apool);
       });
     } else if (msg.type === 'ACCEPT_COMMIT') {
@@ -298,6 +302,9 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
         if (author === pad.getUserId()) {
           acceptCommit();
         } else {
+          if (pendingFlush && !editor.getInInternationalComposition()) {
+            editor.incorporatePendingChanges();
+          }
           editor.applyChangesToBase(changeset, author, apool);
         }
         if (newRev === headRev) {
