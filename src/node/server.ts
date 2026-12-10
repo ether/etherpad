@@ -27,6 +27,7 @@ import {ErrorCaused} from "./types/ErrorCaused";
 import log4js from 'log4js';
 import pkg from '../package.json';
 import {checkForMigration} from "../static/js/pluginfw/installer";
+import {loadApiKey} from './handler/APIKeyHandler';
 import {ProxyAgent, setGlobalDispatcher} from 'undici';
 
 import settings from './utils/Settings';
@@ -111,6 +112,11 @@ exports.start = async () => {
   startDoneGate = new Gate();
   state = State.STARTING;
   try {
+    // Load the HTTP API key before anything can serve an API request. This is
+    // done here rather than at import time so that importing the handler (the
+    // plugin CLI and other tooling do) performs no file I/O.
+    loadApiKey();
+
     // Check if the Etherpad version is up to date
     check();
 

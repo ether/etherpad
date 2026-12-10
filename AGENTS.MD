@@ -215,6 +215,7 @@ pnpm run plugins ls                     # List installed
 - **Standalone repos:** Individual `ether/ep_*` repos still exist for many plugins
 - **Plugin CI templates:** `bin/plugins/lib/` contains workflow templates pushed to standalone plugin repos via `checkPlugin.ts`
 - **Shared pipelines:** `ether/ether-pipelines` contains reusable GitHub Actions workflows for plugin CI
+- **Plugin catalog:** the admin UI lists only plugins named in `ether/plugin-list` (`package.json` dependencies, exact versions), served as `https://static.etherpad.org/plugins.json`. Publishing to npm alone does not list a plugin. When you create a new plugin, publish it to npm, then open a PR on `ether/plugin-list` adding it. Version bumps are picked up by Dependabot there, so no PR is needed for later releases. See `doc/plugins.md` ("Getting your plugin listed").
 
 ### Settings
 Configured via `settings.json`. A template is available at `settings.json.template`. Environment variables can override any setting using `"${ENV_VAR}"` or `"${ENV_VAR:default_value}"`.
