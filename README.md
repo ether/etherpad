@@ -174,6 +174,12 @@ volumes:
 
 Find [here](doc/docker.md) information on running Etherpad in a container.
 
+### Managed hosting
+
+Don't want to run it yourself? [CoreHost](https://corehost.io/p/etherpad?utm_source=github&utm_medium=readme) runs Etherpad for you as a managed app, with automatic updates and nightly backups, in Australia, the US and Poland.
+
+<a href="https://corehost.io/p/etherpad?utm_source=github&utm_medium=readme"><picture><source media="(prefers-color-scheme: dark)" srcset="https://api.corehost.io/public/v1/apps/etherpad/badge/price?theme=dark"><img alt="Etherpad on CoreHost: from US$1.50/mo" src="https://api.corehost.io/public/v1/apps/etherpad/badge/price?theme=light"></picture></a>
+
 ## Plugins
 
 Etherpad is very customizable through plugins.
