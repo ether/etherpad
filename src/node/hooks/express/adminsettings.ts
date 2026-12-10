@@ -14,6 +14,7 @@ const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
 import {deleteRevisions} from '../../utils/Cleanup';
+import {loadApiKey} from '../../handler/APIKeyHandler';
 
 
 const queryPadLimit = 12;
@@ -500,6 +501,10 @@ exports.socketio = (hookName: string, {io}: any) => {
     socket.on('restartServer', async () => {
       logger.info('Admin request to restart server through a socket on /admin/settings');
       reloadSettings();
+      // Settings may have changed the API auth mode or rotated the key; this
+      // in-process restart keeps modules cached, so refresh the key binding
+      // explicitly (a retired key must stop working right away).
+      loadApiKey();
       await plugins.update();
       await hooks.aCallAll('loadSettings', {settings});
       await hooks.aCallAll('restartServer');

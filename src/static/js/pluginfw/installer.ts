@@ -41,6 +41,7 @@ import {
 } from './pluginTrust';
 
 import {findEtherpadRoot} from '../../../node/utils/AbsolutePaths';
+import {loadApiKey} from '../../../node/handler/APIKeyHandler';
 const logger = log4js.getLogger('plugins');
 const npmRegistry = 'https://registry.npmjs.org';
 
@@ -53,6 +54,9 @@ const onAllTasksFinished = async () => {
   await plugins.update();
   await persistInstalledPlugins();
   reloadSettings();
+  // Keep the API key binding in sync with the reloaded settings (see
+  // APIKeyHandler): a rotated or retired key must not survive this restart.
+  loadApiKey();
   await hooks.aCallAll('loadSettings', {settings});
   await hooks.aCallAll('restartServer');
 };
