@@ -12,6 +12,10 @@ import readOnlyManager from '../../db/ReadOnlyManager';
 const rateLimit = require('express-rate-limit');
 const securityManager = require('../../db/SecurityManager');
 const webaccess = require('./webaccess');
+import {checkSocketOrigin} from '../../utils/socketOrigin';
+import log4js from 'log4js';
+
+const logger = log4js.getLogger('importExport');
 
 exports.expressCreateServer = (hookName:string, args:ArgsExpressType, cb:Function) => {
   const limiter = rateLimit({
@@ -91,10 +95,39 @@ exports.expressCreateServer = (hookName:string, args:ArgsExpressType, cb:Functio
     });
   });
 
+  /**
+   * The import POST is authorized from cookies alone, so the request's own
+   * headers decide whether it comes from this Etherpad's UI. Cookies are
+   * attached per *site*, not per origin: a page on a sibling subdomain
+   * (other.example.com next to pad.example.com) is same-site, so a
+   * SameSite=Lax session cookie still goes out with its request. Browser
+   * requests whose `Sec-Fetch-Site` is neither same-origin nor none, and whose
+   * `Origin` does not belong to this server or to
+   * `socketIo.allowedOrigins`, are therefore rejected (the rules live in
+   * utils/socketOrigin.ts and are shared with the socket.io namespaces).
+   * Requests carrying neither header come from non-browser clients (curl,
+   * scripts, API tooling) and keep working unchanged.
+   */
+  const checkImportOrigin = (req:any, res:any):boolean => {
+    const decision = checkSocketOrigin(req, {
+      trustProxy: settings.trustProxy,
+      publicURL: settings.publicURL,
+      allowedOrigins: settings.socketIo?.allowedOrigins,
+    });
+    if (decision.allowed) return true;
+    logger.warn(`Rejected pad import of "${req.params.pad}" from Origin ` +
+        `${JSON.stringify(String(decision.origin).slice(0, 255))}: ${decision.reason}. ` +
+        'If this origin should be allowed to import, add it to ' +
+        '"socketIo.allowedOrigins" in settings.json.');
+    res.status(403).send('Forbidden');
+    return false;
+  };
+
   // handle import requests
   args.app.use('/p/:pad/import', limiter);
   args.app.post('/p/:pad/import', (req:any, res:any, next:Function) => {
     (async () => {
+      if (!checkImportOrigin(req, res)) return;
       // @ts-ignore
       const {session: {user} = {}} = req;
       const p = settings.cookie.prefix;
