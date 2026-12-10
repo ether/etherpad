@@ -619,6 +619,15 @@ importers:
       eslint-config-etherpad:
         specifier: ^5.0.4
         version: 5.0.4(eslint@10.16.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)
+      eslint-plugin-express-security:
+        specifier: ^4.4.3
+        version: 4.4.6(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2)
+      eslint-plugin-node-security:
+        specifier: ^6.3.8
+        version: 6.4.0(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2)
+      eslint-plugin-secure-coding:
+        specifier: ^6.5.7
+        version: 6.5.10(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2)
       etherpad-cli-client:
         specifier: ^4.0.3
         version: 4.0.3(supports-color@8.1.1)
@@ -1128,6 +1137,21 @@ packages:
 
   '@iconify/types@2.0.0':
     resolution: {integrity: sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg==}
+
+  '@interlace/eslint-devkit@2.5.3':
+    resolution: {integrity: sha512-4Pnf7PxZSve3Gc1tD8E9KKzTrZ07TgjZM/jmjMJwDJTYVZ5FUW1pYxYqMOQeDbH0Ruuga/aZFMvz3kI7P/LICg==}
+    engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+    peerDependencies:
+      eslint: ^8.40.0 || ^9.0.0 || ^10.0.0
+      oxc-resolver: ^11.24.2
+      typescript: '>=4.8.4'
+    peerDependenciesMeta:
+      eslint:
+        optional: true
+      oxc-resolver:
+        optional: true
+      typescript:
+        optional: true
 
   '@internationalized/number@3.6.8':
     resolution: {integrity: sha512-8UmMFia46DUt+k97zKd9fKWXcWHR+k8ae3eYzILETuT2KbIvLyOfac7zesw+sJdRAAZ7Q9pM1Mk22aXp2LD0Ig==}
@@ -3286,6 +3310,15 @@ packages:
     peerDependencies:
       eslint: '>=8'
 
+  eslint-plugin-express-security@4.4.6:
+    resolution: {integrity: sha512-5qufh5szyX8PbuT72vbNBPA/4M+VLZygxtH4Y8RN+YeqEaUipG/O26Cjb+73epEBEawqoDk7LasrWMogbZNPxA==}
+    engines: {node: '>=22.13.0'}
+    peerDependencies:
+      eslint: ^8.40.0 || ^9.0.0 || ^10.0.0
+    peerDependenciesMeta:
+      eslint:
+        optional: true
+
   eslint-plugin-import@2.32.0:
     resolution: {integrity: sha512-whOE1HFo/qJDyX4SnXzP4N6zOWn79WhnCUY/iDR0mPfQZO8wcYE4JClzI2oZrhBnnMUCBCHZhO6VQyoBU95mZA==}
     engines: {node: '>=4'}
@@ -3313,6 +3346,15 @@ packages:
     peerDependencies:
       eslint: '>=8.23.0'
 
+  eslint-plugin-node-security@6.4.0:
+    resolution: {integrity: sha512-qrNr9CkQbTGg8FpwxoEkQyuW8tC8aROLxp4+b4wZeD7/mjoRooYeAIJ3dfMyyVVhx1UpevjJRh8D5A3YEW8yQw==}
+    engines: {node: '>=22.13.0'}
+    peerDependencies:
+      eslint: ^8.40.0 || ^9.0.0 || ^10.0.0
+    peerDependenciesMeta:
+      eslint:
+        optional: true
+
   eslint-plugin-prefer-arrow@1.2.3:
     resolution: {integrity: sha512-J9I5PKCOJretVuiZRGvPQxCbllxGAV/viI20JO3LYblAodofBxyMnZAJ+WGeClHgANnSJberTNoFWWjrWKBuXQ==}
     peerDependencies:
@@ -3334,6 +3376,18 @@ packages:
     resolution: {integrity: sha512-VYgz1iCC5LxeAd6YRz5ATfg8WKrNb1ulHMpCe4pQpn3CS9DiYpZi5wcag73O8iChLhrl/CmlGMmzA6eXZ2cX4Q==}
     peerDependencies:
       eslint: ^9 || ^10
+
+  eslint-plugin-secure-coding@6.5.10:
+    resolution: {integrity: sha512-a0q3K4LrLX1Swv6QMcOA+IsNsrXYoVLXhfi/RjuyZbwZJk3mTRLLoULlsEcOHgjpOYpUQjLQV/GZ+j8sgjO/pw==}
+    engines: {node: '>=22.13.0'}
+    peerDependencies:
+      eslint: ^8.40.0 || ^9.0.0 || ^10.0.0
+      recheck: ^4.6.2
+    peerDependenciesMeta:
+      eslint:
+        optional: true
+      recheck:
+        optional: true
 
   eslint-plugin-you-dont-need-lodash-underscore@6.14.0:
     resolution: {integrity: sha512-3zkkU/O1agczP7szJGHmisZJS/AknfVl6mb0Zqoc95dvFsdmfK+cbhrn+Ffy0UWB1pgDJwQr7kIO3rPstWs3Dw==}
@@ -6475,6 +6529,11 @@ snapshots:
 
   '@iconify/types@2.0.0': {}
 
+  '@interlace/eslint-devkit@2.5.3(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2)':
+    optionalDependencies:
+      eslint: 10.16.0(supports-color@8.1.1)
+      typescript: 7.0.2
+
   '@internationalized/number@3.6.8':
     dependencies:
       '@swc/helpers': 0.5.23
@@ -8544,6 +8603,15 @@ snapshots:
       eslint: 10.16.0(supports-color@8.1.1)
       eslint-compat-utils: 0.5.1(eslint@10.16.0(supports-color@8.1.1))
 
+  eslint-plugin-express-security@4.4.6(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2):
+    dependencies:
+      '@interlace/eslint-devkit': 2.5.3(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2)
+    optionalDependencies:
+      eslint: 10.16.0(supports-color@8.1.1)
+    transitivePeerDependencies:
+      - oxc-resolver
+      - typescript
+
   eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.74.0(eslint@10.16.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2))(eslint-import-resolver-typescript@3.9.1)(eslint@10.16.0(supports-color@8.1.1))(supports-color@8.1.1):
     dependencies:
       '@rtsao/scc': 1.1.0
@@ -8601,6 +8669,15 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
+  eslint-plugin-node-security@6.4.0(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2):
+    dependencies:
+      '@interlace/eslint-devkit': 2.5.3(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2)
+    optionalDependencies:
+      eslint: 10.16.0(supports-color@8.1.1)
+    transitivePeerDependencies:
+      - oxc-resolver
+      - typescript
+
   eslint-plugin-prefer-arrow@1.2.3(eslint@10.16.0(supports-color@8.1.1)):
     dependencies:
       eslint: 10.16.0(supports-color@8.1.1)
@@ -8622,6 +8699,15 @@ snapshots:
   eslint-plugin-react-refresh@0.5.8(eslint@10.16.0(supports-color@8.1.1)):
     dependencies:
       eslint: 10.16.0(supports-color@8.1.1)
+
+  eslint-plugin-secure-coding@6.5.10(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2):
+    dependencies:
+      '@interlace/eslint-devkit': 2.5.3(eslint@10.16.0(supports-color@8.1.1))(typescript@7.0.2)
+    optionalDependencies:
+      eslint: 10.16.0(supports-color@8.1.1)
+    transitivePeerDependencies:
+      - oxc-resolver
+      - typescript
 
   eslint-plugin-you-dont-need-lodash-underscore@6.14.0:
     dependencies:
