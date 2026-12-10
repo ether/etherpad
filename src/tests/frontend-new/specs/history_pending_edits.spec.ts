@@ -65,8 +65,9 @@ test('keeps the editor visible until text composition ends', async ({page, reque
   const padId = await goToNewPad(page);
   const body = await getPadBody(page);
   await body.click();
-  await body.dispatchEvent('compositionstart', {bubbles: true});
   await page.keyboard.insertText('composed text');
+  // Firefox's insertText can send its own compositionend. Start the controlled composition after it.
+  await body.dispatchEvent('compositionstart', {bubbles: true});
   await page.locator('.buttonicon-history').click();
   await expect(page.locator('#history-banner')).toBeHidden();
 
