@@ -47,6 +47,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
   let lastCommitTime = 0;
   let initialStartConnectTime = 0;
   let commitDelay = 500;
+  let pendingFlush = null;
 
   const userId = initialUserInfo.userId;
 
@@ -93,10 +94,28 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
   }
 
   const handleUserChanges = () => {
-    if (editor.getInInternationalComposition()) {
-      // handleUserChanges() will be called again once composition ends so there's no need to set up
-      // a future call before returning.
+    const composition = editor.getInInternationalComposition();
+    if (composition) {
+      // History can be requested during composition without another edit to wake the pump.
+      const flush = pendingFlush;
+      if (flush && flush.composition !== composition) {
+        flush.composition = composition;
+        void composition.then(() => {
+          if (pendingFlush === flush) handleUserChanges();
+        });
+      }
       return;
+    }
+    if (pendingFlush) {
+      if (!getSocket() || channelState !== 'CONNECTED') {
+        pendingFlush.finish(false);
+        return;
+      }
+      // Capture DOM edits that the editor's idle timer hasn't incorporated yet.
+      if (!committing && !isPendingRevision && !editor.incorporatePendingChanges()) {
+        pendingFlush.finish(true);
+        return;
+      }
     }
     const now = Date.now();
     if ((!getSocket()) || channelState === 'CONNECTING') {
@@ -155,6 +174,27 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
       // run again in a few seconds, to detect a disconnect
       setTimeout(handleUserChanges, 3000);
     }
+  };
+
+  const flushPendingChanges = () => {
+    if (pendingFlush) return pendingFlush.promise;
+    let finish: (saved: boolean) => void;
+    const promise = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => finish(false), 15000);
+      finish = (saved) => {
+        clearTimeout(timer);
+        pendingFlush = null;
+        resolve(saved);
+      };
+    });
+    pendingFlush = {promise, finish, composition: null};
+    try {
+      handleUserChanges();
+    } catch (err) {
+      finish(false);
+      console.error('Could not flush pending pad changes', err);
+    }
+    return promise;
   };
 
   const acceptCommit = () => {
@@ -374,6 +414,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
   const setChannelState = (newChannelState, moreInfo) => {
     if (newChannelState !== channelState) {
       channelState = newChannelState;
+      if (channelState !== 'CONNECTED') pendingFlush?.finish(false);
       callbacks.onChannelStateChange(channelState, moreInfo);
     }
   };
@@ -508,6 +549,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     getCurrentRevisionNumber,
     getMissedChanges,
     hasUnacceptedCommit: () => stateMessage != null,
+    flushPendingChanges,
     callWhenNotCommitting,
     addHistoricalAuthors: tellAceAboutHistoricalAuthors,
     setChannelState,

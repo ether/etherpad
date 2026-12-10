@@ -794,7 +794,7 @@ const pad = {
       $('#colorpicker').farbtastic({callback: '#mycolorpickerpreview', width: 220});
       $('#readonlyinput').on('click', () => { padeditbar.setEmbedLinks(); });
       padcookie.init();
-      padMode.init();
+      padMode.init(() => pad.collabClient?.flushPendingChanges());
       await handshake();
       this._afterHandshake();
     })());
