@@ -1,3 +1,16 @@
+# 3.3.26
+
+3.3.26 tightens the validation of chat messages and fixes several problems with compacting pads. Upgrading is recommended.
+
+### Security
+
+- **Chat — chat messages are validated before they are stored (#8658).** The server copied a browser's chat message as sent. It now requires the text to be a string, truncates text over 10,000 characters (the chat box itself stops at 999), keeps `customMetadata` up to 4 KB of JSON, and drops other fields sent by the browser. Chat history sent to browsers follows the same text rules; stored messages, HTTP API history and pad exports are unchanged. Plugins that add data to chat messages in the `chatSendMessage` hook should put it in `message.customMetadata`; see `doc/api/hooks_client-side.md`. Reported by @AzhariRamadhan and @Fuma2514.
+
+### Notable fixes
+
+- **Compaction — removing all of a pad's revisions keeps the rest of the pad (#8643).** Full compaction (`compactPad` without `keepRevisions`) dropped the pad's chat, settings, public status, read-only ID, deletion token and creator. These are now kept. Saved revisions are still cleared, as documented.
+- **Compaction — pads with longer names can be compacted (#8643).** Full compaction failed with `destinationID is not a valid padId` for pad names longer than about 23 characters. The temporary pad it uses is now also named with cryptographically secure randomness.
+
 # 3.3.25
 
 3.3.25 is a security hardening release. Pad imports are now accepted only from this server's own pages, and API key changes take effect when settings are reloaded from the admin page. Upgrading is recommended.
