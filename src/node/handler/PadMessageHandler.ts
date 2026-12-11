@@ -74,6 +74,8 @@ const NO_CREDENTIALS = Object.freeze({session: Object.freeze({}), headers: Objec
 const credentialRequest = (socket: any): SocketClientRequest =>
   (ambientCredentialsTrusted(socket) ? socket.client.request : NO_CREDENTIALS) as any;
 const { checkValidRev } = require('../utils/checkValidRev');
+const {sanitizeChatMessageText, sanitizeChatMessageCustomMetadata} =
+  require('../utils/chatMessageLimits');
 
 let rateLimiter:any;
 let socketio: any = null;
@@ -823,11 +825,23 @@ exports.handleCustomMessage = (padID: string, msgString:string) => {
  */
 const handleChatMessage = async (
     socket:any, message: ChatMessageMessage, ctx: MessageContext) => {
-  const chatMessage = ChatMessage.fromObject(message.data.message);
   const {padId, author: authorId} = ctx;
-  // Don't trust the user-supplied values.
-  chatMessage.time = Date.now();
-  chatMessage.authorId = authorId;
+  // A CHAT_MESSAGE is stored and rebroadcast to every client of the pad, so the record is built
+  // from an allowlist of validated fields instead of copying the client's object: `text` must be a
+  // string of bounded length, `customMetadata` must be small, and everything else (authorId, time,
+  // unknown fields) is server-owned or dropped.
+  const incoming = message.data.message;
+  if (incoming == null || typeof incoming !== 'object' || Array.isArray(incoming)) {
+    throw new Error('missing or invalid chat message');
+  }
+  const rawText = (incoming as any).text;
+  if (typeof rawText !== 'string') {
+    throw new Error('chat message text must be a string');
+  }
+  const text = sanitizeChatMessageText(rawText) ?? '';
+  const chatMessage = new ChatMessage(text, authorId, Date.now());
+  const customMetadata = sanitizeChatMessageCustomMetadata((incoming as any).customMetadata);
+  if (customMetadata !== undefined) chatMessage.customMetadata = customMetadata;
   await exports.sendChatMessageToPadClients(chatMessage, padId);
 };
 
@@ -874,11 +888,21 @@ const handleGetChatMessages = async (
   const pad = await padManager.getPad(padId, null, authorId);
 
   const chatMessages = await pad.getChatMessages(start, end);
+  // Records written before the text limits existed may hold an oversized or non-string text. The
+  // stored value is left untouched (HTTP history and native exports read it verbatim), so bound what
+  // this client receives instead, on a copy of each message.
+  const messages = chatMessages.map((message: ChatMessage|null) => {
+    if (message == null) return message;
+    // Keep the ChatMessage prototype so the emitted record serializes as before (userId/userName).
+    const copy = Object.assign(Object.create(ChatMessage.prototype), message);
+    copy.text = sanitizeChatMessageText(copy.text) ?? '';
+    return copy;
+  });
   const infoMsg = {
     type: 'COLLABROOM',
     data: {
       type: 'CHAT_MESSAGES',
-      messages: chatMessages,
+      messages,
     },
   };
 

@@ -645,6 +645,9 @@ class Pad {
     const entry = await this.db.get(`pad:${this.id}:chat:${entryNum}`);
     if (entry == null) return null;
     const message = ChatMessage.fromObject(entry as ChatMessage);
+    // The stored text is returned verbatim: HTTP history and native pad exports read through this
+    // getter and write the result back on import, so nothing here may rewrite saved data. Bounds are
+    // applied where a record is prepared for a client (see handleGetChatMessages()).
     message.displayName = await authorManager.getAuthorName(message.authorId);
     return message;
   }
