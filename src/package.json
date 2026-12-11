@@ -30,7 +30,7 @@
     }
   ],
   "dependencies": {
-    "@elastic/elasticsearch": "^9.5.1",
+    "@elastic/elasticsearch": "^9.6.0",
     "async": "^3.2.6",
     "cassandra-driver": "^4.10.0",
     "cookie-parser": "^1.4.7",
