@@ -10,6 +10,8 @@ const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
 const DB = require('../../../node/db/DB');
 const ChatMessage = require('../../../static/js/ChatMessage').default;
+const exportEtherpad = require('../../../node/utils/ExportEtherpad');
+const {generateJWTToken} = require('../common');
 const {
   MAX_CHAT_MESSAGE_TEXT_LENGTH,
   MAX_CHAT_MESSAGE_METADATA_BYTES,
@@ -95,7 +97,12 @@ describe(__filename, function () {
 
   afterEach(async function () {
     while (sockets.length) sockets.pop().close();
-    if (await padManager.doesPadExist(padId)) await padManager.removePad(padId);
+    // Remove the whole pad: pad.remove() also drops its chat and revision records, so a persistent
+    // test database does not accumulate unreachable entries from these random pad IDs.
+    if (await padManager.doesPadExist(padId)) {
+      const pad = await padManager.getPad(padId);
+      await pad.remove();
+    }
   });
 
   describe('sanitizeChatMessageText', function () {
@@ -277,6 +284,59 @@ describe(__filename, function () {
       assert.equal(messages[0].text.length, MAX_CHAT_MESSAGE_TEXT_LENGTH);
       // The client reads this value as a string, so a stored non-string replays as ''.
       assert.equal(messages[1].text, '');
+    });
+  });
+
+  // Readers of stored records must not rewrite them: only the websocket history handler bounds what
+  // a client receives, so HTTP history and native exports keep the text that was saved.
+  describe('stored text is preserved for readers other than the websocket history', function () {
+    const appendLegacyMessage = async (text: any) => {
+      const pad = await padManager.getPad(padId, 'hello\n', 'a.legacy');
+      await pad.appendChatMessage(new ChatMessage(text, 'a.legacy', Date.now()));
+      return pad;
+    };
+
+    it('returns the stored text unchanged in HTTP chat history', async function () {
+      const oversizedText = 'A'.repeat(OVERSIZED);
+      await appendLegacyMessage(oversizedText);
+      const apiVersion = require('../../../node/handler/APIHandler').latestApiVersion;
+      const res = await agent.get(`/api/${apiVersion}/getChatHistory`)
+          .query({padID: padId, start: 0, end: 0})
+          .set('authorization', await generateJWTToken())
+          .expect(200);
+      assert.equal(res.body.code, 0);
+      assert.equal(res.body.data.messages.length, 1);
+      assert.equal(res.body.data.messages[0].text, oversizedText);
+    });
+
+    it('includes the full text in a native pad export', async function () {
+      const oversizedText = 'A'.repeat(OVERSIZED);
+      await appendLegacyMessage(oversizedText);
+      const data = await exportEtherpad.getPadRaw(padId, null);
+      assert.equal(data[`pad:${padId}:chat:0`].text, oversizedText);
+    });
+
+    it('bounds the text only in the websocket replay', async function () {
+      const oversizedText = 'A'.repeat(OVERSIZED);
+      await appendLegacyMessage(oversizedText);
+
+      const client = await join();
+      const messagesP = waitForMessage(client.socket,
+          (m) => m.type === 'COLLABROOM' && m.data.type === 'CHAT_MESSAGES');
+      client.socket.emit('message', {
+        component: 'pad',
+        type: 'COLLABROOM',
+        data: {type: 'GET_CHAT_MESSAGES', start: 0, end: 0},
+      });
+      const {messages} = (await messagesP).data;
+      assert.equal(messages.length, 1);
+      assert.equal(messages[0].text.length, MAX_CHAT_MESSAGE_TEXT_LENGTH);
+      // The replay keeps the wire format clients read (authorId as the legacy userId property).
+      assert.equal(messages[0].userId, 'a.legacy');
+
+      // Replaying does not change what is stored.
+      const [stored] = await storedMessages();
+      assert.equal(stored.text, oversizedText);
     });
   });
 });

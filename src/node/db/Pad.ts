@@ -21,7 +21,6 @@ const padManager = require('./PadManager');
 const padMessageHandler = require('../handler/PadMessageHandler');
 const groupManager = require('./GroupManager');
 const CustomError = require('../utils/customError');
-const {sanitizeChatMessageText} = require('../utils/chatMessageLimits');
 import readOnlyManager from './ReadOnlyManager';
 import randomString from '../utils/randomstring';
 import {SYSTEM_AUTHOR_ID} from '../utils/SystemAuthor';
@@ -646,10 +645,9 @@ class Pad {
     const entry = await this.db.get(`pad:${this.id}:chat:${entryNum}`);
     if (entry == null) return null;
     const message = ChatMessage.fromObject(entry as ChatMessage);
-    // Records written before the chat text validation existed may hold an oversized or non-string
-    // text. Clients render this value as a string, so normalize it on the way out: truncate to the
-    // cap and use an empty string when the stored value is not text.
-    message.text = sanitizeChatMessageText(message.text) ?? '';
+    // The stored text is returned verbatim: HTTP history and native pad exports read through this
+    // getter and write the result back on import, so nothing here may rewrite saved data. Bounds are
+    // applied where a record is prepared for a client (see handleGetChatMessages()).
     message.displayName = await authorManager.getAuthorName(message.authorId);
     return message;
   }

@@ -888,11 +888,21 @@ const handleGetChatMessages = async (
   const pad = await padManager.getPad(padId, null, authorId);
 
   const chatMessages = await pad.getChatMessages(start, end);
+  // Records written before the text limits existed may hold an oversized or non-string text. The
+  // stored value is left untouched (HTTP history and native exports read it verbatim), so bound what
+  // this client receives instead, on a copy of each message.
+  const messages = chatMessages.map((message: ChatMessage|null) => {
+    if (message == null) return message;
+    // Keep the ChatMessage prototype so the emitted record serializes as before (userId/userName).
+    const copy = Object.assign(Object.create(ChatMessage.prototype), message);
+    copy.text = sanitizeChatMessageText(copy.text) ?? '';
+    return copy;
+  });
   const infoMsg = {
     type: 'COLLABROOM',
     data: {
       type: 'CHAT_MESSAGES',
-      messages: chatMessages,
+      messages,
     },
   };
 
