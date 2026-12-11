@@ -1,7 +1,7 @@
 {
   "name": "admin",
   "private": true,
-  "version": "3.3.25",
+  "version": "3.3.26",
   "type": "module",
   "scripts": {
     "dev": "pnpm gen:api && vite",
