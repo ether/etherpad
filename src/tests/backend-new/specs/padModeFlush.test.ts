@@ -2,7 +2,7 @@
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {JSDOM} from 'jsdom';
-import {PadModeController} from '../../../static/js/pad_mode';
+import {createBeforeEnterHistoryHook, PadModeController} from '../../../static/js/pad_mode';
 
 describe('PadModeController beforeEnterHistory flush (#8595)', () => {
   const originalWindow = globalThis.window;
@@ -10,6 +10,7 @@ describe('PadModeController beforeEnterHistory flush (#8595)', () => {
   const originalHistory = globalThis.history;
 
   afterEach(() => {
+    vi.restoreAllMocks();
     (globalThis as any).window = originalWindow;
     (globalThis as any).document = originalDocument;
     (globalThis as any).history = originalHistory;
@@ -54,17 +55,22 @@ describe('PadModeController beforeEnterHistory flush (#8595)', () => {
     expect(controller.getMode()).toBe('history');
   });
 
-  it('still enters history mode if beforeEnterHistory throws', () => {
+  it('still enters history mode and logs diagnostic if beforeEnterHistory throws', () => {
     const dom = setupDom();
+    const flushError = new Error('flush failed');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const controller = new PadModeController({
       beforeEnterHistory: () => {
-        throw new Error('flush failed');
+        throw flushError;
       },
     });
 
     expect(() => controller.enterHistory()).not.toThrow();
     expect(dom.window.document.body.classList.contains('history-mode')).toBe(true);
     expect(controller.getMode()).toBe('history');
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0][0]).toContain('history');
+    expect(errorSpy.mock.calls[0][1]).toBe(flushError);
   });
 
   it('does not re-run beforeEnterHistory when already in history mode', () => {
@@ -76,5 +82,60 @@ describe('PadModeController beforeEnterHistory flush (#8595)', () => {
     controller.enterHistory(2);
 
     expect(beforeEnterHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers normalization and flush until active IME composition ends', async () => {
+    setupDom();
+    let resolveComposition!: () => void;
+    let composition: Promise<void> | null = new Promise<void>((resolve) => {
+      resolveComposition = resolve;
+    });
+    const events: string[] = [];
+
+    const controller = new PadModeController({
+      beforeEnterHistory: createBeforeEnterHistoryHook(() => ({
+        getComposition: () => composition,
+        incorporate: () => { events.push('incorporate'); },
+        flush: () => { events.push('flush'); },
+      })),
+    });
+
+    controller.enterHistory();
+    expect(events).toEqual([]);
+    expect(controller.getMode()).toBe('history');
+
+    composition = null;
+    resolveComposition();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(events).toEqual(['incorporate', 'flush']);
+  });
+
+  it('logs diagnostic when deferred post-composition flush throws', async () => {
+    setupDom();
+    let resolveComposition!: () => void;
+    let composition: Promise<void> | null = new Promise<void>((resolve) => {
+      resolveComposition = resolve;
+    });
+    const deferredError = new Error('deferred flush failed');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const controller = new PadModeController({
+      beforeEnterHistory: createBeforeEnterHistoryHook(() => ({
+        getComposition: () => composition,
+        incorporate: () => {},
+        flush: () => { throw deferredError; },
+      })),
+    });
+
+    controller.enterHistory();
+    composition = null;
+    resolveComposition();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0][1]).toBe(deferredError);
   });
 });

@@ -92,8 +92,20 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     });
   }
 
+  let pendingCompositionFlush = null;
+
   const handleUserChanges = (flush = false) => {
-    if (editor.getInInternationalComposition()) {
+    const composition = editor.getInInternationalComposition();
+    if (composition) {
+      if (flush && typeof composition.then === 'function' && pendingCompositionFlush !== composition) {
+        pendingCompositionFlush = composition;
+        void composition.then(() => {
+          if (pendingCompositionFlush === composition) {
+            pendingCompositionFlush = null;
+            handleUserChanges(true);
+          }
+        });
+      }
       // handleUserChanges() will be called again once composition ends so there's no need to set up
       // a future call before returning.
       return;

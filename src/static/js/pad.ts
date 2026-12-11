@@ -42,7 +42,7 @@ const getCollabClient = require('./collab_client').getCollabClient;
 const padconnectionstatus = require('./pad_connectionstatus').padconnectionstatus;
 const padcookie = require('./pad_cookie').padcookie;
 const padeditbar = require('./pad_editbar').padeditbar;
-const padMode = require('./pad_mode').padMode;
+const {createBeforeEnterHistoryHook, padMode} = require('./pad_mode');
 const padeditor = require('./pad_editor').padeditor;
 const padimpexp = require('./pad_impexp').padimpexp;
 const padmodals = require('./pad_modals').padmodals;
@@ -795,11 +795,14 @@ const pad = {
       $('#readonlyinput').on('click', () => { padeditbar.setEmbedLinks(); });
       padcookie.init();
       padMode.init({
-        beforeEnterHistory: () => {
-          if (!pad.collabClient) return;
-          padeditor.ace?.callWithAce(() => {}, 'enterHistory', true);
-          pad.collabClient.flushPendingChanges();
-        },
+        beforeEnterHistory: createBeforeEnterHistoryHook(() => {
+          if (!pad.collabClient) return null;
+          return {
+            getComposition: () => padeditor.ace?.getInInternationalComposition?.(),
+            incorporate: () => padeditor.ace?.callWithAce(() => {}, 'enterHistory', true),
+            flush: () => pad.collabClient.flushPendingChanges(),
+          };
+        }),
       });
       await handshake();
       this._afterHandshake();

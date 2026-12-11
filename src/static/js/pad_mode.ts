@@ -23,6 +23,37 @@ export type PadModeInitOptions = {
   beforeEnterHistory?: () => void;
 };
 
+export type HistoryFlushTarget = {
+  getComposition: () => Promise<unknown> | null | undefined;
+  incorporate: () => void;
+  flush: () => void;
+};
+
+export const createBeforeEnterHistoryHook = (
+  getTarget: () => HistoryFlushTarget | null,
+): (() => void) => () => {
+  const target = getTarget();
+  if (!target) return;
+  const flushNow = () => {
+    const current = getTarget();
+    if (!current) return;
+    current.incorporate();
+    current.flush();
+  };
+  const composition = target.getComposition();
+  if (composition && typeof composition.then === 'function') {
+    void composition.then(() => {
+      try {
+        flushNow();
+      } catch (err) {
+        console.error('Failed to flush pending changes before entering history mode:', err);
+      }
+    });
+    return;
+  }
+  flushNow();
+};
+
 const HASH_PREFIX = '#rev/';
 
 // Parse the outer-page hash. Accepts both the new "#rev/N" form and the
@@ -166,7 +197,10 @@ export class PadModeController {
     if (this.beforeEnterHistory) {
       try {
         this.beforeEnterHistory();
-      } catch (_e) { /* keep entering history mode if the flush hook fails */ }
+      } catch (err) {
+        // Keep entering history mode if the flush hook fails, but log for diagnostics.
+        console.error('Failed to flush pending changes before entering history mode:', err);
+      }
     }
     this.mode = 'history';
     document.body.classList.add('history-mode');
