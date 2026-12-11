@@ -63,7 +63,7 @@
     "mime-types": "^3.0.2",
     "mongodb": "^7.10.0",
     "mssql": "^12.8.4",
-    "mysql2": "^3.26.4",
+    "mysql2": "^3.26.6",
     "nano": "^11.0.8",
     "nodemailer": "^10.6.6",
     "oidc-provider": "9.16.1",
