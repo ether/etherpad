@@ -22,12 +22,17 @@ const logger = log4js.getLogger('padRetention');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const FIRST_SWEEP_DELAY_MS = 60 * 1000;
+// Key prefix of the small record left behind by a real deletion, so visitors
+// for `expiredNoticeDays` days learn why a pad is new even when the periodic
+// sweep, not an open, did the deleting.
+const DELETED_KEY_PREFIX = 'padRetentionDeleted:';
 
 export type RetentionConfig = {
   dryRun: boolean,
   deleteAfterMs: number,
   deleteAfterDays: number,
   warnBeforeMs: number,
+  expiredNoticeDays: number,
   sweepIntervalMs: number,
   excludeGroupPads: boolean,
   excludePattern: RegExp | null,
@@ -58,6 +63,10 @@ export const parseConfig = (raw: any = settings.padRetention): RetentionConfig |
   if (typeof warnBeforeDays !== 'number' || !Number.isFinite(warnBeforeDays) || warnBeforeDays < 0) {
     throw new Error(`padRetention.warnBeforeDays must be 0 or more, got ${JSON.stringify(raw.warnBeforeDays)}`);
   }
+  const expiredNoticeDays = raw.expiredNoticeDays ?? 7;
+  if (typeof expiredNoticeDays !== 'number' || !Number.isFinite(expiredNoticeDays) || expiredNoticeDays < 0) {
+    throw new Error(`padRetention.expiredNoticeDays must be 0 or more, got ${JSON.stringify(raw.expiredNoticeDays)}`);
+  }
   const sweepIntervalHours = raw.sweepIntervalHours ?? 1;
   if (!isPositive(sweepIntervalHours)) {
     throw new Error(`padRetention.sweepIntervalHours must be a positive number, got ${JSON.stringify(raw.sweepIntervalHours)}`);
@@ -78,6 +87,7 @@ export const parseConfig = (raw: any = settings.padRetention): RetentionConfig |
     deleteAfterMs: raw.deleteAfterDays * DAY_MS,
     deleteAfterDays: raw.deleteAfterDays,
     warnBeforeMs: warnBeforeDays * DAY_MS,
+    expiredNoticeDays,
     sweepIntervalMs: sweepIntervalHours * HOUR_MS,
     excludeGroupPads: raw.excludeGroupPads !== false,
     excludePattern,
@@ -114,6 +124,56 @@ export const checkPad = async (
   return {action: 'expire', lastEdited};
 };
 
+/**
+ * Reads the deletion record of a pad, or null when there is none (or it can't
+ * be read: a broken record must never block a pad from opening).
+ */
+const readDeletedRecord = async (padId: string): Promise<{deletedAt: number, deleteAfterDays: number} | null> => {
+  try {
+    const record = await db.get(`${DELETED_KEY_PREFIX}${padId}`);
+    if (record == null) return null;
+    if (typeof record.deletedAt !== 'number' || !Number.isFinite(record.deletedAt)) return null;
+    if (typeof record.deleteAfterDays !== 'number' || !Number.isFinite(record.deleteAfterDays)) return null;
+    return {deletedAt: record.deletedAt, deleteAfterDays: record.deleteAfterDays};
+  } catch (err: any) {
+    logger.warn(`could not read the deletion record of pad ${padId}: ${err.stack || err}`);
+    return null;
+  }
+};
+
+/**
+ * Remembers a real deletion for `expiredNoticeDays`, so every visitor within
+ * that window is told the pad was deleted and is new. A failed write must not
+ * turn a finished deletion into a failure.
+ */
+const recordDeletion = async (padId: string, cfg: RetentionConfig) => {
+  if (cfg.expiredNoticeDays <= 0) return;
+  try {
+    await db.set(`${DELETED_KEY_PREFIX}${padId}`,
+        {deletedAt: Date.now(), deleteAfterDays: cfg.deleteAfterDays});
+  } catch (err: any) {
+    logger.warn(`could not record the deletion of pad ${padId}: ${err.stack || err}`);
+  }
+};
+
+/** Drops deletion records older than the notice window (all of them when it is off). */
+const pruneDeletedRecords = async (cfg: RetentionConfig, cancelled: () => boolean) => {
+  const cutoff = cfg.expiredNoticeDays > 0 ? Date.now() - cfg.expiredNoticeDays * DAY_MS : Infinity;
+  const keys: string[] = await db.findKeys(`${DELETED_KEY_PREFIX}*`, null);
+  for (const key of keys) {
+    if (cancelled()) return;
+    try {
+      const record = await db.get(key);
+      const deletedAt = record?.deletedAt;
+      if (typeof deletedAt !== 'number' || !Number.isFinite(deletedAt) || deletedAt < cutoff) {
+        await db.remove(key);
+      }
+    } catch (err: any) {
+      logger.warn(`could not prune ${key}: ${err.stack || err}`);
+    }
+  }
+};
+
 const inFlight = new Map<string, Promise<boolean>>();
 
 /**
@@ -136,6 +196,7 @@ export const expirePad = async (padId: string, cfg: RetentionConfig): Promise<bo
     await pad.remove();
     logger.info(`deleted pad ${padId}: last edited ${lastEdited}, ` +
         `older than deleteAfterDays=${cfg.deleteAfterDays}`);
+    await recordDeletion(padId, cfg);
     return true;
   })();
   inFlight.set(padId, p);
@@ -173,6 +234,13 @@ export const sweep = async (
     // Let pad traffic through between pads on large instances.
     await new Promise((resolve) => setImmediate(resolve));
   }
+  if (!cfg.dryRun) {
+    try {
+      await pruneDeletedRecords(cfg, cancelled);
+    } catch (err: any) {
+      logger.warn(`could not prune deletion records: ${err.stack || err}`);
+    }
+  }
   report.durationMs = Date.now() - started;
   logger.info(`sweep${cfg.dryRun ? ' (dry run)' : ''}: checked ${report.checked}, ` +
       `${cfg.dryRun ? 'would delete' : 'deleted'} ${report.deleted}, ` +
@@ -192,6 +260,9 @@ export const checkOnOpen = async (padId: string, now: number = Date.now()): Prom
   if (cfg == null || cfg.dryRun) return null;
   try {
     const result = await checkPad(padId, cfg, now);
+    // Pads the operator protected get no notice at all.
+    if (result.action === 'skip' &&
+        (result.reason === 'group pad' || result.reason === 'excludePattern')) return null;
     if (result.action === 'expire') {
       if (await expirePad(padId, cfg)) return {state: 'expired', deleteAfterDays: cfg.deleteAfterDays};
       return null;
@@ -199,6 +270,14 @@ export const checkOnOpen = async (padId: string, now: number = Date.now()): Prom
     if (result.action === 'keep' && cfg.warnBeforeMs > 0) {
       const msRemaining = result.expiresAt - now;
       if (msRemaining <= cfg.warnBeforeMs) return {state: 'expiring', msRemaining};
+    }
+    // A recent deletion leaves a record behind, so this also covers the pad
+    // the previous visitor had re-created: the notice says the old pad is gone.
+    if (cfg.expiredNoticeDays > 0) {
+      const record = await readDeletedRecord(padId);
+      if (record != null && now - record.deletedAt < cfg.expiredNoticeDays * DAY_MS) {
+        return {state: 'expired', deleteAfterDays: record.deleteAfterDays};
+      }
     }
   } catch (err: any) {
     // Never block a pad from opening over retention.

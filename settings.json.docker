@@ -274,6 +274,7 @@
    *
    * `dryRun` logs pads that would be deleted without deleting them.
    * `warnBeforeDays` controls the notice shown in pads nearing deletion.
+   * `expiredNoticeDays` is how long visitors are told that a pad was deleted.
    * `excludeGroupPads` protects integration pads (g.xxx$name), and
    * `excludePattern` can protect pad IDs with a regular expression.
    */
@@ -282,6 +283,7 @@
     "dryRun": "${PAD_RETENTION_DRY_RUN:true}",
     "deleteAfterDays": "${PAD_RETENTION_DELETE_AFTER_DAYS:365}",
     "warnBeforeDays": "${PAD_RETENTION_WARN_BEFORE_DAYS:7}",
+    "expiredNoticeDays": "${PAD_RETENTION_EXPIRED_NOTICE_DAYS:7}",
     "sweepIntervalHours": "${PAD_RETENTION_SWEEP_INTERVAL_HOURS:1}",
     "excludeGroupPads": "${PAD_RETENTION_EXCLUDE_GROUP_PADS:true}",
     "excludePattern": "${PAD_RETENTION_EXCLUDE_PATTERN:null}"

@@ -76,6 +76,19 @@ describe(__filename, function () {
       });
     }
 
+    it('defaults expiredNoticeDays to 7', function () {
+      assert.equal(padRetention.parseConfig({enabled: true, deleteAfterDays: 30}).expiredNoticeDays, 7);
+    });
+
+    for (const [name, bad] of [
+      ['negative expiredNoticeDays', {expiredNoticeDays: -1}],
+      ['string expiredNoticeDays', {expiredNoticeDays: '7'}],
+    ] as [string, any][]) {
+      it(`rejects ${name}`, function () {
+        assert.throws(() => cfgFor(bad), /padRetention\.expiredNoticeDays/);
+      });
+    }
+
     it('start() logs an error and stays off when the config is invalid', async function () {
       const errorSpy = sinon.spy(log4js.getLogger('padRetention').constructor.prototype, 'error');
       try {
@@ -203,6 +216,119 @@ describe(__filename, function () {
       await makePad(31);
       const report = await padRetention.sweep(cfgFor({dryRun: true}), () => true);
       assert.equal(report.checked, 0);
+    });
+  });
+
+  describe('deletion records', function () {
+    const key = (padId: string) => `padRetentionDeleted:${padId}`;
+
+    // Same as the CLIENT_READY helper below, kept local so no existing test changes.
+    const openPadClient = async (padId: string) => {
+      const res = await agent.get(`/p/${padId}`).expect(200);
+      const socket = await common.connect(res);
+      try {
+        const {type, data} = await common.handshake(socket, padId);
+        assert.equal(type, 'CLIENT_VARS');
+        return data;
+      } finally {
+        socket.close();
+      }
+    };
+
+    it('a sweep deletion is noticed by every later visitor', async function () {
+      settings.padRetention = {
+        enabled: true, dryRun: false, deleteAfterDays: 30, warnBeforeDays: 7,
+        expiredNoticeDays: 7, sweepIntervalHours: 1, excludeGroupPads: true, excludePattern: null,
+      };
+      padRetention.start();
+      const padId = await makePad(31);
+      // The periodic sweep leaves no pad behind, only the record.
+      await padRetention.sweep(cfgFor());
+      assert.equal(await padManager.doesPadExist(padId), false);
+      const record = await db.get(key(padId));
+      assert(Math.abs(record.deletedAt - Date.now()) < 60 * 1000, JSON.stringify(record));
+      assert.equal(record.deleteAfterDays, 30);
+      // Two successive opens: the first re-creates the pad, the second still
+      // sees the record of the pad that was deleted.
+      for (let i = 0; i < 2; i++) {
+        const clientVars = await openPadClient(padId);
+        assert.deepEqual(clientVars.padRetention, {state: 'expired', deleteAfterDays: 30});
+      }
+    });
+
+    it('says nothing once the record is older than expiredNoticeDays', async function () {
+      settings.padRetention = {
+        enabled: true, dryRun: false, deleteAfterDays: 30, warnBeforeDays: 7,
+        expiredNoticeDays: 7, sweepIntervalHours: 1, excludeGroupPads: true, excludePattern: null,
+      };
+      padRetention.start();
+      const padId = await makePad(1);
+      await db.set(key(padId), {deletedAt: Date.now() - 8 * DAY_MS, deleteAfterDays: 30});
+      assert.equal((await openPadClient(padId)).padRetention, null);
+    });
+
+    it('writes no record and says nothing when expiredNoticeDays is 0', async function () {
+      settings.padRetention = {
+        enabled: true, dryRun: false, deleteAfterDays: 30, warnBeforeDays: 7,
+        expiredNoticeDays: 0, sweepIntervalHours: 1, excludeGroupPads: true, excludePattern: null,
+      };
+      padRetention.start();
+      const padId = await makePad(31);
+      // Deleted on this very open, so this visitor is still told.
+      assert.deepEqual((await openPadClient(padId)).padRetention, {state: 'expired', deleteAfterDays: 30});
+      assert((await db.get(key(padId))) == null);
+      assert.equal((await openPadClient(padId)).padRetention, null);
+    });
+
+    it('writes no record in dry run', async function () {
+      const padId = await makePad(31);
+      assert(await padRetention.expirePad(padId, cfgFor({dryRun: true})));
+      assert((await db.get(key(padId))) == null);
+      assert(await padManager.doesPadExist(padId));
+    });
+
+    it('a sweep removes old records and keeps fresh ones', async function () {
+      const stale = `retention_${common.randomString()}`;
+      const fresh = `retention_${common.randomString()}`;
+      await db.set(key(stale), {deletedAt: Date.now() - 8 * DAY_MS, deleteAfterDays: 30});
+      await db.set(key(fresh), {deletedAt: Date.now(), deleteAfterDays: 30});
+      await padRetention.sweep(cfgFor());
+      assert((await db.get(key(stale))) == null);
+      assert((await db.get(key(fresh))) != null);
+    });
+
+    it('a sweep with expiredNoticeDays = 0 removes every record', async function () {
+      const padId = `retention_${common.randomString()}`;
+      await db.set(key(padId), {deletedAt: Date.now(), deleteAfterDays: 30});
+      await padRetention.sweep(cfgFor({expiredNoticeDays: 0}));
+      assert((await db.get(key(padId))) == null);
+    });
+
+    it('prefers the expiring notice over the deletion record', async function () {
+      settings.padRetention = {
+        enabled: true, dryRun: false, deleteAfterDays: 30, warnBeforeDays: 7,
+        expiredNoticeDays: 7, sweepIntervalHours: 1, excludeGroupPads: true, excludePattern: null,
+      };
+      padRetention.start();
+      // Re-created pad, already inside the warning window.
+      const padId = await makePad(25);
+      await db.set(key(padId), {deletedAt: Date.now(), deleteAfterDays: 30});
+      const clientVars = await openPadClient(padId);
+      assert.equal(clientVars.padRetention.state, 'expiring');
+      assert(Math.abs(clientVars.padRetention.msRemaining - 5 * DAY_MS) < 60 * 1000,
+          JSON.stringify(clientVars.padRetention));
+    });
+
+    it('gives skipped pads no notice', async function () {
+      settings.padRetention = {
+        enabled: true, dryRun: false, deleteAfterDays: 30, warnBeforeDays: 7,
+        expiredNoticeDays: 7, sweepIntervalHours: 1, excludeGroupPads: true,
+        excludePattern: '^retention_keepme_',
+      };
+      padRetention.start();
+      const padId = await makePad(1, `retention_keepme_${common.randomString()}`);
+      await db.set(key(padId), {deletedAt: Date.now(), deleteAfterDays: 30});
+      assert.equal((await openPadClient(padId)).padRetention, null);
     });
   });
 
