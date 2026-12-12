@@ -1,9 +1,41 @@
 import {expect, test} from '@playwright/test';
+import type {APIRequestContext, Page} from '@playwright/test';
 import {getPadBody, goToNewPad, goToPad, writeToPad} from '../helper/padHelper';
+
+const seedPad = async (page: Page, lines: string[]) => {
+  const readRevision = () => page.evaluate(
+      () => (window as any).pad.collabClient.getCurrentRevisionNumber());
+  const revision = await readRevision();
+  const body = await getPadBody(page);
+  await body.click();
+  await page.keyboard.press('ControlOrMeta+a');
+  // Replace the welcome text in one edit. Firefox's insertText flattens newlines.
+  if (lines.length === 1) {
+    await page.keyboard.insertText(lines[0]);
+  } else {
+    await body.evaluate((el, lines) => {
+      const doc = el.ownerDocument;
+      const html = lines.map((text) => {
+        const line = doc.createElement('div');
+        line.textContent = text;
+        return line.outerHTML;
+      }).join('');
+      if (!doc.execCommand('insertHTML', false, html)) throw new Error('Could not seed the pad');
+    }, lines);
+  }
+  await expect(body.locator(':scope > div')).toHaveText(lines);
+  // Wait for the server acknowledgement without consuming the shared export quota.
+  await expect.poll(readRevision).toBeGreaterThan(revision);
+};
+
+const exportPad = async (request: APIRequestContext, padId: string) => {
+  const response = await request.get(`http://localhost:9001/p/${padId}/export/txt`);
+  await expect(response).toBeOK();
+  return await response.text();
+};
 
 test('pending edit reaches the server while history is open', async ({page}) => {
   const padId = await goToNewPad(page);
-  const exportUrl = `http://localhost:9001/p/${padId}/export/txt`;
   const body = await getPadBody(page);
   await body.click();
   await body.evaluate((el) => {
@@ -14,23 +46,21 @@ test('pending edit reaches the server while history is open', async ({page}) => 
   await page.keyboard.insertText('edit before history');
   await expect(page.locator('#history-banner-return')).toBeVisible();
   await expect(page.locator('#history-banner-return')).toHaveText('Return to live');
-  await expect.poll(async () => (await page.request.get(exportUrl)).text())
-      .toContain('edit before history');
+  expect(await exportPad(page.request, padId)).toContain('edit before history');
 });
 
 test('closing history immediately preserves the last edit', async ({page, request}) => {
   const padId = await goToNewPad(page);
-  const exportUrl = `http://localhost:9001/p/${padId}/export/txt`;
-  await writeToPad(page, 'first');
-  await expect.poll(async () => (await request.get(exportUrl)).text()).toContain('first');
+  await seedPad(page, ['first']);
   // Make the existing throttle window long enough for the switch and tab close.
   await page.evaluate(() => { (window as any).pad.collabClient.commitDelay = 3000; });
+  await (await getPadBody(page)).getByText('first', {exact: true}).click();
   await page.keyboard.press('End');
   await page.keyboard.insertText(' second');
   await page.locator('.buttonicon-history').click();
   await expect(page.locator('#history-banner-return')).toBeVisible();
   await page.close();
-  await expect.poll(async () => (await request.get(exportUrl)).text()).toContain('first second');
+  expect(await exportPad(request, padId)).toBe('first second\n');
 });
 
 test('waits for both an in-flight commit and edits made behind it', async ({page, request}) => {
@@ -65,8 +95,7 @@ test('waits for both an in-flight commit and edits made behind it', async ({page
   await expect(page.locator('#history-frame')).toHaveCount(1);
   await expect(page.locator('#history-slider-input')).toHaveValue('0');
   await expect(page).toHaveURL(/\?lang=en#rev\/0$/);
-  const response = await request.get(`http://localhost:9001/p/${padId}/export/txt`);
-  expect(await response.text()).toContain('in flight plus queued');
+  expect(await exportPad(request, padId)).toContain('in flight plus queued');
   await page.locator('#history-banner-return').click();
   await expect(page).toHaveURL(/\?lang=en$/);
 });
@@ -83,8 +112,7 @@ test('keeps the editor visible until text composition ends', async ({page, reque
 
   await body.dispatchEvent('compositionend', {bubbles: true});
   await expect(page.locator('#history-banner-return')).toBeVisible();
-  const response = await request.get(`http://localhost:9001/p/${padId}/export/txt`);
-  expect(await response.text()).toContain('composed text');
+  expect(await exportPad(request, padId)).toContain('composed text');
 });
 
 test('saves a queued middle-line edit when a collaborator edits the same line', async ({
@@ -104,10 +132,7 @@ test('saves a queued middle-line edit when a collaborator edits the same line', 
     });
   });
   const padId = await goToNewPad(page);
-  const exportUrl = `http://localhost:9001/p/${padId}/export/txt`;
-  await writeToPad(page, 'above\nmiddle\nbelow');
-  await expect.poll(async () => (await request.get(exportUrl)).text())
-      .toContain('above\nmiddle\nbelow');
+  await seedPad(page, ['above', 'middle', 'below']);
 
   const collaborator = await browser.newPage();
   try {
@@ -139,8 +164,7 @@ test('saves a queued middle-line edit when a collaborator edits the same line', 
     sendHeldCommit!();
     await expect(page.locator('#history-banner-return')).toBeVisible();
     await page.close();
-    expect(await (await request.get(exportUrl)).text())
-        .toContain('above first\nremote middle local\nbelow');
+    expect(await exportPad(request, padId)).toBe('above first\nremote middle local\nbelow\n');
   } finally {
     await collaborator.close();
   }
@@ -150,9 +174,7 @@ test('preserves a pending middle-line edit when the native selection is lost', a
   page, request,
 }) => {
   const padId = await goToNewPad(page);
-  const exportUrl = `http://localhost:9001/p/${padId}/export/txt`;
-  await writeToPad(page, 'above\nmiddle\nbelow');
-  await expect.poll(async () => (await request.get(exportUrl)).text()).toContain('above\nmiddle\nbelow');
+  await seedPad(page, ['above', 'middle', 'below']);
   const body = await getPadBody(page);
   await body.getByText('middle', {exact: true}).click();
   await page.keyboard.press('End');
@@ -164,8 +186,7 @@ test('preserves a pending middle-line edit when the native selection is lost', a
   });
   await page.keyboard.insertText(' edited');
   await expect(page.locator('#history-banner-return')).toBeVisible();
-  const response = await request.get(exportUrl);
-  expect(await response.text()).toContain('above\nmiddle edited\nbelow');
+  expect(await exportPad(request, padId)).toBe('above\nmiddle edited\nbelow\n');
 });
 
 test('does not hide the editor if the connection drops before acknowledgement', async ({page}) => {
