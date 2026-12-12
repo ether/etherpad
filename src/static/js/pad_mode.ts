@@ -47,6 +47,7 @@ type HrefSnapshot = Map<HTMLAnchorElement, string>;
 
 class PadModeController {
   private mode: Mode = 'live';
+  private historyRequest: {rev: number | null} | null = null;
   private iframe: HTMLIFrameElement | null = null;
   private banner: HTMLElement;
   private mount: HTMLElement;
@@ -70,7 +71,7 @@ class PadModeController {
   // tracked here so teardownBridges() can remove them all in one pass.
   private outerControlListeners: Array<{el: HTMLElement; type: string; fn: EventListener}> = [];
 
-  constructor() {
+  constructor(private readonly flushPendingEdits: () => Promise<boolean> | undefined) {
     this.banner = document.getElementById('history-banner')!;
     this.mount = document.getElementById('history-frame-mount')!;
     this.revLabel = document.getElementById('history-banner-rev')!;
@@ -156,6 +157,24 @@ class PadModeController {
       if (rev != null && this.iframe) this.setInnerRevision(rev);
       return;
     }
+    if (this.historyRequest) {
+      if (rev != null) this.historyRequest.rev = rev;
+      return;
+    }
+    const request = {rev};
+    this.historyRequest = request;
+    const finish = (saved: boolean) => {
+      if (this.historyRequest !== request) return;
+      this.historyRequest = null;
+      if (saved) this.showHistory(request.rev);
+      else this.clearHistoryHash();
+    };
+    const flush = this.flushPendingEdits();
+    if (flush) void flush.then(finish, () => finish(false));
+    else finish(true);
+  }
+
+  private showHistory(rev: number | null): void {
     this.mode = 'history';
     document.body.classList.add('history-mode');
     this.banner.removeAttribute('hidden');
@@ -170,7 +189,7 @@ class PadModeController {
     if (window.location.hash !== desiredHash) {
       this.syncingHash = true;
       try {
-        history.pushState(null, '', `${window.location.pathname}${desiredHash}`);
+        history.pushState(null, '', `${window.location.pathname}${window.location.search}${desiredHash}`);
       } finally {
         this.syncingHash = false;
       }
@@ -179,6 +198,10 @@ class PadModeController {
   }
 
   exitHistory(): void {
+    if (this.historyRequest) {
+      this.historyRequest = null;
+      this.clearHistoryHash();
+    }
     if (this.mode === 'live') return;
     this.mode = 'live';
     this.teardownBridges();
@@ -188,20 +211,23 @@ class PadModeController {
     const ctrl = document.getElementById('history-controls');
     if (ctrl) ctrl.setAttribute('hidden', '');
     document.body.classList.remove('history-mode');
-    if (window.location.hash) {
-      this.syncingHash = true;
-      try {
-        history.replaceState(null, '', window.location.pathname);
-      } finally {
-        this.syncingHash = false;
-      }
-    }
+    this.clearHistoryHash();
     this.revLabel.textContent = '';
     this.dateLabel.textContent = '';
     const stars = document.getElementById('history-slider-stars');
     if (stars) {
       stars.replaceChildren();
       stars.dataset.sig = '';
+    }
+  }
+
+  private clearHistoryHash(): void {
+    if (parseRevFromHash(window.location.hash) == null) return;
+    this.syncingHash = true;
+    try {
+      history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    } finally {
+      this.syncingHash = false;
     }
   }
 
@@ -661,7 +687,7 @@ class PadModeController {
     if (window.location.hash === desired) return;
     this.syncingHash = true;
     try {
-      history.replaceState(null, '', `${window.location.pathname}${desired}`);
+      history.replaceState(null, '', `${window.location.pathname}${window.location.search}${desired}`);
     } finally {
       this.syncingHash = false;
     }
@@ -671,7 +697,7 @@ class PadModeController {
     if (this.syncingHash) return;
     const rev = parseRevFromHash(window.location.hash);
     if (rev == null) {
-      if (this.mode === 'history') this.exitHistory();
+      this.exitHistory();
       return;
     }
     if (this.mode === 'live') {
@@ -685,9 +711,9 @@ class PadModeController {
 let singleton: PadModeController | null = null;
 
 export const padMode = {
-  init(): void {
+  init(flushPendingEdits: () => Promise<boolean> | undefined): void {
     if (singleton) return;
-    singleton = new PadModeController();
+    singleton = new PadModeController(flushPendingEdits);
     singleton.bootstrapFromHash();
   },
   enterHistory(rev: number | null = null): void {
