@@ -90,6 +90,10 @@
 .timeslider #outerdocbody > #innerdocbody {
   padding-top: 30px;
   padding-bottom: 30px;
+  /* The live editor adds 15px inside its iframe. Without it here, text touches
+     the screen edge on phones, where --editor-horizontal-padding is 0. */
+  padding-left: calc(var(--editor-horizontal-padding, 0px) + 15px);
+  padding-right: calc(var(--editor-horizontal-padding, 0px) + 15px);
 }
 
 @media (max-width: 800px) {
