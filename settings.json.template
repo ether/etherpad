@@ -316,6 +316,11 @@
    *                      that was never edited counts from when it was created.
    * warnBeforeDays     - show a notice in pads this close to deletion
    *                      (0 = never).
+   * expiredNoticeDays  - days a deleted pad keeps telling visitors it was
+   *                      deleted. 0 turns every deletion notice off and no
+   *                      record is written; private group pads get none.
+   *                      Set it to 0 for one sweep to clear records left
+   *                      behind by an earlier run.
    * sweepIntervalHours - how often to check every pad. Pads are also checked
    *                      when someone opens them.
    * excludeGroupPads   - leave group pads (g.xxx$name) alone. Integrations such
@@ -328,6 +333,7 @@
     "dryRun": true,
     "deleteAfterDays": 365,
     "warnBeforeDays": 7,
+    "expiredNoticeDays": 7,
     "sweepIntervalHours": 1,
     "excludeGroupPads": true,
     "excludePattern": null
