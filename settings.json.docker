@@ -274,7 +274,8 @@
    *
    * `dryRun` logs pads that would be deleted without deleting them.
    * `warnBeforeDays` controls the notice shown in pads nearing deletion.
-   * `expiredNoticeDays` is how long visitors are told that a pad was deleted.
+   * `expiredNoticeDays` is how long visitors are told that a pad was deleted;
+   * 0 turns every deletion notice off and writes no record.
    * `excludeGroupPads` protects integration pads (g.xxx$name), and
    * `excludePattern` can protect pad IDs with a regular expression.
    */

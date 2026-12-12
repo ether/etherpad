@@ -222,6 +222,32 @@ describe(__filename, function () {
   describe('deletion records', function () {
     const key = (padId: string) => `padRetentionDeleted:${padId}`;
 
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    // Holds the record write of a deletion open, so a test can look at the
+    // database while the deletion is still running. `isWriting()` turns true
+    // once the write has started, `release()` lets it finish.
+    const holdRecordWrite = () => {
+      const realSet = db.set;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {release = resolve;});
+      let writing = false;
+      const stub = sinon.stub(db, 'set').callsFake(async (...args: any[]) => {
+        if (String(args[0]).startsWith('padRetentionDeleted:')) {
+          writing = true;
+          await gate;
+        }
+        return await realSet(...args);
+      });
+      return {stub, isWriting: () => writing, release};
+    };
+
+    // Waits until `predicate()` holds, so a test never races the code under test.
+    const waitFor = async (predicate: () => boolean) => {
+      for (let i = 0; i < 600 && !predicate(); i++) await sleep(5);
+      assert(predicate());
+    };
+
     // Same as the CLIENT_READY helper below, kept local so no existing test changes.
     const openPadClient = async (padId: string) => {
       const res = await agent.get(`/p/${padId}`).expect(200);
@@ -267,24 +293,35 @@ describe(__filename, function () {
       assert.equal((await openPadClient(padId)).padRetention, null);
     });
 
-    it('writes no record and says nothing when expiredNoticeDays is 0', async function () {
+    it('says nothing at all when expiredNoticeDays is 0, and still deletes the pad', async function () {
       settings.padRetention = {
         enabled: true, dryRun: false, deleteAfterDays: 30, warnBeforeDays: 7,
         expiredNoticeDays: 0, sweepIntervalHours: 1, excludeGroupPads: true, excludePattern: null,
       };
       padRetention.start();
       const padId = await makePad(31);
-      // Deleted on this very open, so this visitor is still told.
-      assert.deepEqual((await openPadClient(padId)).padRetention, {state: 'expired', deleteAfterDays: 30});
+      // Deleted on this very open, and 0 turns even that notice off.
+      const clientVars = await openPadClient(padId);
+      assert.equal(clientVars.padRetention, null);
+      // The pad went away all the same: this visitor got a brand new one.
+      assert.equal(clientVars.collab_client_vars.rev, 0);
+      assert(!clientVars.collab_client_vars.initialAttributedText.text.includes('an edit'));
       assert((await db.get(key(padId))) == null);
       assert.equal((await openPadClient(padId)).padRetention, null);
     });
 
-    it('writes no record in dry run', async function () {
+    it('writes no record in dry run, but a dry run sweep still prunes', async function () {
       const padId = await makePad(31);
       assert(await padRetention.expirePad(padId, cfgFor({dryRun: true})));
       assert((await db.get(key(padId))) == null);
       assert(await padManager.doesPadExist(padId));
+      // The records are our own bookkeeping, not pads, so they go even in a
+      // dry run. Nothing new is written.
+      const stale = `retention_${common.randomString()}`;
+      await db.set(key(stale), {deletedAt: Date.now() - 8 * DAY_MS, deleteAfterDays: 30});
+      await padRetention.sweep(cfgFor({dryRun: true}));
+      assert((await db.get(key(stale))) == null);
+      assert((await db.get(key(padId))) == null);
     });
 
     it('a sweep removes old records and keeps fresh ones', async function () {
@@ -329,6 +366,138 @@ describe(__filename, function () {
       const padId = await makePad(1, `retention_keepme_${common.randomString()}`);
       await db.set(key(padId), {deletedAt: Date.now(), deleteAfterDays: 30});
       assert.equal((await openPadClient(padId)).padRetention, null);
+    });
+
+    it('waits for a deletion already running before reading the record', async function () {
+      settings.padRetention = {
+        enabled: true, dryRun: false, deleteAfterDays: 30, warnBeforeDays: 7,
+        expiredNoticeDays: 7, sweepIntervalHours: 1, excludeGroupPads: true, excludePattern: null,
+      };
+      padRetention.start();
+      const padId = await makePad(31);
+      const held = holdRecordWrite();
+      try {
+        const deleting = padRetention.expirePad(padId, cfgFor());
+        // The pad is already gone, so checkPad() says 'missing', but the
+        // record is not written yet.
+        await waitFor(held.isWriting);
+        assert.equal(await padManager.doesPadExist(padId), false);
+        const opening = padRetention.checkOnOpen(padId);
+        // Long enough for an open that doesn't wait to read the record and
+        // give up.
+        await sleep(200);
+        held.release();
+        assert(await deleting);
+        assert.deepEqual(await opening, {state: 'expired', deleteAfterDays: 30});
+      } finally {
+        held.stub.restore();
+      }
+    });
+
+    it('a prune keeps the record of a pad whose deletion is running', async function () {
+      const padId = await makePad(31);
+      const staleAt = Date.now() - 8 * DAY_MS;
+      await db.set(key(padId), {deletedAt: staleAt, deleteAfterDays: 30});
+      // Hold the deletion open before it touches the database, so the old
+      // record is still there while it is in flight.
+      const realGetPad = padManager.getPad;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {release = resolve;});
+      let loading = false;
+      const getPadStub = sinon.stub(padManager, 'getPad').callsFake(async (...args: any[]) => {
+        if (args[0] === padId) {
+          loading = true;
+          await gate;
+        }
+        return await realGetPad(...args);
+      });
+      // Keep the sweep away from this pad, so it reaches the prune while the
+      // deletion is still running.
+      const listStub = sinon.stub(padManager, 'listAllPads')
+          .callsFake(async () => ({padIDs: [] as string[]}));
+      try {
+        const deleting = padRetention.expirePad(padId, cfgFor());
+        await waitFor(() => loading);
+        await padRetention.sweep(cfgFor());
+        // The old record is left alone, and the running deletion writes a new
+        // one over it.
+        assert.equal((await db.get(key(padId))).deletedAt, staleAt);
+        release();
+        assert(await deleting);
+        assert((await db.get(key(padId))).deletedAt > staleAt);
+      } finally {
+        listStub.restore();
+        getPadStub.restore();
+      }
+    });
+
+    it('does not start pruning when cancelled already', async function () {
+      const padId = `retention_${common.randomString()}`;
+      await db.set(key(padId), {deletedAt: Date.now() - 8 * DAY_MS, deleteAfterDays: 30});
+      const pagedSpy = sinon.spy(db, 'findKeysPaged');
+      try {
+        const report = await padRetention.sweep(cfgFor(), () => true);
+        assert.equal(report.checked, 0);
+        assert.equal(pagedSpy.callCount, 0);
+      } finally {
+        pagedSpy.restore();
+      }
+      assert((await db.get(key(padId))) != null);
+    });
+
+    it('stops pruning when cancelled between the pads and the prune', async function () {
+      const padId = await makePad(1);
+      await db.set(key(padId), {deletedAt: Date.now() - 8 * DAY_MS, deleteAfterDays: 30});
+      const listStub = sinon.stub(padManager, 'listAllPads')
+          .callsFake(async () => ({padIDs: [padId] as string[]}));
+      try {
+        // The one pad is checked, then the prune is cancelled before it starts.
+        let checks = 0;
+        await padRetention.sweep(cfgFor(), () => ++checks >= 2);
+        assert.equal(checks, 2);
+      } finally {
+        listStub.restore();
+      }
+      assert((await db.get(key(padId))) != null);
+    });
+
+    it('prunes every page of records', async function () {
+      const staleIds: string[] = [];
+      for (let i = 0; i < 600; i++) {
+        const padId = `retention_${common.randomString()}`;
+        staleIds.push(padId);
+        await db.set(key(padId), {deletedAt: Date.now() - 8 * DAY_MS, deleteAfterDays: 30});
+      }
+      const fresh = `retention_${common.randomString()}`;
+      await db.set(key(fresh), {deletedAt: Date.now(), deleteAfterDays: 30});
+      await padRetention.sweep(cfgFor());
+      for (const padId of staleIds) assert((await db.get(key(padId))) == null, padId);
+      assert((await db.get(key(fresh))) != null);
+    });
+
+    it('an explicit deletion takes the record with it', async function () {
+      const padId = await makePad(1);
+      await db.set(key(padId), {deletedAt: Date.now(), deleteAfterDays: 30});
+      // pad.remove() is what the deletePad API calls.
+      await (await padManager.getPad(padId)).remove();
+      assert.equal(await padManager.doesPadExist(padId), false);
+      assert((await db.get(key(padId))) == null);
+    });
+
+    it('gives a private group pad no record, a public one does', async function () {
+      const {groupID} = await groupManager.createGroup();
+      const cfg = cfgFor({excludeGroupPads: false});
+      const {padID: privatePadId} = await groupManager.createGroupPad(groupID, 'retention_private');
+      await makePad(100, privatePadId);
+      assert(await padRetention.expirePad(privatePadId, cfg));
+      assert.equal(await padManager.doesPadExist(privatePadId), false);
+      assert((await db.get(key(privatePadId))) == null);
+      const {padID: publicPadId} = await groupManager.createGroupPad(groupID, 'retention_public');
+      await makePad(100, publicPadId);
+      await (await padManager.getPad(publicPadId)).setPublicStatus(true);
+      assert(await padRetention.expirePad(publicPadId, cfg));
+      assert.equal(await padManager.doesPadExist(publicPadId), false);
+      assert((await db.get(key(publicPadId))) != null);
     });
   });
 
