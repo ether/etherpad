@@ -92,8 +92,20 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     });
   }
 
-  const handleUserChanges = () => {
-    if (editor.getInInternationalComposition()) {
+  let pendingCompositionFlush = null;
+
+  const handleUserChanges = (flush = false) => {
+    const composition = editor.getInInternationalComposition();
+    if (composition) {
+      if (flush && typeof composition.then === 'function' && pendingCompositionFlush !== composition) {
+        pendingCompositionFlush = composition;
+        void composition.then(() => {
+          if (pendingCompositionFlush === composition) {
+            pendingCompositionFlush = null;
+            handleUserChanges(true);
+          }
+        });
+      }
       // handleUserChanges() will be called again once composition ends so there's no need to set up
       // a future call before returning.
       return;
@@ -123,8 +135,8 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     }
 
     const earliestCommit = lastCommitTime + commitDelay;
-    if (now < earliestCommit) {
-      setTimeout(handleUserChanges, earliestCommit - now);
+    if (!flush && now < earliestCommit) {
+      setTimeout(() => handleUserChanges(), earliestCommit - now);
       return;
     }
 
@@ -508,6 +520,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     getCurrentRevisionNumber,
     getMissedChanges,
     hasUnacceptedCommit: () => stateMessage != null,
+    flushPendingChanges: () => handleUserChanges(true),
     callWhenNotCommitting,
     addHistoricalAuthors: tellAceAboutHistoricalAuthors,
     setChannelState,
@@ -522,7 +535,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
 
   editor.setProperty('userAuthor', userId);
   editor.setBaseAttributedText(serverVars.initialAttributedText, serverVars.apool);
-  editor.setUserChangeNotificationCallback(handleUserChanges);
+  editor.setUserChangeNotificationCallback(() => handleUserChanges());
 
   setUpSocket();
   return self;

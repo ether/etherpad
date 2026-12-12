@@ -19,6 +19,41 @@
 
 type Mode = 'live' | 'history';
 
+export type PadModeInitOptions = {
+  beforeEnterHistory?: () => void;
+};
+
+export type HistoryFlushTarget = {
+  getComposition: () => Promise<unknown> | null | undefined;
+  incorporate: () => void;
+  flush: () => void;
+};
+
+export const createBeforeEnterHistoryHook = (
+  getTarget: () => HistoryFlushTarget | null,
+): (() => void) => () => {
+  const target = getTarget();
+  if (!target) return;
+  const flushNow = () => {
+    const current = getTarget();
+    if (!current) return;
+    current.incorporate();
+    current.flush();
+  };
+  const composition = target.getComposition();
+  if (composition && typeof composition.then === 'function') {
+    void composition.then(() => {
+      try {
+        flushNow();
+      } catch (err) {
+        console.error('Failed to flush pending changes before entering history mode:', err);
+      }
+    });
+    return;
+  }
+  flushNow();
+};
+
 const HASH_PREFIX = '#rev/';
 
 // Parse the outer-page hash. Accepts both the new "#rev/N" form and the
@@ -45,8 +80,9 @@ const buildOuterHash = (rev: number | null): string =>
 // history mode so we can restore on exit.
 type HrefSnapshot = Map<HTMLAnchorElement, string>;
 
-class PadModeController {
+export class PadModeController {
   private mode: Mode = 'live';
+  private beforeEnterHistory?: () => void;
   private iframe: HTMLIFrameElement | null = null;
   private banner: HTMLElement;
   private mount: HTMLElement;
@@ -70,7 +106,8 @@ class PadModeController {
   // tracked here so teardownBridges() can remove them all in one pass.
   private outerControlListeners: Array<{el: HTMLElement; type: string; fn: EventListener}> = [];
 
-  constructor() {
+  constructor(options: PadModeInitOptions = {}) {
+    this.beforeEnterHistory = options.beforeEnterHistory;
     this.banner = document.getElementById('history-banner')!;
     this.mount = document.getElementById('history-frame-mount')!;
     this.revLabel = document.getElementById('history-banner-rev')!;
@@ -155,6 +192,15 @@ class PadModeController {
       // Already in history — just retarget the inner slider.
       if (rev != null && this.iframe) this.setInnerRevision(rev);
       return;
+    }
+    // Incorporate and flush any pending live edits before hiding #editorcontainer (#8595).
+    if (this.beforeEnterHistory) {
+      try {
+        this.beforeEnterHistory();
+      } catch (err) {
+        // Keep entering history mode if the flush hook fails, but log for diagnostics.
+        console.error('Failed to flush pending changes before entering history mode:', err);
+      }
     }
     this.mode = 'history';
     document.body.classList.add('history-mode');
@@ -685,9 +731,9 @@ class PadModeController {
 let singleton: PadModeController | null = null;
 
 export const padMode = {
-  init(): void {
+  init(options?: PadModeInitOptions): void {
     if (singleton) return;
-    singleton = new PadModeController();
+    singleton = new PadModeController(options);
     singleton.bootstrapFromHash();
   },
   enterHistory(rev: number | null = null): void {
