@@ -961,6 +961,11 @@ class Pad {
     }));
     p.push(db.remove(`pad2readonly:${padID}`));
 
+    // Drop any pad retention deletion record for this pad, so an explicit
+    // deletion doesn't leave one behind. (The key is written by
+    // src/node/utils/PadRetention.ts after the pad is removed.)
+    p.push(db.remove(`padRetentionDeleted:${padID}`));
+
     // delete all chat messages
     // @ts-ignore
     p.push(timesLimit(this.chatHead + 1, 500, async (i: string) => {

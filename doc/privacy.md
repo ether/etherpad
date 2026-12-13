@@ -107,6 +107,7 @@ for a set number of days:
   "dryRun": false,
   "deleteAfterDays": 90,
   "warnBeforeDays": 7,
+  "expiredNoticeDays": 7,
   "sweepIntervalHours": 1,
   "excludeGroupPads": true,
   "excludePattern": null
@@ -131,8 +132,19 @@ How it works:
   No copy is kept. Anyone still in the pad is disconnected.
 - Someone opening a pad inside the last `warnBeforeDays` days sees a
   notice saying when it will be deleted, so they can edit or export it.
-  Someone opening a pad that has just been deleted is told why it is
-  new. Set `warnBeforeDays` to `0` to turn the warning off.
+  Set `warnBeforeDays` to `0` to turn the warning off.
+- Someone opening a pad that was deleted, by the sweep or by an earlier
+  visitor, is told the old pad is gone and this one is new. Every real
+  deletion leaves a small record (`padRetentionDeleted:<padId>`) holding
+  only the pad ID, the time of the deletion and `deleteAfterDays`; no
+  content, author or IP address is stored in it. The notice is shown for
+  `expiredNoticeDays` (default 7), then the next sweep removes the record.
+  Set `expiredNoticeDays` to `0` to turn every deletion notice off,
+  including the one sent to the visitor whose open deletes the pad, and no
+  record is written. Private group pads get no record either.
+- Turning retention off (`"enabled": false`) stops the sweep, so records
+  left over from an earlier run are never removed. To clear them, set
+  `expiredNoticeDays` to `0` and let one sweep run.
 - Group pads (`g.xxxxxxxxxxxxxxxx$name`) are skipped while
   `excludeGroupPads` is `true`. Integrations such as Nextcloud and
   Moodle create these pads through the API and keep their own links to
