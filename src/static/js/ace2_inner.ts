@@ -718,6 +718,10 @@ function Ace2Inner(editorInfo, cssManagers) {
     changesetTracker.applyChangesToBase(c, optAuthor, apoolJsonObj);
   };
   editorInfo.ace_prepareUserChangeset = () => changesetTracker.prepareUserChangeset();
+  editorInfo.ace_incorporatePendingChanges = () => {
+    inCallStackIfNecessary('incorporatePendingChanges', () => incorporateUserChanges(true));
+    return changesetTracker.hasUncommittedChanges();
+  };
   editorInfo.ace_applyPreparedChangesetToBase = () => {
     changesetTracker.applyPreparedChangesetToBase();
   };
@@ -1031,7 +1035,7 @@ function Ace2Inner(editorInfo, cssManagers) {
     }
   };
 
-  const incorporateUserChanges = () => {
+  const incorporateUserChanges = (observeAllLines = false) => {
     if (currentCallStack.domClean) return false;
 
     currentCallStack.isUserChange = true;
@@ -1043,7 +1047,14 @@ function Ace2Inner(editorInfo, cssManagers) {
       targetBody.innerHTML = '<div><!-- --></div>';
     }
 
-    observeChangesAroundSelection();
+    if (observeAllLines) {
+      // Focus may have left ACE. Use clean neighbors to locate edits even without a selection.
+      for (const node of targetBody.childNodes) {
+        if (!isNodeDirty(node)) observeChangesAroundNode(node);
+      }
+    } else {
+      observeChangesAroundSelection();
+    }
     observeSuspiciousNodes();
     let dirtyRanges = getDirtyRanges();
     let dirtyRangesCheckOut = true;
