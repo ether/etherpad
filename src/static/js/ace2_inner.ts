@@ -3682,6 +3682,11 @@ function Ace2Inner(editorInfo, cssManagers) {
     }
   };
 
+  // Exposed so the pad can bring the caret back into view when the editor
+  // container is resized from the outside — e.g. when an on-screen keyboard
+  // opens and shrinks the visible part of the pad (see pad_editbar.ts).
+  editorInfo.ace_scrollSelectionIntoView = () => scrollSelectionIntoView();
+
   const listAttributeName = 'list';
 
   const getLineListType = (lineNum) => documentAttributeManager

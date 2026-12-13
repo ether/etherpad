@@ -146,6 +146,7 @@ exports.padeditbar = new class {
     this.dropdowns = [];
     this._lastTrigger = null;
     this._openedPopup = false;
+    this._lastKeyboardState = '';
   }
 
   init() {
@@ -201,6 +202,13 @@ exports.padeditbar = new class {
     });
     this.checkAllIconsAreDisplayedInToolbar();
     $(window).on('resize', _.debounce(() => this.checkAllIconsAreDisplayedInToolbar(), 100));
+
+    // The on-screen keyboard of a phone shrinks the *visual* viewport only, so
+    // anything pinned with `bottom: 0` ends up behind it. Track it here and let
+    // CSS move the mobile bottom bar above the keyboard (see toolbar.css).
+    this.updateKeyboardInset();
+    window.visualViewport?.addEventListener('resize', () => this.updateKeyboardInset());
+    window.visualViewport?.addEventListener('scroll', () => this.updateKeyboardInset());
 
     this._registerDefaultCommands();
 
@@ -375,6 +383,49 @@ exports.padeditbar = new class {
       $('#linkinput').val(padUrl);
     }
   }
+  // Publish how much of the window the on-screen keyboard covers as
+  // --keyboard-inset, where the top of the visible area sits as
+  // --viewport-top, plus a body class so the rules only apply while a
+  // keyboard is actually open. Browsers without the Visual Viewport API keep
+  // the current behaviour, and so does every browser whose visual viewport is
+  // the full window (desktops, phones with the keyboard closed).
+  updateKeyboardInset() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    // A keyboard shrinks the visual viewport while the layout viewport keeps
+    // its size. Judge that on heights alone: Safari also pans the page under
+    // the pinned bars, and at full pan nothing is left over below the visible
+    // area even though the keyboard is still open.
+    const covered = Math.round(window.innerHeight - vv.height);
+    // Where the top of the visible area sits inside the layout viewport: 0
+    // unless the browser panned the page to show the caret.
+    const viewportTop = Math.round(vv.offsetTop);
+    // How much of the bottom of the window the keyboard hides behind the pan.
+    const inset = Math.max(0, covered - viewportTop);
+    document.body.classList.toggle('keyboard-open', covered > 0);
+    document.body.style.setProperty('--keyboard-inset', `${inset}px`);
+    document.body.style.setProperty('--viewport-top', `${viewportTop}px`);
+    // Height of the pinned formatting toolbar, so layout.css can keep the
+    // editor clear of it. Only the open-keyboard rules use it, so only measure
+    // it while a keyboard is open.
+    if (covered > 0) {
+      const editbarHeight = Math.round($('#editbar').outerHeight() || 0);
+      if (editbarHeight > 0) {
+        document.body.style.setProperty('--editbar-height', `${editbarHeight}px`);
+      }
+    }
+    // The pinned bars leave the editor only the part of the window that is
+    // still visible (see toolbar.css / layout.css), so moving or resizing them
+    // can push the line being edited out of sight. Bring it back.
+    const state = `${inset}:${viewportTop}`;
+    if (state !== this._lastKeyboardState) {
+      this._lastKeyboardState = state;
+      if (covered > 0 && padeditor?.ace) {
+        padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView());
+      }
+    }
+  }
+
   checkAllIconsAreDisplayedInToolbar() {
     // reset style
     $('.toolbar').removeClass('cropped');
