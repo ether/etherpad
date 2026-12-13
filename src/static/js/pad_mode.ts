@@ -52,9 +52,11 @@ class PadModeController {
   private mount: HTMLElement;
   private revLabel: HTMLElement;
   private dateLabel: HTMLElement;
+  private bannerAuthors: HTMLElement;
   private padId: string;
   private innerHashChangeHandler: (() => void) | null = null;
   private revObserver: MutationObserver | null = null;
+  private authorsObserver: MutationObserver | null = null;
   // Watches the embedded slider's #ui-slider-bar so saved revisions added live
   // (NEW_SAVEDREV from a collaborator while we're in history mode) get mirrored
   // onto the outer slider — clientVars only carries the entry-time snapshot.
@@ -75,6 +77,7 @@ class PadModeController {
     this.mount = document.getElementById('history-frame-mount')!;
     this.revLabel = document.getElementById('history-banner-rev')!;
     this.dateLabel = document.getElementById('history-banner-date')!;
+    this.bannerAuthors = document.getElementById('history-banner-authors')!;
     // /p/:pad → ['', 'p', ':pad'].
     const parts = window.location.pathname.split('/').filter(Boolean);
     this.padId = decodeURIComponent(parts[parts.length - 1] || '');
@@ -198,6 +201,7 @@ class PadModeController {
     }
     this.revLabel.textContent = '';
     this.dateLabel.textContent = '';
+    this.bannerAuthors.textContent = '';
     const stars = document.getElementById('history-slider-stars');
     if (stars) {
       stars.replaceChildren();
@@ -256,6 +260,10 @@ class PadModeController {
     if (this.revObserver) {
       this.revObserver.disconnect();
       this.revObserver = null;
+    }
+    if (this.authorsObserver) {
+      this.authorsObserver.disconnect();
+      this.authorsObserver = null;
     }
     if (this.savedRevObserver) {
       this.savedRevObserver.disconnect();
@@ -327,6 +335,26 @@ class PadModeController {
       this.onRevChange(BS.getSliderPosition?.() ?? 0, win);
     };
     registerHook();
+
+    // The banner authors also change without a slider callback: html10n
+    // translates the label asynchronously, and live NEW_CHANGES /
+    // NEW_AUTHORDATA rewrite #authorsList while the slider is parked
+    // (broadcast.ts setAuthors). Mirror those the same way revObserver
+    // mirrors the revision label.
+    const authorsObserver = new MutationObserver(() => { this.syncAuthorsPanel(win); });
+    const innerAuthorsList = doc.getElementById('authorsList');
+    if (innerAuthorsList) {
+      authorsObserver.observe(
+          innerAuthorsList, {childList: true, subtree: true, characterData: true});
+    }
+    const innerAuthorsLabel = doc.querySelector('.authors-label');
+    if (innerAuthorsLabel) {
+      authorsObserver.observe(
+          innerAuthorsLabel, {childList: true, subtree: true, characterData: true});
+    }
+    // Unlike revObserver, this observer is per-mount: keep it in a field so
+    // unmountIframe can disconnect it when the iframe is torn down.
+    this.authorsObserver = authorsObserver;
 
     this.snapshotForHistory();
     this.wireSettingsBridges(win);
@@ -556,13 +584,26 @@ class PadModeController {
   }
 
   // Mirror the inner timeslider's #authorsList (rendered by broadcast.ts)
-  // into the outer users panel. We replace the live user table while in
-  // history mode and restore it on exit.
+  // into the outer users panel and the history banner. The banner is the
+  // only always-visible carrier: the embedded slider bar is collapsed and
+  // the users popup is closed by default (ether/etherpad#8593). We replace
+  // the live user table while in history mode and restore it on exit.
   private syncAuthorsPanel(innerWin: Window): void {
     const innerAuthors = (innerWin.document as Document).getElementById('authorsList');
-    const tbl = document.getElementById('otheruserstable');
-    if (!innerAuthors || !tbl) return;
+    if (!innerAuthors) return;
     const text = innerAuthors.textContent || '';
+    const innerLabel = (innerWin.document as Document).querySelector<HTMLElement>('.authors-label');
+    const label = innerLabel?.textContent || '';
+    const bannerText = (label ? `${label} ` : '') + text;
+    // Equality guard: syncAuthorsPanel runs on every slider step AND on every
+    // inner #authorsList mutation; skip redundant writes so the banner's
+    // aria-live=polite region doesn't re-announce identical text during
+    // playback or unrelated DOM churn.
+    if (this.bannerAuthors.textContent !== bannerText) {
+      this.bannerAuthors.textContent = bannerText;
+    }
+    const tbl = document.getElementById('otheruserstable');
+    if (!tbl || tbl.textContent === text) return;
     tbl.innerHTML = '';
     const tr = document.createElement('tr');
     const td = document.createElement('td');
