@@ -57,6 +57,7 @@ const hooks = require('./pluginfw/hooks');
 import {showPrivacyBannerIfEnabled} from './privacy_banner';
 import {maybeShowOutdatedNotice} from './pad_outdated_notice';
 import {showPadRetentionNotice} from './pad_retention_notice';
+import {init as initPadKeyboard} from './pad_keyboard';
 
 // This array represents all GET-parameters which can be used to change a setting.
 //   name:     the parameter-name, eg  `?noColors=true`  =>  `noColors`
@@ -795,6 +796,7 @@ const pad = {
       $('#readonlyinput').on('click', () => { padeditbar.setEmbedLinks(); });
       padcookie.init();
       padMode.init();
+      initPadKeyboard();
       await handshake();
       this._afterHandshake();
     })());

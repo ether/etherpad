@@ -53,3 +53,19 @@ body {
 .mobile-layout #editorcontainerbox {
   margin-bottom: 39px; /* Leave space for the bottom toolbar on mobile */
 }
+
+/* On-screen keyboard open (set by pad_keyboard.ts): fit the pad into what is
+   still visible. The transform also makes fixed children, such as the bottom
+   toolbar, stay inside this box. */
+html.pad body.keyboard-open {
+  height: var(--visible-height);
+  transform: translateY(var(--visible-top));
+}
+/* Leave the little space there is to the text; the bottom toolbar is back as
+   soon as the keyboard closes. */
+.mobile-layout.keyboard-open .toolbar .menu_right {
+  display: none;
+}
+.mobile-layout.keyboard-open #editorcontainerbox {
+  margin-bottom: 0;
+}
