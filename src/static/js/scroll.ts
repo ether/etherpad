@@ -61,13 +61,17 @@ class Scroll {
     }
   }
 
-  // The editor document, i.e. the document of the ace_inner iframe nested
-  // inside ace_outer. This module runs in the pad's top-level window, so every
-  // caret measurement has to be made against this document rather than the
-  // ambient one. Resolved on demand because browsers (Firefox in particular)
-  // may replace an iframe's document after load.
+  // The ace_inner iframe nested inside ace_outer, and its document — the one
+  // the pad's lines live in. This module runs in the pad's top-level window, so
+  // every caret measurement has to be made against that document rather than
+  // the ambient one. Resolved on demand because browsers (Firefox in
+  // particular) may replace an iframe's document after load.
+  _getInnerFrame(): HTMLIFrameElement | null {
+    return (this.doc.getElementsByName('ace_inner')[0] as HTMLIFrameElement) ?? null;
+  };
+
   _getInnerDoc(): Document | null {
-    const innerFrame = this.doc.getElementsByName('ace_inner')[0] as HTMLIFrameElement | undefined;
+    const innerFrame = this._getInnerFrame();
     return innerFrame ? innerFrame.contentDocument : null;
   };
 
@@ -289,9 +293,24 @@ class Scroll {
 
 
 
-  scrollNodeVerticallyIntoView(rep: RepModel, innerHeight: number) {
+  // scrollToPadEnd: when the caret is below the viewport, jump to the end of
+  // the pad (the typing behavior, see PR #4639) or only scroll far enough to
+  // bring the caret line into view. The latter is for callers outside the
+  // editor — e.g. the on-screen keyboard opening shrinks the visible area —
+  // where jumping to the end would take the user past the line they were
+  // editing.
+  scrollNodeVerticallyIntoView(rep: RepModel, innerHeight: number, scrollToPadEnd = true) {
     const innerDoc = this._getInnerDoc();
     if (!innerDoc) return;
+    // A caller outside the editor does not care about the editor's own
+    // viewport: what matters is the part of the window left between the bars
+    // pinned over the editor, which the measurements below know nothing about.
+    // Measure that directly instead. The timer is the one the typing paths use,
+    // as the line might not be fully rendered onto the pad yet.
+    if (!scrollToPadEnd) {
+      setTimeout(() => this._scrollCaretLineIntoVisibleArea(rep), 150);
+      return;
+    }
     const viewport = this._getViewPortTopBottom();
 
     // when the selection changes outside of the viewport the browser automatically scrolls the line
@@ -321,6 +340,65 @@ class Scroll {
         // Details at: https://github.com/ether/etherpad-lite/pull/4639/files
       }
     }
+  };
+
+  // Scroll just far enough that the whole line being edited sits in the part
+  // of the window the user can still see, and no further — in particular never
+  // to the end of the pad, which would take them past the line they were
+  // editing. Used when something outside the editor changed that part of the
+  // window, e.g. an on-screen keyboard opening.
+  //
+  // Neither measurement of the typing paths can be reused here: the caret
+  // rectangle is the inline box of the caret, a couple of pixels shorter than
+  // the line around it, and the editor document's viewport runs underneath the
+  // bars the keyboard pins over it. So measure the line's own box against the
+  // editor iframe's rectangle, which layout.css lays out inside exactly the
+  // space those bars leave.
+  _scrollCaretLineIntoVisibleArea(rep: RepModel) {
+    // The timer above gives time for the selection to move or disappear.
+    if (!rep.selStart) return;
+    const innerFrame = this._getInnerFrame();
+    const innerDoc = innerFrame?.contentDocument ?? null;
+    if (!innerFrame || !innerDoc) return;
+    const lineNode = this._getFocusedLineNode(innerDoc) ?? this._getRepFocusLineNode(rep);
+    if (!lineNode) return;
+    // Window coordinates. Each rectangle is relative to its own viewport and
+    // they compose by simple addition.
+    const editorRect = this.outerWin.getBoundingClientRect();
+    const innerRect = innerFrame.getBoundingClientRect();
+    const lineRect = lineNode.getBoundingClientRect();
+    const lineTop = editorRect.top + innerRect.top + lineRect.top;
+    const lineBottom = lineTop + lineRect.height;
+    let pixelsToScroll = 0;
+    if (lineBottom > editorRect.bottom) pixelsToScroll = lineBottom - editorRect.bottom;
+    else if (lineTop < editorRect.top) pixelsToScroll = lineTop - editorRect.top;
+    if (pixelsToScroll !== 0) this._scrollYPage(pixelsToScroll);
+  };
+
+  // The line the caret is on, taken from the editor's live DOM selection.
+  // rep only catches up with a click once the editor's idle work timer runs —
+  // up to 200ms after the pointer went down (handleClick arms it with atMost) —
+  // and this can run before that: tapping a line is what raises an on-screen
+  // keyboard. Scrolling for the line rep still points at would then bring a
+  // different line into view, e.g. the last one when the pad was just typed
+  // into, which looks exactly like a jump to the end of the pad.
+  _getFocusedLineNode(innerDoc: Document): HTMLElement | null {
+    const anchor = innerDoc.defaultView?.getSelection()?.anchorNode ?? null;
+    let node: HTMLElement | null = anchor instanceof HTMLElement ?
+      anchor : (anchor?.parentElement ?? null);
+    while (node && node.parentElement && node.parentElement.id !== 'innerdocbody') {
+      node = node.parentElement;
+    }
+    return node?.parentElement?.id === 'innerdocbody' ? node : null;
+  };
+
+  // Fallback for when there is no selection inside the editor to read (focus
+  // somewhere else on the page), where rep is all there is.
+  _getRepFocusLineNode(rep: RepModel): HTMLElement | null {
+    const focusLine = rep.selFocusAtStart ? rep.selStart[0] : rep.selEnd[0];
+    // RepModel types the DOM nodes loosely (see types/RepModel.ts).
+    const lineNode = rep.lines.atIndex(focusLine)?.lineNode as unknown as HTMLElement|undefined;
+    return lineNode ?? null;
   };
 
   _partOfRepLineIsOutOfViewport(viewportPosition: Position, rep: RepModel) {

@@ -58,12 +58,17 @@ body {
    toolbar.css). The formatting toolbar then leaves the flow, and the editor
    would run right up against the keyboard: the first line would hide
    underneath the toolbar and the last lines could not be scrolled into the
-   part of the pad that is still visible. Keep the editor between the two bars
-   instead. --viewport-top, --editbar-height and --keyboard-inset are published
-   by pad_editbar.ts; --viewport-top matters because Safari pans the page under
-   the pinned bars while the keyboard is open, so the top of the visible area
-   is no longer the top of the window. */
+   part of the pad that is still visible. Reserve the toolbar's space on <body>
+   rather than on #editorcontainerbox, so that any content a plugin puts
+   between the two (the afterEditbar hook) is pushed below the pinned toolbar
+   instead of sliding under it. --viewport-top, --editbar-height,
+   --actionbar-height and --keyboard-inset are published by pad_editbar.ts;
+   --viewport-top matters because Safari pans the page under the pinned bars
+   while the keyboard is open, so the top of the visible area is no longer the
+   top of the window. */
+.mobile-layout.keyboard-open {
+  padding-top: calc(var(--viewport-top, 0px) + var(--editbar-height, 39px));
+}
 .mobile-layout.keyboard-open #editorcontainerbox {
-  margin-top: calc(var(--viewport-top, 0px) + var(--editbar-height, 39px));
-  margin-bottom: calc(39px + var(--keyboard-inset, 0px));
+  margin-bottom: calc(var(--actionbar-height, 39px) + var(--keyboard-inset, 0px));
 }

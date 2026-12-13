@@ -200,6 +200,16 @@ exports.padeditbar = new class {
       const expanded = $('.toolbar').toggleClass('full-icons').hasClass('full-icons');
       $('.show-more-icon-btn').attr('aria-expanded', String(expanded));
     });
+    // The pinned toolbar's height is published as --editbar-height so the
+    // editor can stay clear of it (see updateKeyboardInset). It changes
+    // without any viewport event when the toolbar is expanded or collapsed,
+    // so watch its size rather than sampling it only on viewport updates.
+    if (typeof ResizeObserver !== 'undefined') {
+      const editbarElement = document.getElementById('editbar');
+      if (editbarElement) {
+        new ResizeObserver(() => this.updateKeyboardInset()).observe(editbarElement);
+      }
+    }
     this.checkAllIconsAreDisplayedInToolbar();
     $(window).on('resize', _.debounce(() => this.checkAllIconsAreDisplayedInToolbar(), 100));
 
@@ -395,8 +405,11 @@ exports.padeditbar = new class {
     // A keyboard shrinks the visual viewport while the layout viewport keeps
     // its size. Judge that on heights alone: Safari also pans the page under
     // the pinned bars, and at full pan nothing is left over below the visible
-    // area even though the keyboard is still open.
-    const covered = Math.round(window.innerHeight - vv.height);
+    // area even though the keyboard is still open. Pinch zoom also shrinks
+    // vv.height, but then the visual viewport is magnified by vv.scale, so
+    // its size in layout pixels (vv.height * scale) is unchanged — which
+    // keeps a zoom without a keyboard out of the keyboard layout.
+    const covered = Math.round(window.innerHeight - vv.height * (vv.scale || 1));
     // Where the top of the visible area sits inside the layout viewport: 0
     // unless the browser panned the page to show the caret.
     const viewportTop = Math.round(vv.offsetTop);
@@ -408,20 +421,29 @@ exports.padeditbar = new class {
     // Height of the pinned formatting toolbar, so layout.css can keep the
     // editor clear of it. Only the open-keyboard rules use it, so only measure
     // it while a keyboard is open.
+    let editbarHeight = 0;
     if (covered > 0) {
-      const editbarHeight = Math.round($('#editbar').outerHeight() || 0);
+      editbarHeight = Math.round($('#editbar').outerHeight() || 0);
       if (editbarHeight > 0) {
         document.body.style.setProperty('--editbar-height', `${editbarHeight}px`);
+      }
+      // Same for the bottom bar, so layout.css reserves exactly the space it
+      // takes and the editor ends right where the bar starts, whatever height
+      // the skin or the font size gives it.
+      const actionBarHeight = Math.round($('.toolbar .menu_right').outerHeight() || 0);
+      if (actionBarHeight > 0) {
+        document.body.style.setProperty('--actionbar-height', `${actionBarHeight}px`);
       }
     }
     // The pinned bars leave the editor only the part of the window that is
     // still visible (see toolbar.css / layout.css), so moving or resizing them
-    // can push the line being edited out of sight. Bring it back.
-    const state = `${inset}:${viewportTop}`;
+    // can push the line being edited out of sight. Bring it back — with a
+    // caret-relative scroll: the caret may be on any line, not just the last.
+    const state = `${inset}:${viewportTop}:${editbarHeight}`;
     if (state !== this._lastKeyboardState) {
       this._lastKeyboardState = state;
       if (covered > 0 && padeditor?.ace) {
-        padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView());
+        padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView(false));
       }
     }
   }
