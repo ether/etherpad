@@ -50,6 +50,32 @@ export const node_modules = path.join(findEtherpadRoot(),'src', 'node_modules');
 
 export const installedPluginsPath = path.join(settings.root, 'var/installed_plugins.json');
 
+
+const fallbackInstalledPluginsPath = path.join(pluginInstallPath, '.installed_plugins.json');
+
+const readInstalledPlugins = async () => {
+  for (const filename of [installedPluginsPath, fallbackInstalledPluginsPath]) {
+    try {
+      return JSON.parse((await fs.readFile(filename)).toString());
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && filename === installedPluginsPath) {
+        logger.warn(`Cannot read ${installedPluginsPath}; trying the writable plugin volume: ${err}`);
+      }
+    }
+  }
+  return null;
+};
+
+const writeInstalledPlugins = async (contents: string) => {
+  try {
+    await fs.writeFile(installedPluginsPath, contents);
+    return;
+  } catch (err) {
+    logger.warn(`Cannot write ${installedPluginsPath}; using the writable plugin volume: ${err}`);
+  }
+  await fs.writeFile(fallbackInstalledPluginsPath, contents);
+};
+
 /**
  * The restart half of "all install tasks finished": reload the configuration
  * and re-apply everything that depends on it.
@@ -111,9 +137,7 @@ export const checkForMigration = async () => {
   // Initialize linkInstaller
   await linkInstaller.init()
 
-  try {
-    await fs.access(installedPluginsPath, fs.constants.F_OK);
-  } catch (err) {
+  if (await readInstalledPlugins() === null) {
     await migratePluginsFromNodeModules();
   }
 
@@ -126,7 +150,7 @@ export const checkForMigration = async () => {
  */
 
 
-  fs.stat(pluginInstallPath).then(async (err) => {
+  fs.stat(pluginInstallPath).then(async () => {
     const files = await fs.readdir(pluginInstallPath);
 
     for (let file of files){
@@ -147,8 +171,10 @@ export const checkForMigration = async () => {
   }).catch(()=>{
     logger.debug('plugin directory does not exist');
   })
-  const fileContent = await fs.readFile(installedPluginsPath);
-  const installedPlugins = JSON.parse(fileContent.toString());
+  const installedPlugins = await readInstalledPlugins();
+  if (installedPlugins === null) {
+    throw new Error('Unable to read the installed plugin migration state');
+  }
 
   for (const plugin of installedPlugins.plugins) {
     if (plugin.name.startsWith(plugins.prefix) && plugin.name !== 'ep_etherpad-lite') {
@@ -172,7 +198,7 @@ const persistInstalledPlugins = async () => {
     });
   }
   installedPlugins.plugins = [...new Set(installedPlugins.plugins)];
-  await fs.writeFile(installedPluginsPath, JSON.stringify(installedPlugins));
+  await writeInstalledPlugins(JSON.stringify(installedPlugins));
 };
 
 export const uninstall = async (pluginName: string, cb:Function|null = null) => {
