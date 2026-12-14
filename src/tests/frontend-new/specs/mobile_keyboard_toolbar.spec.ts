@@ -1,5 +1,7 @@
 import {expect, Page, test} from '@playwright/test';
-import {clearPadContent, goToNewPad, writeToPad} from '../helper/padHelper';
+import {
+  appendQueryParams, clearPadContent, goToNewPad, showChat, writeToPad,
+} from '../helper/padHelper';
 
 // On a phone the pad chrome has to stay reachable while the on-screen keyboard
 // is open ("Keep the toolbar fixed on mobile"): the bar with the pad actions
@@ -121,6 +123,62 @@ const lineBox = async (page: Page, label: string) => page.evaluate((text) => {
   return {top: Math.round(top), bottom: Math.round(top + rect.height)};
 }, label);
 
+// The same measurement for a line picked by its position among the pad's
+// lines instead of by its text — a blank line has no text to look for.
+const lineBoxAtIndex = async (page: Page, index: number) => page.evaluate((i) => {
+  const outerFrame = document.getElementsByName('ace_outer')[0] as HTMLIFrameElement;
+  const outerWin = outerFrame.contentWindow!;
+  const innerFrame = outerWin.document.getElementsByName('ace_inner')[0] as HTMLIFrameElement;
+  const innerWin = innerFrame.contentWindow!;
+  const lines = [...innerWin.document.querySelectorAll('#innerdocbody > div')] as HTMLElement[];
+  const line = lines[i];
+  if (!line) throw new Error(`no line at index ${i}`);
+  const rect = line.getBoundingClientRect();
+  const top = outerFrame.getBoundingClientRect().top +
+      innerFrame.getBoundingClientRect().top + rect.top;
+  return {top: Math.round(top), bottom: Math.round(top + rect.height)};
+}, index);
+
+// The box of the rendered row the caret is on, in window coordinates. One
+// logical pad line can wrap onto many more rows than fit on the screen, so
+// this is not the same thing as the line's own box.
+const caretRowBox = async (page: Page) => page.evaluate(() => {
+  const outerFrame = document.getElementsByName('ace_outer')[0] as HTMLIFrameElement;
+  const outerWin = outerFrame.contentWindow!;
+  const innerFrame = outerWin.document.getElementsByName('ace_inner')[0] as HTMLIFrameElement;
+  const innerWin = innerFrame.contentWindow!;
+  const selection = innerWin.getSelection();
+  const caret = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!caret) throw new Error('there is no selection in the editor');
+  // The line the caret is on.
+  let line: HTMLElement|null = caret.startContainer.nodeType === Node.ELEMENT_NODE ?
+    caret.startContainer as HTMLElement : caret.startContainer.parentElement;
+  while (line && line.parentElement?.id !== 'innerdocbody') line = line.parentElement;
+  if (!line || line.parentElement?.id !== 'innerdocbody') {
+    throw new Error('the caret is not inside a line of the pad');
+  }
+  // The row it is on: the first fragment of everything after the caret inside
+  // that line. Measuring the single character the caret sits in instead would
+  // need the node holding the caret to have text in it, and a click on the edge
+  // of a line can leave the caret in an empty text node — which Firefox does,
+  // and where there is no character to measure.
+  const rest = innerWin.document.createRange();
+  rest.setStart(caret.startContainer, caret.startOffset);
+  rest.setEndAfter(line);
+  const rects = [...rest.getClientRects()].filter((rect) => rect.height > 0);
+  const rect = rects[0] ?? caret.getBoundingClientRect();
+  if (!rect || rect.height === 0) throw new Error('the caret has no box to measure');
+  const top = outerFrame.getBoundingClientRect().top +
+      innerFrame.getBoundingClientRect().top + rect.top;
+  return {top: Math.round(top), bottom: Math.round(top + rect.height)};
+});
+
+// How far the editor (the ace_outer document) is scrolled.
+const editorScrollY = (page: Page) => page.evaluate(() => {
+  const outerFrame = document.getElementsByName('ace_outer')[0] as HTMLIFrameElement;
+  return outerFrame.contentWindow!.scrollY;
+});
+
 // Scroll the editor (the ace_outer document) to an absolute offset; anything
 // past the end is clamped by the browser, so a big number means "the end".
 const scrollEditorTo = async (page: Page, y: number) => page.evaluate((target) => {
@@ -128,8 +186,10 @@ const scrollEditorTo = async (page: Page, y: number) => page.evaluate((target) =
   outerFrame.contentWindow!.scrollTo(0, target);
 }, y);
 
-// Scroll the editor so that the given line ends up at absolute position y in
-// the window.
+type Box = Promise<{top: number; bottom: number}>;
+
+// Scroll the editor so that the line `getBox` measures ends up at absolute
+// position y in the window.
 //
 // Corrected repeatedly until the line sits at the target *and stays there*:
 // putting the caret in the pad makes the editor scroll by itself —
@@ -137,14 +197,14 @@ const scrollEditorTo = async (page: Page, y: number) => page.evaluate((target) =
 // the typing paths arm — so a single measurement plus one scrollBy() can
 // easily start from a different place in every browser. Only the caller's
 // target is fixed here; nothing about what the tests assert is relaxed.
-const scrollEditorSoLineIsAt = async (page: Page, label: string, y: number) => {
+const scrollLineTo = async (page: Page, getBox: () => Box, y: number, what: string) => {
   for (let attempt = 0; attempt < 20; attempt++) {
-    const box = await lineBox(page, label);
+    const box = await getBox();
     if (Math.abs(box.top - y) <= 1) {
       // At the target. Check that it stays: the editor may still have deferred
       // work that moves it again once this call has returned.
       await waitForEditorToSettle(page);
-      const settled = await lineBox(page, label);
+      const settled = await getBox();
       if (Math.abs(settled.top - y) <= 1) return;
     }
     await page.evaluate((delta) => {
@@ -152,8 +212,14 @@ const scrollEditorSoLineIsAt = async (page: Page, label: string, y: number) => {
       outerFrame.contentWindow!.scrollBy(0, delta);
     }, box.top - y);
   }
-  throw new Error(`line "${label}" never settled at ${y}px`);
+  throw new Error(`line "${what}" never settled at ${y}px`);
 };
+
+const scrollEditorSoLineIsAt = async (page: Page, label: string, y: number) =>
+    scrollLineTo(page, () => lineBox(page, label), y, label);
+
+const scrollEditorSoLineAtIndexIsAt = async (page: Page, index: number, y: number) =>
+    scrollLineTo(page, () => lineBoxAtIndex(page, index), y, `index ${index}`);
 
 // Which pad line the caret is on, read from the selection inside the editor.
 const caretLineText = async (page: Page) => page.evaluate(() => {
@@ -194,6 +260,21 @@ const waitForEditorToSettle = async (page: Page, quietMs = 600) => {
       }
     }
   }, quietMs);
+};
+
+// The same, but held: typing leaves work pending inside the editor whose
+// scrolls land whenever its timers get round to them (see
+// waitForEditorToSettle), so a position forced once can be undone right after
+// it was set — in whichever browser happens to be slower. Corrected until the
+// editor sits at the target *and stays there*, so what a test measures next is
+// the state it thinks it is measuring.
+const holdEditorAt = async (page: Page, y: number) => {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await scrollEditorTo(page, y);
+    await waitForEditorToSettle(page);
+    if (await editorScrollY(page) === y) return;
+  }
+  throw new Error(`the editor never settled at ${y}px`);
 };
 
 const LINE_COUNT = 40;
@@ -246,6 +327,7 @@ test('the formatting toolbar stays at the top of the screen', async ({page}) => 
   // with the keyboard closed the pad page cannot scroll at all, since html
   // and body are `overflow: hidden`). Raise the keyboard first, then make the
   // page scrollable the way Safari does and scroll it.
+  await fillPad(page);
   await setKeyboardHeight(page, 300);
   await page.evaluate(() => {
     document.documentElement.style.height = '200%';
@@ -256,6 +338,15 @@ test('the formatting toolbar stays at the top of the screen', async ({page}) => 
   const toolbarTop = await page.locator('#editbar').evaluate(
       (el) => Math.round(el.getBoundingClientRect().top));
   expect(toolbarTop).toBe(0);
+
+  // Scrolling the page must not have slid the editor out from under the
+  // pinned bars: the whole pad is still reachable between them.
+  await scrollEditorTo(page, 0);
+  expect((await lineBox(page, 'line 1')).top)
+      .toBeGreaterThanOrEqual((await barBox(page, '#editbar')).bottom);
+  await scrollEditorTo(page, 100000);
+  expect((await lineBox(page, `line ${LINE_COUNT}`)).bottom)
+      .toBeLessThanOrEqual(await bandBottom(page) + 1);
 });
 
 test('the editor stays between the two bars while the keyboard is open', async ({page}) => {
@@ -431,6 +522,29 @@ test('a pinch zoom without a keyboard does not open the keyboard layout', async 
       await page.evaluate(() => window.innerHeight))).toBeLessThanOrEqual(1);
 });
 
+// A keyboard on top of a pinch zoom: the visible area is both smaller and
+// magnified. Where its bottom edge falls is offsetTop + height — measured
+// against a real 2x page zoom in Chromium (mobile emulation, 390x800 window,
+// scale set through the DevTools protocol): it reports scale 2, height 400,
+// innerHeight 800, and a `position: fixed` strip ending at offsetTop + height
+// lands exactly on the bottom edge of the screen while one ending at
+// offsetTop + height * scale is off screen. The scale only tells the two apart
+// from a keyboard (see the test above), it does not move that edge.
+test('the bottom bar sits on the visible area when a zoom and a keyboard combine',
+    async ({page}) => {
+      const SCALE = 2;
+      const VISUAL_HEIGHT = 250;
+      const OFFSET = 100;
+      await setFakeViewport(page, {scale: SCALE, height: VISUAL_HEIGHT, offsetTop: OFFSET});
+      expect(await page.evaluate(() =>
+          document.body.classList.contains('keyboard-open'))).toBe(true);
+
+      const visibleBottom = OFFSET + VISUAL_HEIGHT;
+      expect(Math.abs((await barBox(page, '#editbar .menu_right')).bottom - visibleBottom))
+          .toBeLessThanOrEqual(1);
+      expect(Math.abs((await barBox(page, '#editbar')).top - OFFSET)).toBeLessThanOrEqual(1);
+    });
+
 // The editor reserves the formatting toolbar's height so the pinned toolbar
 // cannot cover the first lines. The toolbar changes height without any
 // viewport event when it is expanded or collapsed, so the reserved height has
@@ -484,4 +598,209 @@ test('plugin content between the toolbar and the editor stays visible', async ({
   // And the editor starts below the plugin content.
   await scrollEditorTo(page, 0);
   expect((await lineBox(page, 'line 1')).top).toBeGreaterThanOrEqual(banner.bottom);
+});
+
+// A paragraph that wraps onto many more rows than fit between the bars. The
+// row being edited has to come into view on its own: bringing the whole block
+// into view would align its bottom with the bottom of the editor and push that
+// row back off the top.
+//
+// It sits low in the pad on purpose. The test places it at 600px, which is only
+// reachable by scrolling *down* to it — a line near the top of the pad already
+// sits below that when the editor is scrolled to the top, and no amount of
+// scrolling can move it further down.
+const TALL_PARAGRAPH_INDEX = 30;
+
+const fillPadWithTallParagraph = async (page: Page) => {
+  const lines = Array.from({length: LINE_COUNT}, (_v, i) =>
+    i === TALL_PARAGRAPH_INDEX ? `paragraph ${'word '.repeat(500)}` : `line ${i + 1}`);
+  await clearPadContent(page);
+  await writeToPad(page, lines.join('\n'));
+  await waitForEditorToSettle(page);
+};
+
+test('the row being edited comes into view when a long paragraph opens the keyboard',
+    async ({page}) => {
+      await fillPadWithTallParagraph(page);
+      const lines = page.frameLocator('iframe[name="ace_outer"]')
+          .frameLocator('iframe[name="ace_inner"]').locator('#innerdocbody > div');
+      // The caret on the first row of the paragraph — the one furthest from
+      // its bottom, so revealing the block is what would lose it.
+      await lines.nth(TALL_PARAGRAPH_INDEX).click({position: {x: 4, y: 4}});
+      // Low in the window: perfectly visible while the keyboard is closed, and
+      // exactly where the keyboard will cover it once it opens.
+      await scrollEditorSoLineAtIndexIsAt(page, TALL_PARAGRAPH_INDEX, 600);
+
+      await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+      await waitForEditorToSettle(page);
+
+      const caretLine = await caretLineText(page);
+      expect(caretLine?.startsWith('paragraph')).toBe(true);
+      const row = await caretRowBox(page);
+      expect(row.top).toBeGreaterThanOrEqual((await barBox(page, '#editbar')).bottom);
+      expect(row.bottom).toBeLessThanOrEqual(await visibleAreaBottom(page));
+    });
+
+// Tapping a line that holds no text puts the selection on the line element
+// itself rather than on a text node inside it, which is the case the lookup of
+// the line being edited has to handle: falling back to the model there would
+// reveal whatever line the editor last knew about instead.
+test('a tapped blank line comes back into view when the keyboard opens', async ({page}) => {
+  const lines = Array.from({length: LINE_COUNT}, (_v, i) => i === 24 ? '' : `line ${i + 1}`);
+  await clearPadContent(page);
+  await writeToPad(page, lines.join('\n'));
+  await waitForEditorToSettle(page);
+
+  const lineLocators = page.frameLocator('iframe[name="ace_outer"]')
+      .frameLocator('iframe[name="ace_inner"]').locator('#innerdocbody > div');
+  await lineLocators.nth(24).click();
+  await scrollEditorSoLineAtIndexIsAt(page, 24, 600);
+
+  await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+  await waitForEditorToSettle(page);
+
+  const blank = await lineBoxAtIndex(page, 24);
+  expect(blank.top).toBeGreaterThanOrEqual((await barBox(page, '#editbar')).bottom);
+  expect(blank.bottom).toBeLessThanOrEqual(await bandBottom(page) + 1);
+});
+
+// The end of a selection the user moved is the one worth keeping on screen:
+// the other end stayed where it was. Selecting downwards from a line near the
+// top of the pad to one below where the keyboard will open must reveal the
+// second line, not the first.
+test('the end of the selection that was moved comes into view when the keyboard opens',
+    async ({page}) => {
+      await fillPad(page);
+      const lines = page.frameLocator('iframe[name="ace_outer"]')
+          .frameLocator('iframe[name="ace_inner"]').locator('#innerdocbody > div');
+      await lines.nth(4).click();
+      await lines.nth(29).click({modifiers: ['Shift']});
+      await scrollEditorSoLineIsAt(page, 'line 30', 600);
+
+      await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+      await waitForEditorToSettle(page);
+
+      const focusLine = await lineBox(page, 'line 30');
+      expect(focusLine.top).toBeGreaterThanOrEqual((await barBox(page, '#editbar')).bottom);
+      expect(focusLine.bottom).toBeLessThanOrEqual(await bandBottom(page) + 1);
+    });
+
+// The reveal runs on a timer, so it can land after the keyboard is gone again.
+// Scrolling for an edit the user has moved away from then looks exactly like
+// the pad jumping back to an old edit.
+test('closing the keyboard again before the reveal runs leaves the pad where it is',
+    async ({page}) => {
+      await fillPad(page);
+      // The caret is on the last line, far below the top of the pad: a reveal
+      // that ran anyway would scroll the whole way down to it.
+      await holdEditorAt(page, 0);
+
+      // Open and close the keyboard without giving the timer a chance to run
+      // in between — both changes happen in the same turn of the event loop.
+      await page.evaluate((keyboardHeight) => {
+        const set = (window as unknown as {__setFakeViewport: (changes: FakeViewport) => void})
+            .__setFakeViewport;
+        set({height: window.innerHeight - keyboardHeight});
+        set({height: window.innerHeight});
+      }, KEYBOARD_HEIGHT);
+      await waitForEditorToSettle(page);
+
+      expect(await editorScrollY(page)).toBe(0);
+      expect((await lineBox(page, 'line 1')).top)
+          .toBeGreaterThanOrEqual((await barBox(page, '#editbar')).bottom);
+    });
+
+// Bringing the caret back exists for changes to the *visible area*. It must not
+// fight a scroll made afterwards: scrolling the pad restyles the toolbar (a
+// skin draws its border once the editor has moved), which changes the height
+// the editor reserves, and acting on that dragged the pad straight back to the
+// caret — the user could not scroll away from it at all, however far.
+test('scrolling away from the caret with the keyboard open stays where the user scrolled',
+    async ({page}) => {
+      await fillPad(page);
+      await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+      await waitForEditorToSettle(page);
+      // The caret is on the last line, at the very bottom of the pad.
+      await scrollEditorTo(page, 100000);
+      await waitForEditorToSettle(page);
+      expect(await editorScrollY(page)).toBeGreaterThan(0);
+
+      // Away from the caret. Waited out well past the delay the reveal runs on
+      // (see scroll.ts) rather than measured straight away: a jump that comes
+      // later than the measurement is invisible to it.
+      await scrollEditorTo(page, 0);
+      await page.waitForTimeout(1000);
+      expect(await editorScrollY(page)).toBe(0);
+      // What is under the toolbar is the top of the pad, as scrolled to.
+      expect((await lineBox(page, 'line 1')).top)
+          .toBeGreaterThanOrEqual((await barBox(page, '#editbar')).bottom);
+
+      // And part way down again, which is the same change to the toolbar in
+      // the other direction.
+      await scrollEditorTo(page, 200);
+      await page.waitForTimeout(1000);
+      expect(await editorScrollY(page)).toBe(200);
+      // The caret never came along: it is still on the last line, far below
+      // what is on screen.
+      expect(await caretLineText(page)).toBe(`line ${LINE_COUNT}`);
+    });
+
+// The bottom bar is out of flow like the formatting toolbar, so a skin or a
+// plugin can change its height without any viewport event happening. The
+// editor reserves that height, so it has to follow.
+test('the editor reserves the bottom bar height when the bottom bar grows', async ({page}) => {
+  await fillPad(page);
+  await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+  await waitForEditorToSettle(page);
+  const reservedBefore = await page.evaluate(() => parseInt(
+      getComputedStyle(document.body).getPropertyValue('--actionbar-height'), 10));
+
+  await page.addStyleTag(
+      {content: '.mobile-layout .toolbar .menu_right { padding-bottom: 40px; }'});
+  const grown = await page.evaluate(() => Math.round(
+      document.querySelector('.toolbar .menu_right')!.getBoundingClientRect().height));
+  expect(grown).toBeGreaterThan(reservedBefore);
+
+  // Without any viewport event, the reserved height follows the bottom bar.
+  await expect.poll(async () => page.evaluate(() => parseInt(
+      getComputedStyle(document.body).getPropertyValue('--actionbar-height'), 10)))
+      .toBe(grown);
+});
+
+// A pad that hides the bottom bar (?showMenuRight=false) must not reserve
+// space for it: the editor would otherwise stop short of the keyboard.
+test('a hidden bottom bar reserves no space', async ({page}) => {
+  await appendQueryParams(page, {showMenuRight: 'false'});
+  await expect(page.locator('#editbar .menu_right')).toBeHidden();
+  await fillPad(page);
+  await expect.poll(() => page.evaluate(
+      () => document.body.classList.contains('mobile-layout'))).toBe(true);
+
+  await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+  await waitForEditorToSettle(page);
+
+  expect(await page.evaluate(() => parseInt(
+      getComputedStyle(document.body).getPropertyValue('--actionbar-height'), 10))).toBe(0);
+  // The editor runs right up to the keyboard.
+  await scrollEditorTo(page, 100000);
+  expect((await lineBox(page, `line ${LINE_COUNT}`)).bottom)
+      .toBeLessThanOrEqual(await visibleAreaBottom(page) + 1);
+});
+
+// The other half of "the pad must not jump back to an old edit": the keyboard
+// is not only raised for the pad. Tapping the chat box raises it too, and the
+// last edit is then off screen — scrolling for it would drag the user away from
+// what they are typing into the chat.
+test('opening the keyboard for the chat box leaves the pad where it is', async ({page}) => {
+  await fillPad(page);
+  // The caret is on the last line, far below the top of the pad: a reveal that
+  // ran anyway would scroll the whole way down to it.
+  await holdEditorAt(page, 0);
+
+  await showChat(page);
+  await page.locator('#chatinput').click();
+  await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+  await waitForEditorToSettle(page);
+
+  expect(await editorScrollY(page)).toBe(0);
 });

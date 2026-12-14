@@ -25,12 +25,45 @@
 
 const hooks = require('./pluginfw/hooks');
 import {getHomeUrl} from './getHomeUrl';
+import {focusedLineNode} from './scroll';
 import {getReturnToPadUrl} from './timesliderReturnUrl';
 import padutils from "./pad_utils";
 const padeditor = require('./pad_editor').padeditor;
 const padsavedrevs = require('./pad_savedrevs');
 const _ = require('underscore');
 require('./vendors/nice-select');
+
+// Height of one of the two pinned bars, or 0 when the pad does not show it
+// (?showControls / ?showMenuRight hide them): an element that is not rendered
+// has no box, and reserving space for a bar that isn't there would leave the
+// editor short of the keyboard.
+const renderedHeight = (selector: string): number => {
+  const element = document.querySelector(selector);
+  return element ? Math.round(element.getBoundingClientRect().height) : 0;
+};
+
+// Whether the line being edited is on screen at this very moment, i.e. inside
+// the box layout.css leaves the editor between the two pinned bars. Overlap,
+// not containment: a paragraph taller than the screen is never contained in
+// it, and what has to come back is the row the caret is on.
+//
+// False when there is nothing being edited to bring back, or when it cannot be
+// found: moving the pad is only ever justified by a change that took the line
+// out of sight, so an unanswered question must not be read as "it did".
+const caretIsOnScreen = (): boolean => {
+  const outerFrame = document.getElementsByName('ace_outer')[0];
+  const innerFrame = outerFrame?.contentDocument?.getElementsByName('ace_inner')[0];
+  const innerDoc = innerFrame?.contentDocument;
+  if (!outerFrame || !innerFrame || !innerDoc) return false;
+  const lineNode = focusedLineNode(innerDoc);
+  if (!lineNode) return false;
+  // Window coordinates: each rectangle is relative to its own viewport, and
+  // they compose by simple addition.
+  const editorBox = outerFrame.getBoundingClientRect();
+  const lineBox = lineNode.getBoundingClientRect();
+  const top = editorBox.top + innerFrame.getBoundingClientRect().top + lineBox.top;
+  return top + lineBox.height >= editorBox.top && top <= editorBox.bottom;
+};
 
 class ToolbarItem {
   constructor(element) {
@@ -205,10 +238,14 @@ exports.padeditbar = new class {
     // without any viewport event when the toolbar is expanded or collapsed,
     // so watch its size rather than sampling it only on viewport updates.
     if (typeof ResizeObserver !== 'undefined') {
-      const editbarElement = document.getElementById('editbar');
-      if (editbarElement) {
-        new ResizeObserver(() => this.updateKeyboardInset()).observe(editbarElement);
-      }
+      // The bottom bar is out of flow like the toolbar, so a skin or a plugin
+      // can change its height without any viewport event either. The border
+      // box, not the content box: padding is what a skin usually adds, and it
+      // leaves the content box untouched.
+      const observed = [document.getElementById('editbar'),
+        document.querySelector('.toolbar .menu_right')].filter(Boolean) as Element[];
+      const observer = new ResizeObserver(() => this.updateKeyboardInset());
+      observed.forEach((element) => observer.observe(element, {box: 'border-box'}));
     }
     this.checkAllIconsAreDisplayedInToolbar();
     $(window).on('resize', _.debounce(() => this.checkAllIconsAreDisplayedInToolbar(), 100));
@@ -402,49 +439,62 @@ exports.padeditbar = new class {
   updateKeyboardInset() {
     const vv = window.visualViewport;
     if (!vv) return;
-    // A keyboard shrinks the visual viewport while the layout viewport keeps
-    // its size. Judge that on heights alone: Safari also pans the page under
-    // the pinned bars, and at full pan nothing is left over below the visible
-    // area even though the keyboard is still open. Pinch zoom also shrinks
-    // vv.height, but then the visual viewport is magnified by vv.scale, so
-    // its size in layout pixels (vv.height * scale) is unchanged — which
-    // keeps a zoom without a keyboard out of the keyboard layout.
+    // Whether the keyboard layout applies at all. A keyboard shrinks the
+    // visual viewport while the layout viewport keeps its size; so does a
+    // pinch zoom, but there the visual viewport is magnified by vv.scale, so
+    // what it covers of the layout viewport (vv.height * scale) is unchanged —
+    // which keeps a zoom without a keyboard out of the keyboard layout. Safari
+    // also pans the page under the pinned bars, and at full pan nothing is left
+    // over below the visible area even though the keyboard is still open, so
+    // this is judged on sizes only and the pan is handled below.
     const covered = Math.round(window.innerHeight - vv.height * (vv.scale || 1));
     // Where the top of the visible area sits inside the layout viewport: 0
     // unless the browser panned the page to show the caret.
     const viewportTop = Math.round(vv.offsetTop);
+    // Where the visible area ends. A magnified viewport reports its own size
+    // in the zoomed space, but the pinned bars are positioned in the layout
+    // space, and what a real 2x page zoom in Chromium shows is offsetTop plus
+    // the reported height — not that height multiplied by the scale.
+    const visibleBottom = viewportTop + Math.round(vv.height);
     // How much of the bottom of the window the keyboard hides behind the pan.
-    const inset = Math.max(0, covered - viewportTop);
-    document.body.classList.toggle('keyboard-open', covered > 0);
-    document.body.style.setProperty('--keyboard-inset', `${inset}px`);
-    document.body.style.setProperty('--viewport-top', `${viewportTop}px`);
-    // Height of the pinned formatting toolbar, so layout.css can keep the
-    // editor clear of it. Only the open-keyboard rules use it, so only measure
-    // it while a keyboard is open.
-    let editbarHeight = 0;
-    if (covered > 0) {
-      editbarHeight = Math.round($('#editbar').outerHeight() || 0);
-      if (editbarHeight > 0) {
-        document.body.style.setProperty('--editbar-height', `${editbarHeight}px`);
-      }
-      // Same for the bottom bar, so layout.css reserves exactly the space it
-      // takes and the editor ends right where the bar starts, whatever height
-      // the skin or the font size gives it.
-      const actionBarHeight = Math.round($('.toolbar .menu_right').outerHeight() || 0);
-      if (actionBarHeight > 0) {
-        document.body.style.setProperty('--actionbar-height', `${actionBarHeight}px`);
-      }
-    }
+    const inset = Math.max(0, window.innerHeight - visibleBottom);
+    // Heights of the two pinned bars, so layout.css can keep the editor clear
+    // of them: the formatting toolbar's, and the bottom bar's, so the editor
+    // ends right where that bar starts, whatever height the skin or the font
+    // size gives it.
+    const editbarHeight = renderedHeight('#editbar');
+    const actionBarHeight = renderedHeight('.toolbar .menu_right');
     // The pinned bars leave the editor only the part of the window that is
     // still visible (see toolbar.css / layout.css), so moving or resizing them
     // can push the line being edited out of sight. Bring it back — with a
     // caret-relative scroll: the caret may be on any line, not just the last.
-    const state = `${inset}:${viewportTop}:${editbarHeight}`;
-    if (state !== this._lastKeyboardState) {
-      this._lastKeyboardState = state;
-      if (covered > 0 && padeditor?.ace) {
-        padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView(false));
-      }
+    //
+    // Only when the change is what took it out of sight, though. The bars are
+    // restyled while the pad is scrolled (a skin draws a border on the toolbar
+    // once the editor has moved), which changes their height without anything
+    // about the visible area changing — and pulling the caret back after the
+    // user has scrolled away from it fights them, every time they scroll. So
+    // ask whether the line is on screen *before* publishing anything below:
+    // that is the last moment the geometry it was measured against can still
+    // be seen.
+    const state = `${inset}:${viewportTop}:${editbarHeight}:${actionBarHeight}`;
+    const changed = state !== this._lastKeyboardState;
+    const bringCaretBack = changed && covered > 0 && caretIsOnScreen();
+    if (changed) this._lastKeyboardState = state;
+    // Everything above was measured against the geometry as it is; nothing is
+    // published until then, so that the decision cannot be made half way
+    // through an update. All four go on before the class does, so the first
+    // paint with the keyboard open already has the right numbers, and they are
+    // published whatever the state is, so a bar that appears or disappears
+    // (showControls=false, showMenuRight=false, a skin changing its padding)
+    // never leaves a stale height reserved behind it.
+    document.body.style.setProperty('--keyboard-inset', `${inset}px`);
+    document.body.style.setProperty('--viewport-top', `${viewportTop}px`);
+    document.body.style.setProperty('--editbar-height', `${editbarHeight}px`);
+    document.body.style.setProperty('--actionbar-height', `${actionBarHeight}px`);
+    document.body.classList.toggle('keyboard-open', covered > 0);
+    if (bringCaretBack && padeditor?.ace) {
+      padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView(false));
     }
   }
 
