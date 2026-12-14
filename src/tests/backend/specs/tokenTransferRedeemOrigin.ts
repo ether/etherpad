@@ -5,7 +5,9 @@
  *
  * A code is redeemed by Etherpad's own welcome page: POST plus the
  * x-etherpad-session-transfer header. Every other request is refused with 403
- * before the record is read, so it changes neither cookies nor the code.
+ * before the record is read, so the handler sets no cookie and leaves the code
+ * usable. (Cookies written by middleware that runs earlier, such as the rolling
+ * express_sid, are outside this handler.)
  */
 
 const common = require('../common');

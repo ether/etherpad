@@ -28,9 +28,11 @@ const TRANSFER_TTL_MS = 5 * 60 * 1000;
 
 // A transfer code is redeemed by the welcome page only: a POST carrying
 // SESSION_TRANSFER_HEADER, sent from Etherpad's own page. Any other request is
-// refused before anything is read or changed. Requiring the header holds on
+// refused before the record is read or removed, so it leaves the author cookie,
+// the preferences and the code as they were. Requiring the header holds on
 // plain http, behind a reverse proxy and under a path prefix, where no
-// Sec-Fetch-* headers are available.
+// Sec-Fetch-* headers are available. Cookies written by middleware that runs
+// earlier (the rolling express_sid, for example) are renewed as on any request.
 export const SESSION_TRANSFER_HEADER = 'x-etherpad-session-transfer';
 const SESSION_TRANSFER_HEADER_VALUE = '1';
 
@@ -122,9 +124,9 @@ export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => 
 
   // Redemption is a POST that additionally requires SESSION_TRANSFER_HEADER;
   // there is deliberately no GET route. A request without the header is
-  // refused with 403 before the record is read or removed, so it leaves the
-  // cookies and the code untouched. An unmatched GET falls through to the
-  // regular 404.
+  // refused with 403 before the record is read or removed, so the author
+  // cookie, the preferences and the code are left as they were. An unmatched
+  // GET falls through to the regular 404.
   app.post('/tokenTransfer/:token', async (req: any, res) => {
     const id = req.params.token;
     if (!id) {
@@ -132,7 +134,7 @@ export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => 
     }
 
     // Checked before anything is read or removed, so a refused request leaves
-    // the visitor's cookies alone and does not use up somebody's valid code.
+    // the author cookie, the preferences and the code as they were.
     if (!isRedeemRequest(req)) {
       return res.status(403).send({error: 'Invalid request'});
     }
