@@ -31,6 +31,7 @@ const knownAttribs: Attribute[] = [
   ['lmkr', '1'],
   ['start', '1'],
   ['start', '2'],
+  ['start', '3'],
 ];
 
 const testCases = [
@@ -51,7 +52,7 @@ const testCases = [
     html: '<!doctype html><html><body><ol><li>one</li><li><ol><li>1.1</li></ol></li><li>two</li></ol></body></html>',
     wantAlines: [
       '*0*4*6*7+1+3',
-      '*0*5*6*8+1+3',
+      '*0*5*6*7+1+3',
       '*0*4*6*8+1+3',
     ],
     wantText: [
@@ -70,7 +71,7 @@ const testCases = [
       '*0*3*6+1+1',
       '*0*3*6+1+1',
       '*0*4*6*7+1+4',
-      '*0*5*6*8+1+5',
+      '*0*5*6*7+1+5',
       '*0*5*6*8+1+5',
     ],
     wantText: [
@@ -113,8 +114,8 @@ const testCases = [
     html: '<html><body><ol><li>a</li><li>b</li><li>c</li></ol><p>test</p></body></html>',
     wantAlines: [
       '*0*4*6*7+1+1',
-      '*0*4*6*7+1+1',
-      '*0*4*6*7+1+1',
+      '*0*4*6*8+1+1',
+      '*0*4*6*9+1+1',
       '+4',
     ],
     wantText: ['*a', '*b', '*c', 'test'],
@@ -126,12 +127,26 @@ const testCases = [
     wantAlines: [
       '*0*4*6*7+1+b',
       '+5',
-      '*0*4*6*8+1+b',
+      '*0*4*6*7+1+b',
       '*0*4*6*8+1+b',
       '',
     ],
     wantText: ['*should be 1', 'hello', '*should be 1', '*should be 2', ''],
     noteToSelf: "Shouldn't include attribute marker in the <p> line",
+  },
+  {
+    description: 'Numbering restarts after a non-list line and per nested list',
+    html: '<html><body><ol><li>a<ol><li>a1</li><li>a2</li></ol></li><li>b<ol><li>b1</li></ol></li></ol><p>x</p><ol><li>c</li></ol></body></html>',
+    wantAlines: [
+      '*0*4*6*7+1+1',
+      '*0*5*6*7+1+2',
+      '*0*5*6*8+1+2',
+      '*0*4*6*8+1+1',
+      '*0*5*6*7+1+2',
+      '+1',
+      '*0*4*6*7+1+1',
+    ],
+    wantText: ['*a', '*a1', '*a2', '*b', '*b1', 'x', '*c'],
   },
   {
     description: 'A single <p></p> should create a new line',
@@ -146,7 +161,7 @@ const testCases = [
     wantAlines: [
       '+1',
       '*0*4*6*7+1+1',
-      '*0*5*6*8+1+1',
+      '*0*5*6*7+1+1',
       '+7',
       '+3',
     ],
