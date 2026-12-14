@@ -128,8 +128,12 @@ async function redeemTransferCode(code: string) {
 
   let redeemed = false;
   try {
+    // Redemption is a POST carrying SESSION_TRANSFER_HEADER (see
+    // src/node/hooks/express/tokenTransfer.ts); the server refuses requests
+    // without that header.
     const response = await fetch(`./tokenTransfer/${encodeURIComponent(code)}`, {
-      method: 'GET',
+      method: 'POST',
+      headers: {'x-etherpad-session-transfer': '1'},
     });
     const data = await safeJson(response) as {ok?: unknown} | null;
     redeemed = response.ok && data != null && typeof data === 'object' && data.ok === true;
