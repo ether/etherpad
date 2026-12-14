@@ -2,7 +2,9 @@ name: Check sponsors
 
 on:
   schedule:
-    - cron: '0 7 1 * *'  # Monthly on the 1st at 07:00 UTC
+    # Weekly, so a lapsed sponsor is found early enough for a person to merge
+    # the removal within 30 days.
+    - cron: '0 7 * * 1'  # Every Monday at 07:00 UTC
   workflow_dispatch:
     inputs:
       dry_run:
@@ -30,7 +32,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      changed: ${{ steps.decide.outputs.dry_run == 'false' && steps.check.outputs.changed }}
+      dry_run: ${{ steps.decide.outputs.dry_run }}
     steps:
       - name: Check out etherpad
         uses: actions/checkout@v7
@@ -70,21 +72,23 @@ jobs:
           args=""
           if [ "${{ steps.decide.outputs.dry_run }}" = "true" ]; then args="--dry-run"; fi
           node --import tsx checkSponsors.ts $args
-          # A dry run changes nothing, so no pull request follows it.
-          if git diff --quiet ../README.md; then echo "changed=false" >> "$GITHUB_OUTPUT";
-          else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
 
-  # Only real runs that removed something get here, and only this job writes.
+  # Only real runs get here, and only this job writes. It also closes an open
+  # removal pull request when every listing sponsors again.
   open-pull-request:
     needs: check
-    if: needs.check.outputs.changed == 'true'
+    if: needs.check.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     steps:
+      # Always start from develop, so the pull request never carries commits
+      # from whatever ref a manual run was dispatched on.
       - name: Check out etherpad
         uses: actions/checkout@v7
+        with:
+          ref: develop
 
       - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
@@ -108,29 +112,44 @@ jobs:
           cd bin
           node --import tsx checkSponsors.ts
 
-      - name: Open or update a removal pull request
+      - name: Open, update or close a removal pull request
         env:
           # The GitHub CLI reads its token from GH_TOKEN, not GITHUB_TOKEN.
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # One fixed branch, so a second monthly run while an earlier removal
+          # pull request is still open updates it instead of piling up
+          # duplicates. Only pull requests against develop count. -R looks at
+          # this repository only, but a pull request opened from a fork can also
+          # have this branch name, so keep just the ones whose head branch is in
+          # this repository (isCrossRepository is false for those).
+          existing=$(gh pr list -R "$GITHUB_REPOSITORY" \
+            --head "$BRANCH" --base develop --state open \
+            --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository == false)][0].number // ""')
           if git diff --quiet README.md; then
+            # Nothing to remove now: an open proposal is out of date, so close it.
+            if [ -n "$existing" ]; then
+              gh pr comment "$existing" --body \
+                'Every listed account sponsors again, so there is nothing to remove. Closing.'
+              gh pr close "$existing"
+            fi
             echo "No entries removed; nothing to do."
             exit 0
           fi
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # Reuse one fixed branch so a second monthly run while an earlier
-          # removal PR is still open updates it instead of piling up duplicates.
+          # Rebuild the branch from develop each time, so it holds exactly this
+          # change and nothing older.
           git checkout -B "$BRANCH"
           git add README.md
           git commit -m 'readme: remove sponsors that stopped sponsoring'
           git push -f origin "$BRANCH"
-          existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
           if [ -z "$existing" ]; then
             gh pr create --base develop \
               --title 'readme: remove sponsors that stopped sponsoring' \
-              --body 'The monthly sponsor check found listings for accounts that no longer sponsor the Etherpad Foundation. Removed them from the Sponsors section. Please check by hand that none of them sponsors privately (GitHub does not show private sponsorships) before merging.'
+              --body 'The monthly sponsor check found listings for accounts that no longer sponsor the Etherpad Foundation. Removed them from the Sponsors section. Please check by hand that none of them sponsors privately (GitHub does not show private sponsorships) before merging. If a listing should stay, say so in a comment instead of committing to this branch: the bot rebuilds it on the next run.'
           else
             echo "Pull request #$existing already open; the branch update refreshes it."
           fi

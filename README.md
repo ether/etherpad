@@ -371,9 +371,9 @@ partner of the project.
 
 To become a sponsor: [sponsor the Etherpad Foundation](https://github.com/sponsors/ether).
 Listings start at $5 a month and must be agreed with the maintainers first. Your
-sponsorship has to be public on GitHub, because a monthly check reads it from
-there. If a listed company stops sponsoring, its listing is removed within 30
-days.
+sponsorship has to be public on GitHub, because a scheduled check reads it from
+there. If a listed company stops sponsoring, its listing is removed within
+30 days.
 
 There are no listings yet.
 

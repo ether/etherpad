@@ -24,12 +24,16 @@ export const BLOCK_END = '<!-- sponsors:end -->';
 const ENTRY_RE =
     /^- .*<!--\s*sponsor:\s*([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\s*-->$/;
 // A line may hold at most one marker, so two entries can never share a line.
-const MARKER_RE = /<!--\s*sponsor:/g;
+const MARKER_RE = /<!--\s*sponsor:/;
+const MARKER_FULL_RE = /<!--\s*sponsor:[^>]*-->/g;
+// An entry is plain text and a link; a badge or an image is not one.
+const BADGE_IN_ENTRY_RE = /!\[|<\/?[a-zA-Z!]/;
 // A listing shape that may not stand outside the block: raw HTML (a badge, an
-// image, a link wrapped around something), a standalone image line, or a bullet
-// with a link. Such a line anywhere in the section is reported.
-const LISTING_OUTSIDE_RE =
-    /<(?:img|a|picture|source|video|iframe|table|svg)\b|^!\[|^\s*[-*]\s+.*\]\(/i;
+// image, a link wrapped around something), a standalone image, or a bullet with
+// a link. Such a line anywhere in the section is reported.
+const LISTING_OUTSIDE_RE = /<\/?[a-zA-Z!][^>]*>|!\[|^\s*[-*+]\s+.*\]\(/i;
+// The line that stands in while the block is empty.
+export const EMPTY_TEXT = 'There are no listings yet.';
 
 export interface SponsorEntry {
   // The sponsor's GitHub account.
@@ -69,10 +73,12 @@ export const parseSponsorsSection = (readme: string): ParseResult => {
     if (trimmed === BLOCK_START || trimmed === BLOCK_END) continue;
     if (i >= start && i <= stop) {
       if (trimmed === '') continue;
-      const markers = line.match(MARKER_RE);
-      const m = (markers?.length === 1 ? ENTRY_RE.exec(line) : null);
+      const markers = line.split(MARKER_RE).length - 1;
+      const m = (markers === 1 ? ENTRY_RE.exec(line) : null);
       if (!m) {
         problems.push(`line ${i + 1}: not a sponsor entry "- ... <!-- sponsor: LOGIN -->": ${trimmed}`);
+      } else if (BADGE_IN_ENTRY_RE.test(line.replace(MARKER_FULL_RE, ''))) {
+        problems.push(`line ${i + 1}: a sponsor entry holds no badge or image: ${trimmed}`);
       } else {
         entries.push({login: m[1], line: i});
       }
@@ -95,7 +101,15 @@ export const parseSponsorsSection = (readme: string): ParseResult => {
 // for byte the same.
 export const removeEntries = (readme: string, stale: SponsorEntry[]): string => {
   const doomed = new Set(stale.map((e) => e.line));
-  return readme.split('\n').filter((_, i) => !doomed.has(i)).join('\n');
+  const lines = readme.split('\n').filter((_, i) => !doomed.has(i));
+  // When the last listing goes, readers get the empty-state line back.
+  const start = lines.findIndex((l) => l.trim() === BLOCK_START);
+  const stop = lines.findIndex((l, i) => i > start && l.trim() === BLOCK_END);
+  const left = lines.some((l, i) => i > start && i < stop && MARKER_RE.test(l));
+  if (!left && start !== -1 && !lines.includes(EMPTY_TEXT)) {
+    lines.splice(start, 0, EMPTY_TEXT, '');
+  }
+  return lines.join('\n');
 };
 
 interface GraphQLAnswer {

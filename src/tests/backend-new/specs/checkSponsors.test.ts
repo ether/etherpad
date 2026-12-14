@@ -2,7 +2,7 @@
 
 import {describe, it, expect} from 'vitest';
 import {
-  parseSponsorsSection, removeEntries, checkSponsors, BLOCK_START, BLOCK_END,
+  parseSponsorsSection, removeEntries, checkSponsors, BLOCK_START, BLOCK_END, EMPTY_TEXT,
 } from '../../../../bin/checkSponsors';
 
 const readme = (listings: string[]) => `# Etherpad
@@ -104,6 +104,27 @@ describe('parseSponsorsSection', () => {
     expect(parseSponsorsSection(text).problems).toHaveLength(1);
   });
 
+  it('reports a badge inside the block instead of accepting it', () => {
+    const r = parseSponsorsSection(readme([
+      '- <img src="https://b.example/b.svg"> <!-- sponsor: acme -->',
+    ]));
+    expect(r.entries).toEqual([]);
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toMatch(/no badge or image/);
+  });
+
+  it('reports a plus bullet with a link outside the block', () => {
+    const text = readme([]).replace(
+        'There are no listings yet.', '+ [B](https://b.example) hosts Etherpad.');
+    expect(parseSponsorsSection(text).problems).toHaveLength(1);
+  });
+
+  it('reports raw HTML outside the block that is not a bullet', () => {
+    const text = readme([]).replace(
+        'There are no listings yet.', '<a href="https://b.example">B</a>');
+    expect(parseSponsorsSection(text).problems).toHaveLength(1);
+  });
+
   // Case 2: one entry per line only.
   it('reports two entries sharing a line', () => {
     const r = parseSponsorsSection(readme([
@@ -135,6 +156,20 @@ describe('removeEntries', () => {
     const parsed = parseSponsorsSection(text);
     const stale = parsed.entries.filter((e) => e.login === 'acme');
     expect(removeEntries(text, stale)).toBe(readme([entry('globex')]));
+  });
+
+  it('puts the empty-state line back when the last listing goes', async () => {
+    const text = readme([entry('acme')]).replace('There are no listings yet.\n\n', '');
+    const res = await checkSponsors({
+      token: 't', dryRun: false, log: () => {},
+      readme: text, fetchImpl: fakeFetch({acme: false}),
+    });
+    // The empty-state line is back and nothing else moved.
+    expect(res.newReadme).toBe([
+      '# Etherpad', '', '## Sponsors', '', 'This section lists paid adverts.', '',
+      EMPTY_TEXT, '', BLOCK_START, BLOCK_END, '', '## Get in touch', '', 'Join us.', '',
+    ].join('\n'));
+    expect(parseSponsorsSection(res.newReadme).problems).toEqual([]);
   });
 
   it('leaves the rest of a line untouched when only one entry stood on it', () => {
