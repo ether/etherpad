@@ -26,6 +26,35 @@ const tokenTransferKey = (id: string) => `tokenTransfer::${id}`;
 // should not be redeemable indefinitely.
 const TRANSFER_TTL_MS = 5 * 60 * 1000;
 
+// A transfer code is redeemed by the welcome page only: a POST carrying
+// SESSION_TRANSFER_HEADER, sent from Etherpad's own page. Any other request is
+// refused before the record is read or removed, so it leaves the author cookie,
+// the preferences and the code as they were. Requiring the header holds on
+// plain http, behind a reverse proxy and under a path prefix, where no
+// Sec-Fetch-* headers are available. Cookies written by middleware that runs
+// earlier (the rolling express_sid, for example) are renewed as on any request.
+export const SESSION_TRANSFER_HEADER = 'x-etherpad-session-transfer';
+const SESSION_TRANSFER_HEADER_VALUE = '1';
+
+const firstHeaderValue = (value: unknown): string | undefined => {
+  const v = Array.isArray(value) ? value[0] : value;
+  return typeof v === 'string' && v !== '' ? v.toLowerCase() : undefined;
+};
+
+// True when the browser reports that the request was started by a top-level
+// navigation or from a different origin/site. Redundant next to the header
+// check, which already rejects those, but it keeps the intent explicit.
+const isForeignRequest = (req: any): boolean => {
+  if (firstHeaderValue(req.headers?.['sec-fetch-mode']) === 'navigate') return true;
+  const site = firstHeaderValue(req.headers?.['sec-fetch-site']);
+  return site !== undefined && site !== 'same-origin' && site !== 'none';
+};
+
+// Only a request the Etherpad welcome page itself sent counts as a redemption.
+const isRedeemRequest = (req: any): boolean =>
+    req.get?.(SESSION_TRANSFER_HEADER) === SESSION_TRANSFER_HEADER_VALUE &&
+    !isForeignRequest(req);
+
 // The pad client (pad_cookie.ts) stores preferences in `prefs` over HTTPS and
 // in `prefsHttp` over HTTP (see doc/cookies.md).
 const prefsCookieName = (secure: boolean) => secure ? 'prefs' : 'prefsHttp';
@@ -93,10 +122,21 @@ export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => 
     res.send({id});
   })
 
-  app.get('/tokenTransfer/:token', async (req: any, res) => {
+  // Redemption is a POST that additionally requires SESSION_TRANSFER_HEADER;
+  // there is deliberately no GET route. A request without the header is
+  // refused with 403 before the record is read or removed, so the author
+  // cookie, the preferences and the code are left as they were. An unmatched
+  // GET falls through to the regular 404.
+  app.post('/tokenTransfer/:token', async (req: any, res) => {
     const id = req.params.token;
     if (!id) {
       return res.status(400).send({error: 'Invalid request'});
+    }
+
+    // Checked before anything is read or removed, so a refused request leaves
+    // the author cookie, the preferences and the code as they were.
+    if (!isRedeemRequest(req)) {
+      return res.status(403).send({error: 'Invalid request'});
     }
 
     const key = tokenTransferKey(id);
