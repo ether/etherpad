@@ -43,7 +43,7 @@
     "react-i18next": "^18.0.3",
     "react-router-dom": "^7.18.7",
     "socket.io-client": "^4.8.4",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vite-plugin-babel": "^1.7.3",
