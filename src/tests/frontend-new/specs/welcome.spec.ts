@@ -354,6 +354,54 @@ test.describe('Session Transfer Functionality', () => {
     });
   });
 
+  // End-to-end against the running server: the code is created and redeemed
+  // for real, so the request the welcome page sends is checked as well.
+  test.describe('against the running server', () => {
+    test('should create a code and redeem it through the welcome page', async ({page, context}) => {
+      const setAuthorCookie = async (value: string) => {
+        await context.addCookies([
+          {name: 'token', value, domain: 'localhost', path: '/'},
+        ]);
+      };
+      await setAuthorCookie('transfer-source-author');
+
+      await openSettingsDialog(page);
+      const createdResponse = page.waitForResponse(
+          (r) => /\/tokenTransfer$/.test(new URL(r.url()).pathname));
+      await transferNow(page).click();
+      const created = await createdResponse;
+      expect(created.status()).toBe(200);
+      const {id} = await created.json() as {id: string};
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+      // Until the code is redeemed this device keeps its own author.
+      await setAuthorCookie('receiving-device-author');
+
+      // The dialog is still open, so switch straight to the receive tab.
+      await page.locator('#button-bar button[data-l10n-id="index.receiveSessionTitle"]').click();
+      const isRedeemUrl = (r: {url(): string}) =>
+          new URL(r.url()).pathname.endsWith(`/tokenTransfer/${id}`);
+      const redemptionRequest = page.waitForRequest(isRedeemUrl);
+      const redemptionResponse = page.waitForResponse(isRedeemUrl);
+      // A successful redemption reloads the page.
+      const navigation = page.waitForNavigation();
+
+      await page.locator('#codeInput').fill(id);
+      await page.locator('#transferSessionButton').click();
+
+      const request = await redemptionRequest;
+      expect(request.method()).toBe('POST');
+      expect(request.headers()['x-etherpad-session-transfer']).toBe('1');
+      expect((await redemptionResponse).status()).toBe(200);
+      await navigation;
+
+      // The redeemed author is the one the code was created from.
+      const token = (await context.cookies())
+          .find((c) => c.name === 'token' && c.domain.includes('localhost'));
+      expect(token?.value).toBe('transfer-source-author');
+    });
+  });
+
   test.describe('settings dialog', () => {
     test('should switch between tabs in settings dialog', async ({page}) => {
       await openSettingsDialog(page);

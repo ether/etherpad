@@ -22,13 +22,16 @@ const logger = log4js.getLogger('importExport');
 exports.expressCreateServer = (hookName:string, args:ArgsExpressType, cb:Function) => {
   const limiter = rateLimit({
     ...settings.importExportRateLimiting,
-    handler: (request:any) => {
+    handler: (request:any, response:any, next:Function, options:any) => {
       if (request.rateLimit.current === request.rateLimit.limit + 1) {
         // when the rate limiter triggers, write a warning in the logs
         console.warn('Import/Export rate limiter triggered on ' +
             `"${request.originalUrl}" for IP address ` +
             `${anonymizeIp(request.ip, settings.ipLogging)}`);
       }
+      // A custom handler replaces the library's default response, so send it
+      // here; otherwise the request is left waiting with no answer.
+      response.status(options.statusCode).send(options.message);
     },
   });
 

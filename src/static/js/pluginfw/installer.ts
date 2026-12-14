@@ -31,6 +31,7 @@ import {
   PluginDeprecatedError,
 } from './pluginCatalogFilter';
 import {InstallerTaskQueue} from './installerTasks';
+import {createInstalledPluginsState} from './installedPluginsState';
 import {
   hasRepositoryField,
   isListedInCatalog,
@@ -49,6 +50,11 @@ export const pluginInstallPath = path.join(settings.root, 'src','plugin_packages
 export const node_modules = path.join(findEtherpadRoot(),'src', 'node_modules');
 
 export const installedPluginsPath = path.join(settings.root, 'var/installed_plugins.json');
+
+const installedPluginsState = createInstalledPluginsState(
+    installedPluginsPath, path.join(pluginInstallPath, '.installed_plugins.json'));
+
+export const readInstalledPlugins = installedPluginsState.read;
 
 /**
  * The restart half of "all install tasks finished": reload the configuration
@@ -111,9 +117,7 @@ export const checkForMigration = async () => {
   // Initialize linkInstaller
   await linkInstaller.init()
 
-  try {
-    await fs.access(installedPluginsPath, fs.constants.F_OK);
-  } catch (err) {
+  if (await readInstalledPlugins() === null) {
     await migratePluginsFromNodeModules();
   }
 
@@ -126,13 +130,14 @@ export const checkForMigration = async () => {
  */
 
 
-  fs.stat(pluginInstallPath).then(async (err) => {
+  fs.stat(pluginInstallPath).then(async () => {
     const files = await fs.readdir(pluginInstallPath);
 
     for (let file of files){
       const moduleName = path.basename(file);
-      if (moduleName === '.versions') {
-        // Skip the directory using live-plugin-manager
+      if (moduleName.startsWith('.')) {
+        // Not a plugin: .versions belongs to live-plugin-manager and
+        // .installed_plugins.json is the fallback list of installed plugins.
         continue;
       }
       try {
@@ -147,8 +152,10 @@ export const checkForMigration = async () => {
   }).catch(()=>{
     logger.debug('plugin directory does not exist');
   })
-  const fileContent = await fs.readFile(installedPluginsPath);
-  const installedPlugins = JSON.parse(fileContent.toString());
+  const installedPlugins = await readInstalledPlugins();
+  if (installedPlugins === null) {
+    throw new Error('The list of installed plugins is missing after the migration');
+  }
 
   for (const plugin of installedPlugins.plugins) {
     if (plugin.name.startsWith(plugins.prefix) && plugin.name !== 'ep_etherpad-lite') {
@@ -161,7 +168,7 @@ export const checkForMigration = async () => {
   }
 };
 
-const persistInstalledPlugins = async () => {
+export const persistInstalledPlugins = async () => {
   const installedPlugins:{
     plugins: PackageData[]
   } = {plugins: []};
@@ -172,7 +179,7 @@ const persistInstalledPlugins = async () => {
     });
   }
   installedPlugins.plugins = [...new Set(installedPlugins.plugins)];
-  await fs.writeFile(installedPluginsPath, JSON.stringify(installedPlugins));
+  await installedPluginsState.write(JSON.stringify(installedPlugins));
 };
 
 export const uninstall = async (pluginName: string, cb:Function|null = null) => {
