@@ -36,6 +36,10 @@ jobs:
     steps:
       - name: Check out etherpad
         uses: actions/checkout@v7
+        with:
+          # A manual run checks develop, because that is what the write job
+          # acts on. A pull request keeps its own content.
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'develop' || github.ref }}
 
       - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
@@ -82,13 +86,21 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    # One live run at a time, so two runs cannot each think the other left the
+    # proposal closed or missing.
+    concurrency:
+      group: sponsor-removal-write
+      cancel-in-progress: false
     steps:
       # Always start from develop, so the pull request never carries commits
-      # from whatever ref a manual run was dispatched on.
+      # from whatever ref a manual run was dispatched on. The full history is
+      # needed below: with a shallow clone the older develop commits look new
+      # and the check for commits made by a person would fire every week.
       - name: Check out etherpad
         uses: actions/checkout@v7
         with:
           ref: develop
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
@@ -139,6 +151,24 @@ jobs:
             fi
             echo "No entries removed; nothing to do."
             exit 0
+          fi
+          if [ -n "$existing" ]; then
+            git fetch --no-tags origin "$BRANCH"
+            # Never throw away a commit a person made on the branch: stop and
+            # let a human sort it out. Everything on the branch that is not
+            # already in develop is either ours or a person's.
+            foreign=$(git log --format='%an' FETCH_HEAD ^HEAD \
+              | grep -vxF 'github-actions[bot]' || true)
+            if [ -n "$foreign" ]; then
+              echo "::error::The removal branch has commits from '$foreign'. This run does not overwrite them; remove them by hand."
+              exit 1
+            fi
+            # The branch already holds this exact README, so pushing again would
+            # only move the head of the open pull request.
+            if [ "$(git rev-parse FETCH_HEAD:README.md)" = "$(git hash-object README.md)" ]; then
+              echo "The open pull request already holds this change; nothing to push."
+              exit 0
+            fi
           fi
           # Rebuild the branch from develop each time, so it holds exactly this
           # change and nothing older.
