@@ -22,6 +22,7 @@
     "makeDocs": "node --import tsx make_docs.ts",
     "checkPad": "node --import tsx checkPad.ts",
     "checkAllPads": "node --import tsx checkAllPads.ts",
+    "checkSponsors": "node --import tsx checkSponsors.ts",
     "compactPad": "node --import tsx compactPad.ts",
     "compactAllPads": "node --import tsx compactAllPads.ts",
     "compactStalePads": "node --import tsx compactStalePads.ts",

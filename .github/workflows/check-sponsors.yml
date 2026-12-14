@@ -1,0 +1,136 @@
+name: Check sponsors
+
+on:
+  schedule:
+    - cron: '0 7 1 * *'  # Monthly on the 1st at 07:00 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: >-
+          Dry run: check the sponsors and print what would be removed, but do
+          not change README.md or open a pull request.
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - README.md
+      - bin/checkSponsors.ts
+      - .github/workflows/check-sponsors.yml
+
+env:
+  BRANCH: remove-stale-sponsors
+
+jobs:
+  # Reads GitHub and reports what would change. It never writes anything, so it
+  # only needs read access. Pull requests touching the README, the script or
+  # this workflow always run as a dry run; scheduled runs never are; manual runs
+  # follow the input.
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.decide.outputs.dry_run == 'false' && steps.check.outputs.changed }}
+    steps:
+      - name: Check out etherpad
+        uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6.1.1
+        name: Install pnpm
+        with:
+          run_install: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Install bin dependencies
+        working-directory: ./bin
+        run: pnpm install
+
+      - name: Decide whether this is a dry run
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "dry_run=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "dry_run=${{ inputs.dry_run == true }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check sponsors
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          cd bin
+          args=""
+          if [ "${{ steps.decide.outputs.dry_run }}" = "true" ]; then args="--dry-run"; fi
+          node --import tsx checkSponsors.ts $args
+          # A dry run changes nothing, so no pull request follows it.
+          if git diff --quiet ../README.md; then echo "changed=false" >> "$GITHUB_OUTPUT";
+          else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+
+  # Only real runs that removed something get here, and only this job writes.
+  open-pull-request:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out etherpad
+        uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6.1.1
+        name: Install pnpm
+        with:
+          run_install: false
+
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: Install bin dependencies
+        working-directory: ./bin
+        run: pnpm install
+
+      - name: Remove the stale entries
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          cd bin
+          node --import tsx checkSponsors.ts
+
+      - name: Open or update a removal pull request
+        env:
+          # The GitHub CLI reads its token from GH_TOKEN, not GITHUB_TOKEN.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          if git diff --quiet README.md; then
+            echo "No entries removed; nothing to do."
+            exit 0
+          fi
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Reuse one fixed branch so a second monthly run while an earlier
+          # removal PR is still open updates it instead of piling up duplicates.
+          git checkout -B "$BRANCH"
+          git add README.md
+          git commit -m 'readme: remove sponsors that stopped sponsoring'
+          git push -f origin "$BRANCH"
+          existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [ -z "$existing" ]; then
+            gh pr create --base develop \
+              --title 'readme: remove sponsors that stopped sponsoring' \
+              --body 'The monthly sponsor check found listings for accounts that no longer sponsor the Etherpad Foundation. Removed them from the Sponsors section. Please check by hand that none of them sponsors privately (GitHub does not show private sponsorships) before merging.'
+          else
+            echo "Pull request #$existing already open; the branch update refreshes it."
+          fi
