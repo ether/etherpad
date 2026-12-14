@@ -31,6 +31,7 @@ import {
   PluginDeprecatedError,
 } from './pluginCatalogFilter';
 import {InstallerTaskQueue} from './installerTasks';
+import {createInstalledPluginsState} from './installedPluginsState';
 import {
   hasRepositoryField,
   isListedInCatalog,
@@ -50,31 +51,10 @@ export const node_modules = path.join(findEtherpadRoot(),'src', 'node_modules');
 
 export const installedPluginsPath = path.join(settings.root, 'var/installed_plugins.json');
 
+const installedPluginsState = createInstalledPluginsState(
+    installedPluginsPath, path.join(pluginInstallPath, '.installed_plugins.json'));
 
-const fallbackInstalledPluginsPath = path.join(pluginInstallPath, '.installed_plugins.json');
-
-const readInstalledPlugins = async () => {
-  for (const filename of [installedPluginsPath, fallbackInstalledPluginsPath]) {
-    try {
-      return JSON.parse((await fs.readFile(filename)).toString());
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && filename === installedPluginsPath) {
-        logger.warn(`Cannot read ${installedPluginsPath}; trying the writable plugin volume: ${err}`);
-      }
-    }
-  }
-  return null;
-};
-
-const writeInstalledPlugins = async (contents: string) => {
-  try {
-    await fs.writeFile(installedPluginsPath, contents);
-    return;
-  } catch (err) {
-    logger.warn(`Cannot write ${installedPluginsPath}; using the writable plugin volume: ${err}`);
-  }
-  await fs.writeFile(fallbackInstalledPluginsPath, contents);
-};
+export const readInstalledPlugins = installedPluginsState.read;
 
 /**
  * The restart half of "all install tasks finished": reload the configuration
@@ -155,8 +135,9 @@ export const checkForMigration = async () => {
 
     for (let file of files){
       const moduleName = path.basename(file);
-      if (moduleName === '.versions') {
-        // Skip the directory using live-plugin-manager
+      if (moduleName.startsWith('.')) {
+        // Not a plugin: .versions belongs to live-plugin-manager and
+        // .installed_plugins.json is the fallback list of installed plugins.
         continue;
       }
       try {
@@ -173,7 +154,7 @@ export const checkForMigration = async () => {
   })
   const installedPlugins = await readInstalledPlugins();
   if (installedPlugins === null) {
-    throw new Error('Unable to read the installed plugin migration state');
+    throw new Error('The list of installed plugins is missing after the migration');
   }
 
   for (const plugin of installedPlugins.plugins) {
@@ -187,7 +168,7 @@ export const checkForMigration = async () => {
   }
 };
 
-const persistInstalledPlugins = async () => {
+export const persistInstalledPlugins = async () => {
   const installedPlugins:{
     plugins: PackageData[]
   } = {plugins: []};
@@ -198,7 +179,7 @@ const persistInstalledPlugins = async () => {
     });
   }
   installedPlugins.plugins = [...new Set(installedPlugins.plugins)];
-  await writeInstalledPlugins(JSON.stringify(installedPlugins));
+  await installedPluginsState.write(JSON.stringify(installedPlugins));
 };
 
 export const uninstall = async (pluginName: string, cb:Function|null = null) => {
