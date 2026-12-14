@@ -106,7 +106,10 @@ needs writable runtime directories: `/tmp`, `/opt/etherpad-lite/var` (including
 the SQLite database and plugin migration state), and
 `/opt/etherpad-lite/src/plugin_packages`. If only `var/` is read-only (with the
 database stored elsewhere), the list of installed plugins is written to
-`src/plugin_packages/.installed_plugins.json` instead. For a core-only deployment:
+`src/plugin_packages/.installed_plugins.json` instead. In that case `var/js` must
+already exist on the volume, because Etherpad cannot create it at startup.
+
+The following core-only deployment keeps `var/` writable:
 
 ```bash
 docker run --detach --name etherpad --read-only --user 5001:0 \
