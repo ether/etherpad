@@ -1,3 +1,19 @@
+# 3.3.27
+
+3.3.27 tightens how session transfer codes are redeemed and fixes several problems with pads, history and pad retention. Upgrading is recommended.
+
+### Security
+
+- **Session transfer — codes are redeemed only by the welcome page (#8684).** `GET /tokenTransfer/:id` redeemed a code, so merely opening a link was enough to replace a visitor's author identity with the one the code was made for. Redeeming is now a `POST` that must carry the `x-etherpad-session-transfer` header; requests the browser reports as coming from another site, and requests without the header, get a 403 before the code is read, so the code stays valid, and `GET` returns 404. Creating a code is unchanged. A welcome page that was open during the upgrade has to be reloaded before it can redeem a code, and scripts that redeemed codes with `GET` must switch. Reported by F1Security Team HLML (@HLMLSAMDO).
+
+### Notable fixes
+
+- **Pad — pending edits are saved before History opens (#8656).** Opening History hid the live editor while an edit was still waiting to be sent, and closing the tab at that point could lose the edit. The live editor now stays visible until ACE has incorporated the pending edits and the server has acknowledged the changesets, using the existing collaboration queue and commit throttling; if the connection drops or does not acknowledge the changes in time, it stays visible too.
+- **Retention — visitors are told when the sweep has deleted a pad (#8666).** When pad retention deleted a pad, people who opened it later were only told if their own open deleted it; a pad deleted by the hourly sweep simply opened as a new pad. Each real deletion now leaves a small record of the pad ID, the time and `deleteAfterDays`, and every visitor sees the existing "Pad deleted" notice for `padRetention.expiredNoticeDays` days (default 7; `0` turns the notice off and keeps no record). Nothing is recorded in dry run, private group pads leave no record, deleting a pad by hand or through the API removes its record, and the sweep removes old records. Docker variable: `PAD_RETENTION_EXPIRED_NOTICE_DAYS`. Thanks to @asinaiwa for reproducing this and finding the cause.
+- **History — the text keeps its side padding in history mode (#8668).** In history mode the pad text touched the edge of the screen on phones and sat 15px further left than in the live editor on desktop, because the colibris skin's `#outerdocbody > #innerdocbody` rule overrode the 15px that core's `timeslider.css` adds. Core's rule now has `.timeslider` in front, so history text lines up with the live editor.
+- **Import/export — requests over the rate limit get an answer (#8670).** Requests over `importExportRateLimiting` were never answered: Etherpad's custom rate limit handler logged a warning but sent nothing, replacing express-rate-limit's default reply, so those requests stayed open until the client gave up. They now get 429, "Too many requests, please try again later."
+- **Plugins — the installed plugin list works with a read-only `var/` (#8681).** Startup and plugin installs wrote `var/installed_plugins.json`, and that write failed when `var/` was read-only, so the server could not start and installing a plugin failed. With a read-only `var/` and the database stored elsewhere, the list of installed plugins is now kept in `src/plugin_packages` instead. `var/js` still has to exist already; startup fails without it.
+
 # 3.3.26
 
 3.3.26 tightens the validation of chat messages and fixes several problems with compacting pads. Upgrading is recommended.
