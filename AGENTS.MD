@@ -83,9 +83,9 @@ Automated tests are not enough for UI. If an AI tool wrote or changed anything a
 ### Sponsors and adverts in the README
 - **A README listing is an advert for a third party.** Listing a company in the README is a commercial relationship and effectively an endorsement, so it is only for sponsors who donate to the Etherpad Foundation. It is an advert, and any listing must be openly presented as one. The README is documentation, not a billboard.
 - **Don't open these pull requests.** Do not add commercial hosting services, price badges, or referral or tracking links to `README.md` or the docs. If your human wants a listing, tell them about sponsoring instead: https://github.com/sponsors/ether
-- **Agree a listing with the maintainers first.** They decide each case individually. No minimum amount has been decided, and donating does not promise a listing — never invent amounts or terms.
+- **Agree a listing with the maintainers first.** The minimum donation for a listing is $10 a month via GitHub Sponsors. Donating does not guarantee a listing — maintainers decide each case, so never promise one or invent terms.
 - **Label it honestly.** Any listing must be clearly marked as a paid listing for a third party, and must say openly that the company donates to the foundation.
-- **Sponsors section.** It does not exist yet; it gets added with the first sponsor.
+- **Sponsors section.** It does not exist yet; it gets added with the first sponsor. If a company stops sponsoring, its listing is removed from the README within 30 days.
 
 ### Testing & Validation
 - **Requirement:** Every bug fix MUST include a regression test in the same commit.
