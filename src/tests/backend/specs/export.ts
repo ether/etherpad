@@ -119,7 +119,8 @@ describe(__filename, function () {
   });
 
   describe('sanitizeExportHtml', function () {
-    const {sanitizeExportHtml} = require('../../../node/utils/ExportSanitizeHtml');
+    const {sanitizeExportHtml, applyMonospaceToCode} =
+        require('../../../node/utils/ExportSanitizeHtml');
 
     // The export document is handed to a converter that runs server-side and
     // dereferences subresource URLs, so every one of these would be a request
@@ -650,7 +651,7 @@ describe(__filename, function () {
         ['vertical tab inside a tag name', '<p>x</p><img\x0bsrc=marker.png>'],
         ['vertical tab with a drive path', '<img\x0bsrc=C:\\lab-secret\\m.png>'],
         ['vertical tab on a forbidden element',
-          '<iframe\x0bsrc=\\\\srv\\share\\x>'],
+          '<iframe\x0bsrc=\\\\fileserver\\share\\x>'],
         ['form feed inside a tag name', '<img\x0csrc=/lab-secret/marker.png>'],
         ['control character inside an attribute name',
           '<div data\x0bpreview="/lab-secret/marker.png">x</div>'],
@@ -711,6 +712,76 @@ describe(__filename, function () {
         assert.match(out, /\\201C/);
       });
     });
+
+    // A later review: markup reassembled inside a `<style>` block, decisions
+    // taken before control characters were removed, and an attribute value that
+    // a second pass over the output can read as a new attribute.
+    describe('reassembled style content, control characters and quoting',
+        function () {
+          const mustNotSurviveStyleBlocks: [string, string][] = [
+            ['a closing tag assembled from style text',
+              '<style><@import;/style><img src="/lab-secret/m.png"></style>'],
+            ['a NUL-separated closing tag',
+              '<style><\u0000/style><img src="/lab-secret/m.png"></style>'],
+            ['CDATA remnants around a closing tag',
+              '<svg><style><![CDA<![CDATA[]]>TA[</style>' +
+              '<img src="/lab-secret/m.png">]]></style></svg>'],
+          ];
+
+          for (const [name, html] of mustNotSurviveStyleBlocks) {
+            it(`emits no live markup from: ${name}`, function () {
+              const out = sanitizeExportHtml(html);
+              assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver/i);
+              assert.doesNotMatch(out, /<img/i);
+              // No CDATA remnant is echoed back either.
+              assert.doesNotMatch(out, /\[CDATA\[/i);
+            });
+          }
+
+          const mustNotSurviveControlChars: [string, string][] = [
+            ['an entity-encoded control character in a style attribute',
+              '<p style="background:u&#1;rl(/lab-secret/m.png)">x</p>'],
+            ['a raw control character in a style attribute',
+              '<p style="background:u\u0001rl(/lab-secret/m.png)">x</p>'],
+            ['an entity-encoded control character in http-equiv',
+              '<meta http-equiv="re&#1;fresh" ' +
+              'content="0;url=file:///lab-secret/m">'],
+          ];
+
+          for (const [name, html] of mustNotSurviveControlChars) {
+            it(`decides on the emitted bytes: ${name}`, function () {
+              const out = sanitizeExportHtml(html);
+              assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver/i);
+              assert.doesNotMatch(out, /url\s*\(/i);
+              assert.doesNotMatch(out, /refresh/i);
+              // Nothing outside tab/LF/CR is written out.
+              assert.doesNotMatch(out,
+                  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/);
+            });
+          }
+
+          it('escapes a single quote in an attribute value', function () {
+            const out = sanitizeExportHtml(
+                `<code title="a style='background:url(http://x/)' b">t</code>`);
+            assert.doesNotMatch(out, /'/);
+            assert.match(out, /&#39;/);
+          });
+
+          it('cannot rebuild a style attribute through applyMonospaceToCode',
+              function () {
+                const out = applyMonospaceToCode(sanitizeExportHtml(
+                    `<code title="a style='background:url(http://x/)' b">t</code>`));
+                assert.doesNotMatch(out, /url\s*\(/i);
+                assert.doesNotMatch(out, /http:\/\/x/);
+              });
+
+          it('keeps ordinary attributes that contain a quote', function () {
+            const out = sanitizeExportHtml(
+                `<p alt="it's fine" title='a "q"'>`);
+            assert.match(out, /alt="it&#39;s fine"/);
+            assert.match(out, /title="a &quot;q&quot;"/);
+          });
+        });
   });
 
   describe('extractBody', function () {

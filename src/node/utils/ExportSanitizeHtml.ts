@@ -199,7 +199,8 @@ const URL_IGNORED_RE = /[\u0000-\u0020\u007f]/g;
 // used by the GENERIC checks below. It is a detector only — nothing decoded is
 // ever emitted.
 const canonicalizeUrl = (raw: string): string => {
-  const decoded = decodeHTMLAttribute(raw).replace(URL_IGNORED_RE, '');
+  const decoded = stripControlChars(decodeHTMLAttribute(raw))
+      .replace(URL_IGNORED_RE, '');
   let pctDecoded: string;
   try {
     pctDecoded = decodeURIComponent(decoded);
@@ -518,7 +519,20 @@ const DROPPED_RAW_TEXT_TAGS = new Set([
 // A `<![CDATA[...]]>` section is text to an XML reader and markup to an HTML
 // one. Removing it before parsing keeps its bytes from being re-emitted as
 // elements; an unterminated section falls through to the comment handling below.
+//
+// Removal repeats until nothing is left: dropping one section can splice two
+// halves of a longer marker together (`<![CDA` + `<![CDATA[]]>TA[` leaves
+// `<![CDATA[`), and that remnant is then read as markup by something else.
 const CDATA_RE = /<!\[CDATA\[[\s\S]*?\]\]>/g;
+const removeCdataSections = (html: string): string => {
+  let prev: string;
+  let cur = html.replace(CDATA_RE, '');
+  do {
+    prev = cur;
+    cur = cur.replace(CDATA_RE, '');
+  } while (cur !== prev);
+  return cur;
+};
 
 // Characters a reader may treat as whitespace, or ignore outright, while this
 // parser does not: a tag name ends only at space/tab/LF/FF/CR/'/'/'>', so a
@@ -534,8 +548,13 @@ const VALID_TAG_NAME_RE = /^[a-z][a-z0-9:-]*$/i;
 // Attribute names are emitted verbatim too, for the same reason.
 const VALID_ATTR_NAME_RE = /^[a-z_:][a-z0-9_.:-]*$/i;
 
+// Both quote characters are escaped: a value is written inside double quotes,
+// but a later pass over this output re-reads attributes with a regex that also
+// accepts single quotes, so an unescaped `'` lets a value smuggle a whole new
+// attribute into it.
 const escapeAttr = (s: string): string =>
     stripControlChars(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
         .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Text is emitted escaped, so anything that arrives as a raw `<` (a raw-text
@@ -588,9 +607,16 @@ const VOID_TAGS = new Set([
 // legacy entity that is followed by `=` or by an alphanumeric is NOT a
 // character reference (`?a=1&region=eu`, `&copy=2`). Decoding those anyway
 // rewrites a plugin's own query string into unrelated characters.
+// Control characters are removed right after decoding and BEFORE any check, so
+// every decision is taken on exactly the bytes that get written out: a value
+// spelled `u&#1;rl(` decodes to `u\x01rl(`, which a reader ignores and reads as
+// `url(`. Checking first and stripping only at output would judge a different
+// string than the one emitted.
 const decodeAttribs = (attribs: {[k: string]: string}): {[k: string]: string} => {
   const out: {[k: string]: string} = {};
-  for (const [k, v] of Object.entries(attribs)) out[k] = decodeHTMLAttribute(v);
+  for (const [k, v] of Object.entries(attribs)) {
+    out[k] = stripControlChars(decodeHTMLAttribute(v));
+  }
   return out;
 };
 
@@ -626,7 +652,13 @@ const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string =>
 };
 
 export const sanitizeExportHtml = (input: string): string => {
-  const html = input.replace(CDATA_RE, '');
+  // Control characters are removed from the WHOLE input before parsing, not
+  // just from what gets written out: a character this parser keeps inside a tag
+  // name or an attribute value is whitespace to a reader, so it can split a
+  // token here and join one there. Stripping up front means the parser, the
+  // checks and the output all see the same bytes. The per-value and per-text
+  // stripping below stays as a second line for anything decoding introduces.
+  const html = removeCdataSections(stripControlChars(input));
   let out = '';
   // Depth of the forbidden subtree we are currently inside. Everything —
   // markup, text and comments — is suppressed while this is non-zero, so
@@ -702,6 +734,11 @@ export const sanitizeExportHtml = (input: string): string => {
         // taken on the bytes that get written out.
         const css = sanitizeCssText(stripControlChars(styleBuf));
         styleBuf = null;
+        // Legitimate CSS never contains `<`. If one survived the pass above,
+        // the block was assembled out of pieces the parser handed over
+        // separately and echoing it would put live markup — or an early
+        // `</style>` — back into the document. Drop the contents.
+        if (css.includes('<')) return;
         out += `<style>${css}</style>`;
         return;
       }
