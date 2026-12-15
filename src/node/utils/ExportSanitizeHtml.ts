@@ -283,43 +283,59 @@ const isAllowedSubresource = (raw: string): boolean => {
   return DATA_IMAGE_RE.test(v);
 };
 
+// A candidate list descriptor: a width (`1x`, `2.5w`) or a height (`100h`).
+const DESCRIPTOR_RE = /^\d+(?:\.\d+)?[wxh]$/i;
+
 // Candidate lists (`srcset`) hold several URLs, so EVERY candidate has to pass:
 // a leading `data:` or `#` candidate must not license the ones behind it.
-// Splitting on commas alone would chop a `data:` payload apart, so a comma is
-// only treated as part of the URL while the candidate still starts with
-// `data:`; everywhere else it separates candidates. Descriptors (`1x`,
-// `640w`) are dropped — only the URLs are returned.
-const splitCandidateUrls = (value: string): string[] => {
+// Splits such a list into its URL candidates (descriptors like `1x` or `640w`
+// are checked and then dropped), or returns null when the list is malformed:
+// a slot in descriptor position holding something that is not a width/height
+// descriptor means the following text was never read as a candidate at all,
+// so nothing can be judged about it and the whole attribute has to go.
+//
+// A comma inside a `data:` payload only continues the URL while it is not
+// followed by whitespace (base64 payloads do contain commas); once whitespace
+// follows, the candidate ends and the next one starts.
+const splitCandidateUrls = (value: string): string[] | null => {
   const urls: string[] = [];
   let urlBuf = '';
-  let pending: string | null = null;
+  let descBuf = '';
   let inDescriptor = false;
-  for (const c of value) {
+  const flushUrl = (): void => {
+    if (urlBuf !== '') {
+      urls.push(urlBuf);
+      urlBuf = '';
+    }
+  };
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
     if (c === ',') {
       if (inDescriptor) {
-        if (pending !== null) urls.push(pending);
-        pending = null;
+        if (descBuf !== '' && !DESCRIPTOR_RE.test(descBuf)) return null;
+        descBuf = '';
         inDescriptor = false;
-      } else if (/^data:/i.test(urlBuf)) {
+      } else if (/^data:/i.test(urlBuf) && !/\s/.test(value[i + 1] ?? '')) {
         urlBuf += c;
       } else {
-        if (urlBuf !== '') urls.push(urlBuf);
-        urlBuf = '';
+        flushUrl();
       }
       continue;
     }
     if (/\s/.test(c)) {
       if (!inDescriptor && urlBuf !== '') {
-        pending = urlBuf;
-        urlBuf = '';
+        flushUrl();
         inDescriptor = true;
       }
       continue;
     }
-    if (!inDescriptor) urlBuf += c;
+    if (inDescriptor) descBuf += c;
+    else urlBuf += c;
   }
-  if (urlBuf !== '') urls.push(urlBuf);
-  else if (pending !== null) urls.push(pending);
+  flushUrl();
+  // Trailing whitespace after the last descriptor leaves an empty slot, which
+  // says nothing; anything else there is not a descriptor.
+  if (descBuf !== '' && !DESCRIPTOR_RE.test(descBuf)) return null;
   return urls;
 };
 
@@ -332,7 +348,8 @@ const hasAllowedSubresourceValue = (key: string, value: string): boolean => {
   // license the candidates behind it.
   if (!trimUrlWhitespace(value)) return true;
   const urls = splitCandidateUrls(value);
-  return urls.length > 0 && urls.every((u) => isAllowedSubresource(u));
+  return urls !== null && urls.length > 0 &&
+      urls.every((u) => isAllowedSubresource(u));
 };
 
 // Generic fallback for attributes that are not known subresource carriers: a

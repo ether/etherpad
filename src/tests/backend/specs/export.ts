@@ -642,9 +642,10 @@ describe(__filename, function () {
           });
         });
 
-    // Shapes found by a later review: a tag name this parser accepts but no
-    // reader reads as one, an attribute value mangled by text-mode entity
-    // decoding, and a CSS hex escape terminated by CRLF.
+    // Shapes found by a later review: a tag name carrying control characters
+    // (which are stripped from the whole input before parsing, so the tag name
+    // never reaches the parser intact), an attribute value mangled by text-mode
+    // entity decoding, and a CSS hex escape terminated by CRLF.
     describe('tag names carrying control characters, attribute entity ' +
         'decoding and CSS escapes ended by CRLF', function () {
       const mustNotSurviveTagNames: [string, string][] = [
@@ -847,6 +848,37 @@ describe(__filename, function () {
                 '<link rel="preload" as="image" ' +
                 'imagesrcset="data:image/png;base64,AAAA 1x, #a 2x">');
             assert.match(out, /imagesrcset=/);
+          });
+
+      // A `data:` candidate written without a descriptor: the comma that ends
+      // it is only recognised when whitespace follows, so the text behind it
+      // lands in descriptor position. Whatever is there has to be a width or a
+      // height descriptor; anything else means the list was not read as a list
+      // and the whole attribute goes.
+      const mustNotSurviveDescriptorSlots: [string, string][] = [
+        ['srcset with a remote candidate in descriptor position',
+          '<img srcset="data:image/png;base64,AA, http://evil.example/x.png">'],
+        ['srcset with a local candidate in descriptor position',
+          '<img srcset="data:image/png;base64,AA, /lab-secret/x.png">'],
+        ['imagesrcset with a remote candidate in descriptor position',
+          '<link rel="preload" as="image" ' +
+              'imagesrcset="data:image/png;base64,AA, http://evil.example/x.png">'],
+        ['imagesrcset with a local candidate in descriptor position',
+          '<link rel="preload" as="image" ' +
+              'imagesrcset="data:image/png;base64,AA, /lab-secret/x.png">'],
+      ];
+
+      for (const [name, html] of mustNotSurviveDescriptorSlots) {
+        it(`drops the reference in: ${name}`, function () {
+          assert.doesNotMatch(
+              sanitizeExportHtml(html), /lab-secret|relmarker2|fileserver|evil\.example/);
+        });
+      }
+
+      it('keeps a data: payload whose own commas are not followed by whitespace',
+          function () {
+            const html = '<img srcset="data:image/png;base64,AAAA,BBBB 1x">';
+            assert.strictEqual(sanitizeExportHtml(html), html);
           });
 
       // The font plugins rewrite `data-font-size="14"` into
