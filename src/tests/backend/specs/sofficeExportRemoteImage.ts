@@ -55,12 +55,19 @@ const BYPASS_PAYLOADS: [string, string][] = [
 // references through, so soffice resolved an absolute path, a bare relative
 // name or a UNC share against the server's own filesystem. These must be
 // stripped before the HTML reaches the converter.
+// Each payload carries a harmless sibling text node as well: `alt` disappears
+// together with the image it belongs to, so the marker is what proves the hook
+// still injected something into the export HTML for this case.
+const PROBE_TEXT = '<p>probe-ok</p>';
 const LOCAL_PATH_PAYLOADS: [string, string][] = [
-  ['absolute POSIX path', `<img src="/lab-secret/marker-big.png" alt="probe">`],
-  ['bare relative path', `<img src="relmarker2.png" alt="probe">`],
-  ['UNC share', `<img src="\\\\fileserver\\share\\marker.png" alt="probe">`],
+  ['absolute POSIX path',
+    `<img src="/lab-secret/marker-big.png" alt="probe">${PROBE_TEXT}`],
+  ['bare relative path',
+    `<img src="relmarker2.png" alt="probe">${PROBE_TEXT}`],
+  ['UNC share',
+    `<img src="\\\\fileserver\\share\\marker.png" alt="probe">${PROBE_TEXT}`],
   ['CSS url() with an absolute path',
-    `<style>body{background:url(/lab-secret/marker.svg)}</style>`],
+    `<style>body{background:url(/lab-secret/marker.svg)}</style>${PROBE_TEXT}`],
 ];
 
 // What the injecting hook returns; mutated per-case by the tests below.
@@ -167,6 +174,12 @@ describe(__filename, function () {
       injectedHtml = payload;
       await agent.get('/p/sofficeSsrfPad/export/odt').expect(200);
       assert.ok(capturedHtml.length > 0, 'exportConvert hook did not capture any HTML');
+      // Positive control: the injected markup reached the converter's input at
+      // all, so the assertion below is about the reference and not about the
+      // injection having silently stopped happening.
+      assert.ok(
+          capturedHtml.includes('probe-ok'),
+          `the injected payload did not reach the soffice temp file:\n${capturedHtml}`);
       assert.ok(
           !/lab-secret|relmarker2|fileserver/i.test(capturedHtml),
           `soffice temp file still contains a local path:\n${capturedHtml}`);
