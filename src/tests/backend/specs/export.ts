@@ -199,8 +199,10 @@ describe(__filename, function () {
       const out = sanitizeExportHtml('<base href="http://evil.example/"><img src="a.png">');
       assert.doesNotMatch(out, /evil\.example/);
       assert.doesNotMatch(out, /<base/);
-      // The relative image is still fine — it is <base> that made it dangerous.
-      assert.match(out, /<img src="a\.png">/);
+      // The relative image goes too: a bare name resolves against the
+      // converter's own directory, so it is a local file reference like any
+      // other (see "drops local filesystem paths" below).
+      assert.doesNotMatch(out, /<img/);
     });
 
     it('drops paths that climb out of the converter working directory', function () {
@@ -245,9 +247,14 @@ describe(__filename, function () {
       assert.match(sanitizeExportHtml('<a href="mailto:a@b.co">m</a>'), /mailto:a@b\.co/);
     });
 
-    it('keeps the manifest <link> the export template emits', function () {
+    it('drops the manifest <link> href the export template emits', function () {
+      // `href` on anything but <a>/<area> is a subresource reference, so the
+      // default-deny rule takes it. No converter dereferences a web app
+      // manifest while converting to .odt/.docx/.pdf, and the raw HTML export
+      // (the only place the link is useful) never passes through here.
       const out = sanitizeExportHtml('<link rel="manifest" href="/manifest.json"/>');
-      assert.match(out, /manifest\.json/);
+      assert.doesNotMatch(out, /manifest\.json/);
+      assert.match(out, /<link rel="manifest">/);
     });
 
     it('keeps the style attributes ep_align and core lists emit', function () {
@@ -279,9 +286,70 @@ describe(__filename, function () {
       assert.match(out, /<img[^>]+src="data:image\/png/);
     });
 
-    it('keeps relative URLs', function () {
-      const out = sanitizeExportHtml('<img src="/foo/bar.png">');
-      assert.match(out, /<img[^>]+src="\/foo\/bar\.png"/);
+    // Blocking schemes and `..` traversal still leaves plain local filesystem
+    // references untouched, yet a converter resolves them from the server's own
+    // position. A bare name, an absolute path, a UNC share or a drive path must
+    // all be dropped wherever a subresource can appear.
+    const mustNotSurviveLocalPaths: [string, string][] = [
+      ['absolute POSIX path', '<img src="/lab-secret/marker.png" alt="m">'],
+      ['percent-encoded absolute path', '<img src="%2flab-secret%2fmarker.png" alt="m">'],
+      ['bare relative path', '<img src="relmarker2.png" alt="m">'],
+      ['dot-relative path', '<img src="./relmarker2.png" alt="m">'],
+      ['UNC share', '<img src="\\\\fileserver\\share\\marker.png" alt="m">'],
+      ['Windows drive path', '<img src="C:\\Users\\me\\marker.png" alt="m">'],
+      ['file: scheme', '<img src="file:///lab-secret/marker.png" alt="m">'],
+      ['svg image href', '<svg><image href="/lab-secret/marker.svg"></image></svg>'],
+      ['table background', '<table background="/lab-secret/marker.png"></table>'],
+      ['video poster', '<video poster="/lab-secret/marker.png"></video>'],
+      ['srcset candidate', '<img srcset="/lab-secret/marker.png 1x">'],
+      ['url() in a style block',
+        '<style>body{background:url(/lab-secret/marker.svg)}</style>'],
+      ['relative url() in a style block',
+        '<style>body{background:url(relmarker2.png)}</style>'],
+      ['quoted url() in a style block',
+        `<style>body{background:url("/lab-secret/marker.svg")}</style>`],
+      ['@import of a local file', '<style>@import "/lab-secret/marker.css";</style>'],
+      // Not an enumerated subresource attribute: the generic path-like check
+      // still has to catch it.
+      ['path in an unenumerated attribute',
+        '<div data-preview="/lab-secret/marker.png">x</div>'],
+    ];
+
+    for (const [name, html] of mustNotSurviveLocalPaths) {
+      it(`drops a local filesystem path in: ${name}`, function () {
+        assert.doesNotMatch(sanitizeExportHtml(html), /lab-secret|relmarker2|fileserver/i);
+      });
+    }
+
+    it('falls back to alt text for an <img> whose src is a local path', function () {
+      const out = sanitizeExportHtml(
+          '<p>before<img src="/lab-secret/marker.png" alt="cat">after</p>');
+      assert.doesNotMatch(out, /lab-secret/);
+      assert.match(out, /before/);
+      assert.match(out, /cat/);
+      assert.match(out, /after/);
+    });
+
+    it('keeps internal CSS/SVG fragment references', function () {
+      // `url(#gradient)` names something inside the document; it fetches
+      // nothing, so it must not be rewritten to `none`.
+      assert.match(sanitizeExportHtml('<style>a{fill:url(#g)}</style>'), /url\(#g\)/);
+    });
+
+    it('keeps ordinary non-URL attributes', function () {
+      // Default-denying subresources must not cost us the markup that carries
+      // no reference at all.
+      const html = '<table border="1"><tr><td width="100" colspan="2">x</td></tr></table>';
+      assert.strictEqual(sanitizeExportHtml(html), html);
+      assert.match(sanitizeExportHtml('<meta charset="utf-8"/>'), /charset="utf-8"/);
+      assert.match(
+          sanitizeExportHtml('<meta name="viewport" content="width=device-width">'),
+          /width=device-width/);
+    });
+
+    it('keeps relative hyperlinks — converters do not dereference them', function () {
+      const out = sanitizeExportHtml('<p><a href="/pad/p/abc">l</a></p>');
+      assert.match(out, /href="\/pad\/p\/abc"/);
     });
 
     it('drops absolute http(s) URLs and falls back to alt', function () {

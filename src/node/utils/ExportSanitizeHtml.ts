@@ -177,11 +177,13 @@ export const wrapLooseLines = (html: string): string => {
 // no matter who authored the markup.
 //
 // The rule below is therefore default-deny on the attribute VALUE rather than
-// on the attribute NAME. Anything that canonicalizes to an absolute URL is
-// dropped wherever it appears, so a subresource attribute nobody has thought
-// of yet is denied on arrival instead of after the next report. The only
-// attributes allowed to carry an absolute URL are the navigational ones, which
-// no converter dereferences.
+// on the attribute NAME. A subresource reference survives only as a `data:`
+// payload, whether it is remote, protocol-relative, an absolute local path or a
+// bare relative name — all of them resolve from the server's position. Anything
+// that canonicalizes to an absolute URL is dropped wherever it appears, so a
+// subresource attribute nobody has thought of yet is denied on arrival instead
+// of after the next report. The only attributes allowed to carry an absolute
+// URL are the navigational ones, which no converter dereferences.
 
 // Characters a URL consumer ignores but a naive prefix test does not. WHATWG
 // URL trims leading/trailing C0-and-space and strips tab/newline from anywhere
@@ -234,11 +236,55 @@ const escapesBase = (raw: string): boolean =>
 
 const isFetchable = (raw: string): boolean => isRemoteUrl(raw) || escapesBase(raw);
 
-// Candidate-list attributes (`srcset` and friends) hold several URLs, so a
-// remote one can hide behind a leading local one. Test every token; a stray
-// URL-shaped token in a non-URL attribute only costs that attribute.
+// `isFetchable` above only catches values that leave the box over the network
+// or climb out of the converter's working directory. It does NOT catch plain
+// local filesystem references: an absolute POSIX path (`/foo/x.png`), a UNC
+// share (`\\server\share\x.png`) or a bare relative name (`x.png`) all
+// canonicalize to "no scheme, no `..`" and would otherwise pass — yet a
+// converter still resolves them from the server's own position. So subresources
+// are decided by a separate, stricter rule.
+
+// Only `data:` payloads survive as a subresource: they carry their bytes inline
+// and dereference nothing. Everything else — remote, protocol-relative,
+// absolute local path, UNC share, drive-relative path, bare relative path — is
+// resolved by the converter from the SERVER's position, so it is denied.
+const isAllowedSubresource = (raw: string): boolean => {
+  const v = canonicalizeUrl(raw);
+  // Empty, and CSS/SVG internal references (`url(#gradient)`), fetch nothing.
+  if (!v || v.startsWith('#')) return true;
+  return /^data:/i.test(v);
+};
+
+// Candidate lists (`srcset`) hold several URLs, so every candidate has to pass.
+// The value as a whole is tested first: a `data:` payload contains commas of
+// its own, which the candidate split would otherwise chop up.
+const hasAllowedSubresourceList = (value: string): boolean => {
+  if (isAllowedSubresource(value)) return true;
+  return value.split(/[\s,]+/).every((t) => t === '' || isAllowedSubresource(t));
+};
+
+// Generic fallback for attributes that are not known subresource carriers: a
+// stray remote or escaping URL in one only costs that attribute.
 const hasFetchableToken = (value: string): boolean =>
     value.split(/[\s,]+/).some((t) => t !== '' && isFetchable(t));
+
+// Attributes whose value a converter dereferences as a SUBRESOURCE (as opposed
+// to the navigational ones below, which just become a hyperlink in the output).
+// These are default-denied on value; anything not listed here still goes
+// through the generic checks below.
+const SUBRESOURCE_URL_ATTRS = new Set([
+  'src', 'srcset', 'lowsrc', 'poster', 'data', 'background', 'longdesc',
+  'cite', 'action', 'formaction', 'ping', 'manifest', 'codebase', 'profile',
+  'href', 'xlink:href',
+]);
+
+// A value that reads as a path or URL reference rather than as ordinary
+// attribute text: a scheme (including a Windows drive letter), a
+// protocol-relative URL, an absolute POSIX path or a UNC share. Used for
+// attributes that are not known subresource carriers, so that e.g.
+// `<td width="100">` or `content="width=device-width"` keep working while a
+// path smuggled into an attribute nobody enumerated does not.
+const PATH_LIKE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|[\\/])/i;
 
 // Attributes the converters treat as navigation rather than as a subresource:
 // they become a hyperlink in the .docx/.odt and are never dereferenced during
@@ -288,7 +334,7 @@ const resolveCssObfuscation = (css: string): string =>
 const cssTextFetches = (css: string): boolean => {
   if (/@import/i.test(css)) return true;
   for (const m of css.matchAll(new RegExp(CSS_URL_RE.source, 'gi'))) {
-    if (isFetchable(m[2])) return true;
+    if (!isAllowedSubresource(m[2])) return true;
   }
   return false;
 };
@@ -298,7 +344,7 @@ const sanitizeCssText = (css: string): string => {
   // block (author colours, list counters) intact.
   const surgical = css.replace(CSS_IMPORT_RE, '')
       .replace(CSS_URL_RE, (match, _quote, target) =>
-        (isFetchable(target) ? 'none' : match));
+        (!isAllowedSubresource(target) ? 'none' : match));
   // If a fetch still resolves out of an obfuscated form the surgical pass
   // could not see, the block is not something we can safely rewrite
   // declaration-by-declaration — drop its contents. Nothing core or any known
@@ -337,7 +383,10 @@ const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string =>
       if (CSS_FETCH_RE.test(decodeHTML(v))) continue;
     } else if (navAttrs && navAttrs.has(key)) {
       if (!isSafeNavUrl(v)) continue;
-    } else if (hasFetchableToken(v)) {
+    } else if (SUBRESOURCE_URL_ATTRS.has(key)) {
+      // Default-deny: only data: (or empty) survives here.
+      if (!hasAllowedSubresourceList(v)) continue;
+    } else if (PATH_LIKE_RE.test(canonicalizeUrl(v)) || hasFetchableToken(v)) {
       continue;
     }
     out += ` ${k}="${escapeAttr(v)}"`;
@@ -362,7 +411,7 @@ export const sanitizeExportHtml = (html: string): string => {
         return;
       }
       if (name === 'style') inStyle = true;
-      if (name === 'img' && isFetchable(attribs.src || '')) {
+      if (name === 'img' && !isAllowedSubresource(attribs.src || '')) {
         // An `<img>` stripped of its src renders as a broken-image box, so
         // substitute the alt text the way this function always has.
         out += escapeText(attribs.alt || '');

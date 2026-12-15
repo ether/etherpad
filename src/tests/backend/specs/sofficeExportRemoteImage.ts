@@ -51,6 +51,18 @@ const BYPASS_PAYLOADS: [string, string][] = [
     `<p style="background-image:url(http://127.0.0.1:39111/${MARKER})">x</p>`],
 ];
 
+// Blocking schemes and `..` traversal still let plain local filesystem
+// references through, so soffice resolved an absolute path, a bare relative
+// name or a UNC share against the server's own filesystem. These must be
+// stripped before the HTML reaches the converter.
+const LOCAL_PATH_PAYLOADS: [string, string][] = [
+  ['absolute POSIX path', `<img src="/lab-secret/marker-big.png" alt="probe">`],
+  ['bare relative path', `<img src="relmarker2.png" alt="probe">`],
+  ['UNC share', `<img src="\\\\fileserver\\share\\marker.png" alt="probe">`],
+  ['CSS url() with an absolute path',
+    `<style>body{background:url(/lab-secret/marker.svg)}</style>`],
+];
+
 // What the injecting hook returns; mutated per-case by the tests below.
 let injectedHtml = REMOTE_IMG;
 
@@ -147,6 +159,17 @@ describe(__filename, function () {
       assert.ok(
           !capturedHtml.includes(MARKER),
           `soffice temp file still contains the remote URL:\n${capturedHtml}`);
+    });
+  }
+
+  for (const [name, payload] of LOCAL_PATH_PAYLOADS) {
+    it(`strips a local filesystem path smuggled via ${name}`, async function () {
+      injectedHtml = payload;
+      await agent.get('/p/sofficeSsrfPad/export/odt').expect(200);
+      assert.ok(capturedHtml.length > 0, 'exportConvert hook did not capture any HTML');
+      assert.ok(
+          !/lab-secret|relmarker2|fileserver/i.test(capturedHtml),
+          `soffice temp file still contains a local path:\n${capturedHtml}`);
     });
   }
 
