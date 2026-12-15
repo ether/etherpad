@@ -255,7 +255,7 @@ const trimUrlWhitespace = (raw: string): string =>
 
 const hasDotDotSegment = (v: string): boolean => v.split(/[/\\]/).includes('..');
 
-const DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp|bmp);base64,/i;
+const DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,/i;
 
 // Only an inline RASTER-IMAGE payload survives as a subresource: it carries its
 // bytes inline and dereferences nothing. The MIME type matters — `data:text/css`
@@ -519,7 +519,8 @@ const DROPPED_RAW_TEXT_TAGS = new Set([
 const CDATA_RE = /<!\[CDATA\[[\s\S]*?\]\]>/g;
 
 const escapeAttr = (s: string): string =>
-    s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    s.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Text is emitted escaped, so anything that arrives as a raw `<` (a raw-text
 // element's content, a CDATA section) can never be re-read as a tag. Character

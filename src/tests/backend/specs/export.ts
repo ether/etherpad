@@ -299,7 +299,7 @@ describe(__filename, function () {
       ['bare relative path', '<img src="relmarker2.png" alt="m">'],
       ['dot-relative path', '<img src="./relmarker2.png" alt="m">'],
       ['UNC share', '<img src="\\\\fileserver\\share\\marker.png" alt="m">'],
-      ['Windows drive path', '<img src="C:\\Users\\me\\marker.png" alt="m">'],
+      ['Windows drive path', '<img src="C:\\lab-secret\\marker.png" alt="m">'],
       ['encoded fragment prefix hiding a traversing path',
         '<img src="%23/../../../lab-secret/marker.png" alt="m">'],
       ['encoded data: prefix hiding a traversing path',
@@ -512,6 +512,23 @@ describe(__filename, function () {
             assert.match(out, /alt="\/cmd"/);
             assert.match(out, /title="\/shrug"/);
           });
+
+          it('escapes ">" in a decoded attribute value so later regexes ' +
+              'cannot split inside it', function () {
+            const {applyMonospaceToCode} =
+                require('../../../node/utils/ExportSanitizeHtml');
+            const out = sanitizeExportHtml('<code title="a &gt; b">x</code>');
+            assert.match(out, /title="a &gt; b"/);
+            const mono = applyMonospaceToCode(out);
+            assert.match(mono, /x/);
+            assert.doesNotMatch(mono, /b'>/);
+          });
+
+          it('keeps a data:image/jpg payload', function () {
+            const out = sanitizeExportHtml(
+                '<img src="data:image/jpg;base64,iVBORw0KGgo=">');
+            assert.match(out, /src="data:image\/jpg;base64,/);
+          });
         });
 
     // Shapes a later review found. Every one of them either ends in a reference
@@ -543,7 +560,7 @@ describe(__filename, function () {
           `<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'>` +
               `<image href='file:///lab-secret/m.png'/></svg>">`],
         ['refresh directive',
-          '<meta http-equiv="refresh" content="0;url=file:///etc/passwd">'],
+          '<meta http-equiv="refresh" content="0;url=file:///lab-secret/m">'],
         // Encoded prefixes WITHOUT a climbing segment: the prefix logic itself
         // has to deny these. A literal `%23` / `data%3a` is an ordinary
         // relative path, resolved against the converter's own directory.
