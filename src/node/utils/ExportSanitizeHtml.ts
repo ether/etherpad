@@ -163,11 +163,10 @@ export const wrapLooseLines = (html: string): string => {
 //
 // Etherpad hands the exported HTML to a converter that runs on the SERVER:
 // html-to-docx and our pdfkit walker in-process, or a LibreOffice subprocess.
-// Both dereference subresource URLs — soffice fetches remote images during
-// conversion, and html-to-docx's image path fetches http(s) and
-// `readFileSync(path.resolve(src))`s everything else — so a URL that survives
-// into this document becomes a request issued from the server's network
-// position rather than the reader's.
+// Both dereference subresource URLs — soffice fetches them during conversion,
+// and html-to-docx fetches http(s) images and decodes inline base64 payloads —
+// so a URL that survives into this document becomes a request issued from the
+// server's network position rather than the reader's.
 //
 // Core itself never emits a subresource URL that isn't relative. Plugins do:
 // `getLineHTMLForExport`, `exportHTMLAdditionalContent` and `stylesForExport`
@@ -346,9 +345,9 @@ const hasFetchableToken = (value: string): boolean =>
 // These are default-denied on value; anything not listed here still goes
 // through the generic checks below.
 const SUBRESOURCE_URL_ATTRS = new Set([
-  'src', 'srcset', 'lowsrc', 'poster', 'data', 'background', 'longdesc',
-  'cite', 'action', 'formaction', 'ping', 'manifest', 'codebase', 'profile',
-  'href', 'xlink:href',
+  'src', 'srcset', 'imagesrcset', 'lowsrc', 'poster', 'data', 'background',
+  'longdesc', 'cite', 'action', 'formaction', 'ping', 'manifest', 'codebase',
+  'profile', 'href', 'xlink:href',
 ]);
 
 // A value that reads as a path or URL reference rather than as ordinary
@@ -372,6 +371,13 @@ const NAVIGATIONAL_URL_ATTRS: {[tag: string]: Set<string>} = {
 // them, so a value that merely looks like a path (`alt="/cmd"`,
 // `title="/shrug"`) is ordinary prose and is kept.
 const TEXT_ONLY_ATTRS = new Set(['alt', 'title', 'aria-label', 'placeholder']);
+
+// Attributes that carry presentation or identity text no converter resolves.
+// The font plugins rewrite `data-font-size="14"` into `class="font-size:14"`,
+// which the generic scheme check below reads as a scheme and would drop — the
+// font sizes and colours would then be lost from the .odt/.pdf/.docx output.
+// Kept verbatim (still stripped and escaped), like display text.
+const NON_REFERENCE_ATTRS = new Set(['class', 'id']);
 
 const NAV_SCHEME_RE = /^(?:https?|mailto|ftp|ftps|tel|news|nntp|xmpp|irc):/i;
 
@@ -445,10 +451,24 @@ const cssUrlArg = (css: string, from: number): string | null => {
   const q = css[i];
   if (q === '"' || q === "'") {
     const end = css.indexOf(q, i + 1);
-    return end === -1 ? null : css.slice(i + 1, end);
+    if (end === -1) return null;
+    // Only optional whitespace may sit between the closing quote and the ')'.
+    // Anything else means this is not a plain `url(<string>)` call: the text
+    // after it belongs to the declaration and can name a reference of its own,
+    // so the argument cannot be positively identified.
+    let j = end + 1;
+    while (j < css.length && /\s/.test(css[j])) j++;
+    if (css[j] !== ')') return null;
+    return css.slice(i + 1, end);
   }
   const end = css.indexOf(')', i);
-  return end === -1 ? null : css.slice(i, end).trim();
+  if (end === -1) return null;
+  const arg = css.slice(i, end).trim();
+  // An empty argument names nothing this pass can judge — and an escape can
+  // produce one out of a longer reference (`\29` IS a `)`) — so read it as
+  // "this fetches" like every other unidentified form.
+  if (!arg) return null;
+  return arg;
 };
 
 const CSS_URL_OPEN_RE = /url\s*\(/gi;
@@ -641,8 +661,8 @@ const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string =>
     } else if (SUBRESOURCE_URL_ATTRS.has(key)) {
       // Default-deny: only inline raster-image payloads and #fragments.
       if (!hasAllowedSubresourceValue(key, v)) continue;
-    } else if (TEXT_ONLY_ATTRS.has(key)) {
-      // Display text — never dereferenced.
+    } else if (TEXT_ONLY_ATTRS.has(key) || NON_REFERENCE_ATTRS.has(key)) {
+      // Display text and presentation/identity classes — never dereferenced.
     } else if (PATH_LIKE_RE.test(canonicalizeUrl(v)) || hasFetchableToken(v)) {
       continue;
     }

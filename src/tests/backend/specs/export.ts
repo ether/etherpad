@@ -782,6 +782,95 @@ describe(__filename, function () {
             assert.match(out, /title="a &quot;q&quot;"/);
           });
         });
+
+    // A later review: a `url()` call whose argument is only part of the
+    // declaration, a candidate-list attribute that was never enumerated as a
+    // subresource carrier, and presentation classes the font plugins emit.
+    describe('url() argument boundaries, candidate lists and presentation ' +
+        'classes', function () {
+      const mustNotSurviveUrlArgs: [string, string][] = [
+        // Only optional whitespace may sit between the closing quote and the
+        // ')'. Text after it belongs to the declaration, so the empty argument
+        // does not make the call safe.
+        ['empty quoted argument followed by a path',
+          '<style>body{background:url(""/../../lab-secret/marker.svg)}</style>'],
+        ['same with single quotes',
+          "<style>body{background:url(''/../../lab-secret/marker.svg)}</style>"],
+        ['CSS-escaped quotes around an empty argument',
+          '<style>a{background:\\75rl("\\22/../../lab-secret/x.png")}</style>'],
+        ['CSS-escaped closing paren ending the argument early',
+          '<style>a{background:\\75rl(\\29/../../lab-secret/x.png)}</style>'],
+        ['empty unquoted argument followed by a path',
+          '<style>a{background:url()/../../lab-secret/x.png)}</style>'],
+      ];
+
+      for (const [name, html] of mustNotSurviveUrlArgs) {
+        it(`drops the reference in: ${name}`, function () {
+          const out = sanitizeExportHtml(html);
+          assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver/i);
+          assert.doesNotMatch(out, /url\s*\(/i);
+        });
+      }
+
+      it('keeps a well-formed url() call that ends at its closing paren',
+          function () {
+            const out = sanitizeExportHtml(
+                '<style>a{fill:url(#g)} b{background:url(/lab-secret/m.svg)}</style>');
+            assert.match(out, /url\(#g\)/);
+            assert.doesNotMatch(out, /lab-secret/);
+          });
+
+      // `imagesrcset` carries the same candidate list as `srcset`, so every
+      // candidate has to pass — a leading allowed one must not license the rest.
+      const mustNotSurviveCandidateLists: [string, string][] = [
+        ['imagesrcset with a local candidate behind an allowed one',
+          '<link rel="preload" as="image" imagesrcset="data:image/png;base64,AAAA 1x, ' +
+              '/lab-secret/x.png 2x">'],
+        ['imagesrcset with a remote candidate behind a fragment one',
+          '<link rel="preload" as="image" imagesrcset="#a 1x, http://evil.example/x.png 2x">'],
+        // Neither candidate looks like a path on its own, so only the
+        // per-candidate rule for this attribute can catch the second one.
+        ['imagesrcset with a bare relative candidate behind a fragment one',
+          '<link rel="preload" as="image" imagesrcset="#a 1x, relmarker2.png 2x">'],
+      ];
+
+      for (const [name, html] of mustNotSurviveCandidateLists) {
+        it(`drops the reference in: ${name}`, function () {
+          assert.doesNotMatch(
+              sanitizeExportHtml(html), /lab-secret|relmarker2|fileserver|evil\.example/);
+        });
+      }
+
+      it('keeps an imagesrcset whose candidates are all inline or internal',
+          function () {
+            const out = sanitizeExportHtml(
+                '<link rel="preload" as="image" ' +
+                'imagesrcset="data:image/png;base64,AAAA 1x, #a 2x">');
+            assert.match(out, /imagesrcset=/);
+          });
+
+      // The font plugins rewrite `data-font-size="14"` into
+      // `class="font-size:14"`. No converter dereferences a class or an id, so
+      // these have to survive even though the value reads as a scheme.
+      const keptPresentationClasses: [string, string][] = [
+        ['font-size:14', '<span class="font-size:14">t</span>'],
+        ['color:red', '<span class="color:red">t</span>'],
+        ['font-family:arial', '<span class="font-family:arial">t</span>'],
+      ];
+
+      for (const [name, html] of keptPresentationClasses) {
+        it(`keeps the presentation class ${name}`, function () {
+          assert.strictEqual(sanitizeExportHtml(html), html);
+        });
+      }
+
+      it('keeps an id and still escapes a presentation class', function () {
+        assert.strictEqual(
+            sanitizeExportHtml('<div id="a:b">t</div>'), '<div id="a:b">t</div>');
+        const out = sanitizeExportHtml(`<span class="a'b">t</span>`);
+        assert.match(out, /class="a&#39;b"/);
+      });
+    });
   });
 
   describe('extractBody', function () {
