@@ -521,7 +521,7 @@ describe(__filename, function () {
             assert.match(out, /title="a &gt; b"/);
             const mono = applyMonospaceToCode(out);
             assert.match(mono, /x/);
-            assert.doesNotMatch(mono, /b'>/);
+            assert.doesNotMatch(mono, /b">/);
           });
 
           it('keeps a data:image/jpg payload', function () {
@@ -640,6 +640,77 @@ describe(__filename, function () {
             assert.match(out, /x/);
           });
         });
+
+    // Shapes found by a later review: a tag name this parser accepts but no
+    // reader reads as one, an attribute value mangled by text-mode entity
+    // decoding, and a CSS hex escape terminated by CRLF.
+    describe('tag names carrying control characters, attribute entity ' +
+        'decoding and CSS escapes ended by CRLF', function () {
+      const mustNotSurviveTagNames: [string, string][] = [
+        ['vertical tab inside a tag name', '<p>x</p><img\x0bsrc=marker.png>'],
+        ['vertical tab with a drive path', '<img\x0bsrc=C:\\lab-secret\\m.png>'],
+        ['vertical tab on a forbidden element',
+          '<iframe\x0bsrc=\\\\srv\\share\\x>'],
+        ['form feed inside a tag name', '<img\x0csrc=/lab-secret/marker.png>'],
+        ['control character inside an attribute name',
+          '<div data\x0bpreview="/lab-secret/marker.png">x</div>'],
+        ['control character in emitted text', '<p>a\x00\x0bb\x0cc</p>'],
+        ['control character in a comment', '<!-- co\x0bmment -->'],
+      ];
+
+      for (const [name, html] of mustNotSurviveTagNames) {
+        it(`emits no reference from: ${name}`, function () {
+          const out = sanitizeExportHtml(html);
+          assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver|marker\.png/i);
+          // Nothing outside tab/LF/CR is written out: a reader may treat any
+          // other character as whitespace, which is what splits these tags.
+          assert.doesNotMatch(out, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/);
+        });
+      }
+
+      it('drops the close tag that belongs to a dropped tag name', function () {
+        const out = sanitizeExportHtml('<div\x0bclass=x>keep me</div\x0bclass=x>');
+        assert.strictEqual(out, 'keep me');
+      });
+
+      it('keeps ordinary markup around a dropped tag name', function () {
+        const out = sanitizeExportHtml(
+            '<p>a</p><img\x0bsrc=marker.png><p>b</p>');
+        assert.strictEqual(out, '<p>a</p><p>b</p>');
+      });
+
+      it('does not decode semicolon-less entities in an attribute value',
+          function () {
+            // In an attribute a legacy entity followed by `=` or by an
+            // alphanumeric is not a character reference, so a plugin's own
+            // query string has to survive untouched.
+            const out = sanitizeExportHtml(
+                '<a href="http://x.example/?a=1&region=eu&copy=2&notify=1">l</a>');
+            assert.strictEqual(out,
+                '<a href="http://x.example/?a=1&amp;region=eu&amp;copy=2' +
+                '&amp;notify=1">l</a>');
+          });
+
+      it('still decodes numeric references in an attribute value', function () {
+        const out = sanitizeExportHtml(
+            '<a href="https&#x3a;&#x2F;&#x2F;x.example/p?a=1&amp;b=2">l</a>');
+        assert.match(out, /href="https:\/\/x\.example\/p\?a=1&amp;b=2"/);
+      });
+
+      it('drops a url() whose hex escape is terminated by CRLF', function () {
+        const out = sanitizeExportHtml(
+            '<style>body{background:\\75\r\nrl(/etc/x.png)}</style>');
+        assert.doesNotMatch(out, /etc\/x\.png/);
+        assert.doesNotMatch(out, /url\s*\(/i);
+      });
+
+      it('keeps a style block whose only escapes are legitimate', function () {
+        const out = sanitizeExportHtml(
+            '<style>a{fill:url(#g)} b{content:"\\201C"}</style>');
+        assert.match(out, /url\(#g\)/);
+        assert.match(out, /\\201C/);
+      });
+    });
   });
 
   describe('extractBody', function () {

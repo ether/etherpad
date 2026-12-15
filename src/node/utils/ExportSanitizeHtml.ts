@@ -1,7 +1,7 @@
 'use strict';
 
 import {Parser} from 'htmlparser2';
-import {decodeHTML} from 'entities';
+import {decodeHTMLAttribute} from 'entities';
 
 // Pull `<body>...</body>` out of a full HTML document. Etherpad's
 // `getPadHTMLDocument()` returns a complete page — `<head>` with a `<style>`
@@ -199,7 +199,7 @@ const URL_IGNORED_RE = /[\u0000-\u0020\u007f]/g;
 // used by the GENERIC checks below. It is a detector only — nothing decoded is
 // ever emitted.
 const canonicalizeUrl = (raw: string): string => {
-  const decoded = decodeHTML(raw).replace(URL_IGNORED_RE, '');
+  const decoded = decodeHTMLAttribute(raw).replace(URL_IGNORED_RE, '');
   let pctDecoded: string;
   try {
     pctDecoded = decodeURIComponent(decoded);
@@ -398,8 +398,10 @@ const CSS_IMPORT_RE = /@import[^;]*;?/gi;
 const CSS_URL_RE = /url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi;
 const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
 // CSS whitespace — which also terminates a hex escape — is space, tab, LF, CR
-// and FF. Missing CR/FF lets `\75\f` spell `url` past the literal match.
-const CSS_HEX_ESCAPE_RE = /\\([0-9a-f]{1,6})[\t\n\r\f ]?/gi;
+// and FF. Missing CR/FF lets `\75\f` spell `url` past the literal match. A
+// CRLF pair counts as ONE such terminator, so `\75\r\n` still ends the escape
+// instead of leaving the following text glued to the decoded character.
+const CSS_HEX_ESCAPE_RE = /\\([0-9a-f]{1,6})(?:\r\n|[\t\n\r\f ])?/gi;
 
 const cssHexEscapeToChar = (hex: string): string => {
   const cp = parseInt(hex, 16);
@@ -518,8 +520,22 @@ const DROPPED_RAW_TEXT_TAGS = new Set([
 // elements; an unterminated section falls through to the comment handling below.
 const CDATA_RE = /<!\[CDATA\[[\s\S]*?\]\]>/g;
 
+// Characters a reader may treat as whitespace, or ignore outright, while this
+// parser does not: a tag name ends only at space/tab/LF/FF/CR/'/'/'>', so a
+// vertical tab makes `<img\x0bsrc=x>` ONE tag name here and an `<img>` WITH a
+// src downstream. Nothing outside tab/LF/CR is ever written out.
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+const stripControlChars = (s: string): string => s.replace(CONTROL_CHARS_RE, '');
+
+// A tag name is emitted verbatim, so it has to be a plain HTML name. Anything
+// else carries bytes a reader splits on that this parser does not.
+const VALID_TAG_NAME_RE = /^[a-z][a-z0-9:-]*$/i;
+
+// Attribute names are emitted verbatim too, for the same reason.
+const VALID_ATTR_NAME_RE = /^[a-z_:][a-z0-9_.:-]*$/i;
+
 const escapeAttr = (s: string): string =>
-    s.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+    stripControlChars(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
         .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // Text is emitted escaped, so anything that arrives as a raw `<` (a raw-text
@@ -531,7 +547,8 @@ const CHAR_REF_RE =
   /&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});/g;
 
 const encodeTextChars = (s: string): string =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    stripControlChars(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
 
 const escapeText = (s: string): string => {
   let out = '';
@@ -550,8 +567,9 @@ const escapeText = (s: string): string => {
 // markup-ish bytes are dropped; the rest are echoed with runs of `-` collapsed,
 // which makes an embedded terminator impossible.
 const sanitizeCommentData = (data: string): string | null => {
-  if (/[<>]/.test(data)) return null;
-  return data.replace(/-+/g, '-');
+  const text = stripControlChars(data);
+  if (/[<>]/.test(text)) return null;
+  return text.replace(/-+/g, '-');
 };
 
 const VOID_TAGS = new Set([
@@ -565,9 +583,14 @@ const VOID_TAGS = new Set([
 // so the decoded value is what has to be judged AND what has to be emitted,
 // once, re-escaped. Decoding twice would corrupt a query string containing
 // `&amp;`; not decoding at all would ship `&amp;#x3a;` as the link target.
+//
+// The ATTRIBUTE decoding rule is used, not the text one: in an attribute a
+// legacy entity that is followed by `=` or by an alphanumeric is NOT a
+// character reference (`?a=1&region=eu`, `&copy=2`). Decoding those anyway
+// rewrites a plugin's own query string into unrelated characters.
 const decodeAttribs = (attribs: {[k: string]: string}): {[k: string]: string} => {
   const out: {[k: string]: string} = {};
-  for (const [k, v] of Object.entries(attribs)) out[k] = decodeHTML(v);
+  for (const [k, v] of Object.entries(attribs)) out[k] = decodeHTMLAttribute(v);
   return out;
 };
 
@@ -579,6 +602,7 @@ const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string =>
   let out = '';
   for (const [k, v] of Object.entries(attribs)) {
     const key = k.toLowerCase();
+    if (!VALID_ATTR_NAME_RE.test(k)) continue;
     if (key === 'style') {
       if (CSS_FETCH_RE.test(v)) continue;
     } else if (navAttrs && navAttrs.has(key)) {
@@ -616,6 +640,10 @@ export const sanitizeExportHtml = (input: string): string => {
   // `<style>` and `</style>` is therefore collected verbatim — tags opened
   // inside are simply not emitted — and sanitized once, at the close.
   let styleBuf: string | null = null;
+  // Names of the elements whose open tag was dropped because it is not a plain
+  // HTML name. Their content is still processed normally; only the matching
+  // close tag has to be dropped with them, so every open pushes its name.
+  const droppedTagNames: string[] = [];
   const parser = new Parser({
     onopentag(name, rawAttribs) {
       if (skipDepth > 0) {
@@ -624,6 +652,13 @@ export const sanitizeExportHtml = (input: string): string => {
       }
       // Inside a `<style>` block nothing here is markup.
       if (styleBuf !== null) return;
+      // A name this parser accepts as one tag but no reader reads as one (it
+      // carries a control character, a quote, ...) is not markup: emit nothing
+      // for it and remember it so its close tag goes too.
+      if (!VALID_TAG_NAME_RE.test(name)) {
+        droppedTagNames.push(name);
+        return;
+      }
       if (FORBIDDEN_TAGS.has(name) || DROPPED_RAW_TEXT_TAGS.has(name)) {
         skipDepth++;
         return;
@@ -663,9 +698,17 @@ export const sanitizeExportHtml = (input: string): string => {
       if (styleBuf !== null) {
         // Anything else closing inside the block is not markup either.
         if (name !== 'style') return;
-        const css = sanitizeCssText(styleBuf);
+        // Control characters are removed BEFORE the checks so the decision is
+        // taken on the bytes that get written out.
+        const css = sanitizeCssText(stripControlChars(styleBuf));
         styleBuf = null;
         out += `<style>${css}</style>`;
+        return;
+      }
+      // Close of an element whose open tag was dropped above.
+      if (droppedTagNames.length > 0 &&
+          droppedTagNames[droppedTagNames.length - 1] === name) {
+        droppedTagNames.pop();
         return;
       }
       if (VOID_TAGS.has(name)) return;
@@ -682,7 +725,7 @@ export const sanitizeExportHtml = (input: string): string => {
       // echoed back as-is by most readers, and one of them can name a
       // stylesheet to fetch.
       if (!/^!doctype\b/i.test(data.trim())) return;
-      out += `<${data}>`;
+      out += `<${stripControlChars(data)}>`;
     },
     oncomment(data) {
       if (skipDepth > 0 || styleBuf !== null) return;
