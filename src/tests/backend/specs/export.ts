@@ -292,12 +292,18 @@ describe(__filename, function () {
     // all be dropped wherever a subresource can appear.
     const mustNotSurviveLocalPaths: [string, string][] = [
       ['absolute POSIX path', '<img src="/lab-secret/marker.png" alt="m">'],
-      ['percent-encoded absolute path', '<img src="%2flab-secret%2fmarker.png" alt="m">'],
+      // A percent-encoded `#` is not a fragment: it is an encoded character in
+      // a relative reference, so decoding before the allow check would read it
+      // as an in-document reference and let the traversing path through.
+      ['percent-encoded fragment prefix', '<img src="%23/lab-secret/marker.png" alt="m">'],
       ['bare relative path', '<img src="relmarker2.png" alt="m">'],
       ['dot-relative path', '<img src="./relmarker2.png" alt="m">'],
       ['UNC share', '<img src="\\\\fileserver\\share\\marker.png" alt="m">'],
       ['Windows drive path', '<img src="C:\\Users\\me\\marker.png" alt="m">'],
-      ['file: scheme', '<img src="file:///lab-secret/marker.png" alt="m">'],
+      ['encoded fragment prefix hiding a traversing path',
+        '<img src="%23/../../../lab-secret/marker.png" alt="m">'],
+      ['encoded data: prefix hiding a traversing path',
+        '<img src="data%3a/../../../lab-secret/marker.png" alt="m">'],
       ['svg image href', '<svg><image href="/lab-secret/marker.svg"></image></svg>'],
       ['table background', '<table background="/lab-secret/marker.png"></table>'],
       ['video poster', '<video poster="/lab-secret/marker.png"></video>'],
@@ -309,6 +315,12 @@ describe(__filename, function () {
       ['quoted url() in a style block',
         `<style>body{background:url("/lab-secret/marker.svg")}</style>`],
       ['@import of a local file', '<style>@import "/lab-secret/marker.css";</style>'],
+      // Same rule inside CSS text: an entity-encoded `data:` prefix is not a
+      // `data:` scheme, so the reference stays a traversing relative path.
+      ['entity-encoded data: prefix in a style block',
+        '<style>body{background:url(data&colon;/../../../lab-secret/marker.svg)}</style>'],
+      ['percent-encoded fragment prefix in a style block',
+        '<style>body{background:url(%23/../../../lab-secret/marker.svg)}</style>'],
       // Not an enumerated subresource attribute: the generic path-like check
       // still has to catch it.
       ['path in an unenumerated attribute',
@@ -390,6 +402,112 @@ describe(__filename, function () {
       assert.match(out, /<!doctype html>/i);
       assert.doesNotMatch(out, /evil\.example/);
     });
+
+    // Shapes an earlier revision of the checks let through. Every one of them
+    // ends in a reference the converter would resolve from its own position, so
+    // the marker must be absent from the sanitized output.
+    describe('encoded prefixes, candidate lists, raw text and unbalanced CSS',
+        function () {
+          const mustNotSurviveEncoded: [string, string][] = [
+            // An encoded `#` / `data:` prefix is not a fragment or a scheme:
+            // the value stays a relative path, and here a traversing one.
+            ['percent-encoded fragment prefix',
+              '<img src="%23/../../../lab-secret/marker.png">'],
+            ['percent-encoded data: prefix',
+              '<img src="data%3a/../../../lab-secret/marker.png">'],
+            ['percent-encoded fragment prefix in CSS',
+              '<style>body{background:url(%23/../../../lab-secret/marker.svg)}</style>'],
+            ['entity-encoded data: prefix in CSS',
+              '<style>body{background:url(data&colon;/../../../lab-secret/marker.svg)}' +
+                  '</style>'],
+            // A candidate list is allowed only if every candidate is.
+            ['srcset candidate behind a data: one',
+              '<img srcset="data:image/png;base64,AAAA 1x, /lab-secret/marker.png 2x">'],
+            ['srcset candidate behind a fragment one',
+              '<img srcset="#a 1x, http://evil.example/x.png 2x">'],
+            // Raw-text elements: their content is text, not markup, and must
+            // not come back out as elements.
+            ['CDATA section inside SVG',
+              '<div><svg><![CDATA[<img src="http://evil.example/x.png">]]></svg></div>'],
+            ['unterminated CDATA section',
+              '<![CDATA[--><img src="/lab-secret/marker.png"><!--]]>'],
+            ['xmp content', '<div><xmp><img src="http://evil.example/x.png"></xmp></div>'],
+            ['textarea content',
+              '<div><textarea><img src="http://evil.example/x.png"></textarea></div>'],
+            ['noembed content',
+              '<div><noembed><img src="http://evil.example/x.png"></noembed></div>'],
+            ['noframes content',
+              '<div><noframes><img src="http://evil.example/x.png"></noframes></div>'],
+            ['plaintext content',
+              '<div><plaintext><img src="http://evil.example/x.png"></plaintext></div>'],
+            ['iframe content',
+              '<div><iframe><img src="http://evil.example/x.png"></iframe></div>'],
+            ['noscript content',
+              '<div><noscript><img src="http://evil.example/x.png"></noscript></div>'],
+            // url() spellings the surgical rewrite does not match: fail closed.
+            ['url() with an unbalanced quote',
+              '<style>body{background:url("http://evil.example/x.png?)")}</style>'],
+            ['unterminated url()',
+              '<style>body{background:url(/lab-secret/marker.svg</style>'],
+          ];
+
+          for (const [name, html] of mustNotSurviveEncoded) {
+            it(`drops the reference in: ${name}`, function () {
+              assert.doesNotMatch(
+                  sanitizeExportHtml(html),
+                  /lab-secret|relmarker2|fileserver|evil\.example/);
+            });
+          }
+
+          // `<title>` is kept (LibreOffice takes the document title from it),
+          // so its raw-text content is emitted ESCAPED instead of dropped.
+          it('keeps the <title> element and its text', function () {
+            const out = sanitizeExportHtml(
+                '<html><head><title>mypad</title>' +
+                '<meta charset="utf-8"></head><body>x</body></html>');
+            assert.match(out, /<title>mypad<\/title>/);
+            assert.match(out, /<meta charset="utf-8">/i);
+          });
+
+          it('escapes markup inside <title> instead of emitting it', function () {
+            const out = sanitizeExportHtml(
+                '<title><img src="http://evil.example/x.png"></title>');
+            assert.doesNotMatch(out, /<\s*img/i);
+            assert.match(out, /&lt;img/);
+          });
+
+          it('escapes entities inside <title> without double-escaping them', function () {
+            const out = sanitizeExportHtml('<title>a &amp; b &lt; c</title>');
+            assert.strictEqual(out, '<title>a &amp; b &lt; c</title>');
+          });
+
+          it('does not re-emit CDATA content as markup', function () {
+            const out = sanitizeExportHtml(
+                '<div><svg><![CDATA[<img src="http://evil.example/x.png">]]></svg></div>');
+            assert.doesNotMatch(out, /<\s*img/i);
+            assert.doesNotMatch(out, /src\s*=/i);
+          });
+
+          it('cannot close a comment early with its own content', function () {
+            const out = sanitizeExportHtml('<p><!--[CDATA[--><img src="/lab-secret/m.png">' +
+                '<!--]]>--></p>');
+            assert.doesNotMatch(out, /lab-secret/);
+            assert.doesNotMatch(out, /<\s*img/i);
+          });
+
+          it('keeps a user-typed "<" visible as text', function () {
+            const out = sanitizeExportHtml('<p>if a < b then</p>');
+            assert.match(out, /&lt;/);
+            assert.doesNotMatch(out, /<b\b/);
+          });
+
+          it('keeps display-text attributes that merely look like paths', function () {
+            const out = sanitizeExportHtml(
+                '<img src="data:image/png;base64,AA" alt="/cmd" title="/shrug">');
+            assert.match(out, /alt="\/cmd"/);
+            assert.match(out, /title="\/shrug"/);
+          });
+        });
   });
 
   describe('extractBody', function () {

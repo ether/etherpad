@@ -244,23 +244,89 @@ const isFetchable = (raw: string): boolean => isRemoteUrl(raw) || escapesBase(ra
 // converter still resolves them from the server's own position. So subresources
 // are decided by a separate, stricter rule.
 
+// Undo only what a URL parser undoes BEFORE it looks at the scheme or the
+// fragment: tab/CR/LF are removed from anywhere in the input and C0-control +
+// space are trimmed off both ends. Percent-escapes and character references
+// are deliberately NOT undone here — see below.
+const trimUrlWhitespace = (raw: string): string =>
+    raw.replace(/[\t\n\r]/g, '')
+        .replace(/^[\u0000-\u0020]+/, '')
+        .replace(/[\u0000-\u0020]+$/, '');
+
+const hasDotDotSegment = (v: string): boolean => v.split(/[/\\]/).includes('..');
+
 // Only `data:` payloads survive as a subresource: they carry their bytes inline
 // and dereference nothing. Everything else — remote, protocol-relative,
 // absolute local path, UNC share, drive-relative path, bare relative path — is
 // resolved by the converter from the SERVER's position, so it is denied.
+//
+// The decision is taken on the bytes the consumer receives, NOT on a decoded
+// copy. `%23` and `&#35;` are not a fragment and `%64ata:`/`data&colon;` are
+// not a `data:` scheme: after HTML parsing they are ordinary characters inside
+// a RELATIVE reference, which the converter resolves against its own directory
+// (and, with a `..` segment, outside it). Decoding before testing would let
+// exactly that shape through, so no decoding happens here at all.
 const isAllowedSubresource = (raw: string): boolean => {
-  const v = canonicalizeUrl(raw);
+  const v = trimUrlWhitespace(raw);
   // Empty, and CSS/SVG internal references (`url(#gradient)`), fetch nothing.
-  if (!v || v.startsWith('#')) return true;
+  if (!v) return true;
+  // A climbing segment is never allowed, whatever the prefix looks like. The
+  // decoded view is checked too, so an encoded separator cannot hide one.
+  if (hasDotDotSegment(v) || hasDotDotSegment(canonicalizeUrl(raw))) return false;
+  if (v.startsWith('#')) return true;
   return /^data:/i.test(v);
 };
 
-// Candidate lists (`srcset`) hold several URLs, so every candidate has to pass.
-// The value as a whole is tested first: a `data:` payload contains commas of
-// its own, which the candidate split would otherwise chop up.
-const hasAllowedSubresourceList = (value: string): boolean => {
-  if (isAllowedSubresource(value)) return true;
-  return value.split(/[\s,]+/).every((t) => t === '' || isAllowedSubresource(t));
+// Candidate lists (`srcset`) hold several URLs, so EVERY candidate has to pass:
+// a leading `data:` or `#` candidate must not license the ones behind it.
+// Splitting on commas alone would chop a `data:` payload apart, so a comma is
+// only treated as part of the URL while the candidate still starts with
+// `data:`; everywhere else it separates candidates. Descriptors (`1x`,
+// `640w`) are dropped — only the URLs are returned.
+const splitCandidateUrls = (value: string): string[] => {
+  const urls: string[] = [];
+  let urlBuf = '';
+  let pending: string | null = null;
+  let inDescriptor = false;
+  for (const c of value) {
+    if (c === ',') {
+      if (inDescriptor) {
+        if (pending !== null) urls.push(pending);
+        pending = null;
+        inDescriptor = false;
+      } else if (/^data:/i.test(urlBuf)) {
+        urlBuf += c;
+      } else {
+        if (urlBuf !== '') urls.push(urlBuf);
+        urlBuf = '';
+      }
+      continue;
+    }
+    if (/\s/.test(c)) {
+      if (!inDescriptor && urlBuf !== '') {
+        pending = urlBuf;
+        urlBuf = '';
+        inDescriptor = true;
+      }
+      continue;
+    }
+    if (!inDescriptor) urlBuf += c;
+  }
+  if (urlBuf !== '') urls.push(urlBuf);
+  else if (pending !== null) urls.push(pending);
+  return urls;
+};
+
+const CANDIDATE_LIST_ATTRS = new Set(['srcset', 'imagesrcset']);
+
+const hasAllowedSubresourceValue = (key: string, value: string): boolean => {
+  if (!CANDIDATE_LIST_ATTRS.has(key)) return isAllowedSubresource(value);
+  // No whole-value shortcut here: a list whose first candidate is a `data:`
+  // payload also *starts* with `data:`, which is exactly the shape that used to
+  // license the candidates behind it.
+  if (!trimUrlWhitespace(value)) return true;
+  const urls = splitCandidateUrls(value);
+  return urls.length > 0 && urls.every((u) => isAllowedSubresource(u));
 };
 
 // Generic fallback for attributes that are not known subresource carriers: a
@@ -295,6 +361,11 @@ const NAVIGATIONAL_URL_ATTRS: {[tag: string]: Set<string>} = {
   area: new Set(['href']),
 };
 
+// Attributes that carry display text instead of a reference. Nothing resolves
+// them, so a value that merely looks like a path (`alt="/cmd"`,
+// `title="/shrug"`) is ordinary prose and is kept.
+const TEXT_ONLY_ATTRS = new Set(['alt', 'title', 'aria-label', 'placeholder']);
+
 const NAV_SCHEME_RE = /^(?:https?|mailto|ftp|ftps|tel|news|nntp|xmpp|irc):/i;
 
 const isSafeNavUrl = (raw: string): boolean => {
@@ -320,23 +391,72 @@ const CSS_FETCH_RE = /url\s*\(|@import|expression\s*\(|\\|\/\*/i;
 const CSS_IMPORT_RE = /@import[^;]*;?/gi;
 const CSS_URL_RE = /url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi;
 const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//g;
-const CSS_HEX_ESCAPE_RE = /\\([0-9a-f]{1,6})[ \t\n]?/gi;
+// CSS whitespace — which also terminates a hex escape — is space, tab, LF, CR
+// and FF. Missing CR/FF lets `\75\f` spell `url` past the literal match.
+const CSS_HEX_ESCAPE_RE = /\\([0-9a-f]{1,6})[\t\n\r\f ]?/gi;
 
-// A CSS parser resolves `\75` and `/**/` before it sees a token, so detection
-// has to run on the resolved form. This is used for DETECTION ONLY — the text
-// that gets emitted is never the decoded copy, because decoding would corrupt
-// legitimate escapes inside CSS strings (`content: "\201C"`).
+const cssHexEscapeToChar = (hex: string): string => {
+  const cp = parseInt(hex, 16);
+  // More than six hex digits can name a value above the last code point; a
+  // throw here would take the whole export down with it.
+  try {
+    return String.fromCodePoint(cp);
+  } catch {
+    return '';
+  }
+};
+
+// A CSS parser resolves `\75`, `/**/` and line continuations before it sees a
+// token, so detection has to run on the resolved form. This is used for
+// DETECTION ONLY — the text that gets emitted is never the decoded copy,
+// because decoding would corrupt legitimate escapes inside CSS strings
+// (`content: "\201C"`).
 const resolveCssObfuscation = (css: string): string =>
     css.replace(CSS_COMMENT_RE, '')
-        .replace(CSS_HEX_ESCAPE_RE, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-        .replace(/\\(.)/g, '$1');
+        .replace(CSS_HEX_ESCAPE_RE, (_, hex) => cssHexEscapeToChar(hex))
+        // A backslash escapes the next character; a backslash before a newline
+        // is a line continuation and disappears entirely.
+        .replace(/\\[\r\n]/g, '')
+        .replace(/\\([\s\S])/g, '$1');
+
+// The argument of a `url(` whose opening paren ends at `from`. Returns null
+// when the argument cannot be positively identified — no closing paren, or a
+// quote that never closes — which callers must read as "this fetches".
+const cssUrlArg = (css: string, from: number): string | null => {
+  let i = from;
+  while (i < css.length && /\s/.test(css[i])) i++;
+  const q = css[i];
+  if (q === '"' || q === "'") {
+    const end = css.indexOf(q, i + 1);
+    return end === -1 ? null : css.slice(i + 1, end);
+  }
+  const end = css.indexOf(')', i);
+  return end === -1 ? null : css.slice(i, end).trim();
+};
+
+const CSS_URL_OPEN_RE = /url\s*\(/gi;
+
+// Fail closed on the `url(` forms the surgical regex above does not match: an
+// unbalanced quote (`url("x?)")`) or an unterminated call (`url(/a.svg`) leaves
+// the reference in place, and a converter still resolves it. Any `url(` left in
+// the block after the surgical pass therefore has to have been positively
+// matched as allowed, or the whole block goes.
+const cssResidualFetch = (css: string): boolean => {
+  CSS_URL_OPEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CSS_URL_OPEN_RE.exec(css)) !== null) {
+    const arg = cssUrlArg(css, m.index + m[0].length);
+    if (arg === null || !isAllowedSubresource(arg)) return true;
+  }
+  return false;
+};
 
 const cssTextFetches = (css: string): boolean => {
   if (/@import/i.test(css)) return true;
   for (const m of css.matchAll(new RegExp(CSS_URL_RE.source, 'gi'))) {
     if (!isAllowedSubresource(m[2])) return true;
   }
-  return false;
+  return cssResidualFetch(css);
 };
 
 const sanitizeCssText = (css: string): string => {
@@ -361,11 +481,60 @@ const FORBIDDEN_TAGS = new Set([
   'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'base',
 ]);
 
+// Elements whose content is not markup but raw text, so a converter reads their
+// bytes as text while this parser (and older htmlparser2 releases used by the
+// in-process DOCX path) may read them as tags — or the other way round. Their
+// subtree is dropped rather than re-serialised: nothing an Etherpad export needs
+// lives inside one of these, and echoing their content is what turns a
+// reference into live markup downstream.
+//
+// `<title>` is deliberately NOT here: LibreOffice takes the document title from
+// it, so dropping it loses the .odt/.pdf title. Its content still arrives as raw
+// text and goes through `escapeText` like any other text node, so markup inside
+// it can never come back out as an element.
+const DROPPED_RAW_TEXT_TAGS = new Set([
+  'textarea', 'xmp', 'noembed', 'noframes', 'plaintext', 'noscript',
+]);
+
+// A `<![CDATA[...]]>` section is text to an XML reader and markup to an HTML
+// one. Removing it before parsing keeps its bytes from being re-emitted as
+// elements; an unterminated section falls through to the comment handling below.
+const CDATA_RE = /<!\[CDATA\[[\s\S]*?\]\]>/g;
+
 const escapeAttr = (s: string): string =>
     s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
-const escapeText = (s: string): string =>
+// Text is emitted escaped, so anything that arrives as a raw `<` (a raw-text
+// element's content, a CDATA section) can never be re-read as a tag. Character
+// references already present in the source are passed through untouched: pad
+// text stores a typed `<` as `&lt;`, and escaping that ampersand again would
+// show the entity instead of the character.
+const CHAR_REF_RE =
+  /&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});/g;
+
+const encodeTextChars = (s: string): string =>
     s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const escapeText = (s: string): string => {
+  let out = '';
+  let last = 0;
+  CHAR_REF_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CHAR_REF_RE.exec(s)) !== null) {
+    out += encodeTextChars(s.slice(last, m.index)) + m[0];
+    last = m.index + m[0].length;
+  }
+  return out + encodeTextChars(s.slice(last));
+};
+
+// A comment ends at the first `-->`, so echoing its bytes back verbatim can
+// close it early and turn whatever follows into live markup. Comments carrying
+// markup-ish bytes are dropped; the rest are echoed with runs of `-` collapsed,
+// which makes an embedded terminator impossible.
+const sanitizeCommentData = (data: string): string | null => {
+  if (/[<>]/.test(data)) return null;
+  return data.replace(/-+/g, '-');
+};
 
 const VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -384,8 +553,10 @@ const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string =>
     } else if (navAttrs && navAttrs.has(key)) {
       if (!isSafeNavUrl(v)) continue;
     } else if (SUBRESOURCE_URL_ATTRS.has(key)) {
-      // Default-deny: only data: (or empty) survives here.
-      if (!hasAllowedSubresourceList(v)) continue;
+      // Default-deny: only data: payloads and #fragments survive here.
+      if (!hasAllowedSubresourceValue(key, v)) continue;
+    } else if (TEXT_ONLY_ATTRS.has(key)) {
+      // Display text — never dereferenced.
     } else if (PATH_LIKE_RE.test(canonicalizeUrl(v)) || hasFetchableToken(v)) {
       continue;
     }
@@ -394,7 +565,8 @@ const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string =>
   return out;
 };
 
-export const sanitizeExportHtml = (html: string): string => {
+export const sanitizeExportHtml = (input: string): string => {
+  const html = input.replace(CDATA_RE, '');
   let out = '';
   // Depth of the forbidden subtree we are currently inside. Everything —
   // markup, text and comments — is suppressed while this is non-zero, so
@@ -406,7 +578,7 @@ export const sanitizeExportHtml = (html: string): string => {
   let inStyle = false;
   const parser = new Parser({
     onopentag(name, attribs) {
-      if (skipDepth > 0 || FORBIDDEN_TAGS.has(name)) {
+      if (skipDepth > 0 || FORBIDDEN_TAGS.has(name) || DROPPED_RAW_TEXT_TAGS.has(name)) {
         skipDepth++;
         return;
       }
@@ -421,7 +593,7 @@ export const sanitizeExportHtml = (html: string): string => {
     },
     ontext(text) {
       if (skipDepth > 0) return;
-      out += inStyle ? sanitizeCssText(text) : text;
+      out += inStyle ? sanitizeCssText(text) : escapeText(text);
     },
     onclosetag(name) {
       if (skipDepth > 0) {
@@ -439,11 +611,17 @@ export const sanitizeExportHtml = (html: string): string => {
     // `data` is e.g. `!doctype html`.
     onprocessinginstruction(name, data) {
       if (skipDepth > 0) return;
+      // Only the document directive. Any other processing instruction is
+      // echoed back as-is by most readers, and one of them can name a
+      // stylesheet to fetch.
+      if (!/^!doctype\b/i.test(data.trim())) return;
       out += `<${data}>`;
     },
     oncomment(data) {
       if (skipDepth > 0) return;
-      out += `<!--${data}-->`;
+      const safe = sanitizeCommentData(data);
+      if (safe === null) return;
+      out += `<!--${safe}-->`;
     },
   }, {decodeEntities: false, lowerCaseTags: true});
   parser.write(html);
