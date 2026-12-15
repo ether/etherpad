@@ -430,7 +430,7 @@ describe(__filename, function () {
             ['CDATA section inside SVG',
               '<div><svg><![CDATA[<img src="http://evil.example/x.png">]]></svg></div>'],
             ['unterminated CDATA section',
-              '<![CDATA[--><img src="/lab-secret/marker.png"><!--]]>'],
+              '<![CDATA[--><img src="/lab-secret/marker.png">'],
             ['xmp content', '<div><xmp><img src="http://evil.example/x.png"></xmp></div>'],
             ['textarea content',
               '<div><textarea><img src="http://evil.example/x.png"></textarea></div>'],
@@ -488,12 +488,17 @@ describe(__filename, function () {
             assert.doesNotMatch(out, /src\s*=/i);
           });
 
-          it('cannot close a comment early with its own content', function () {
-            const out = sanitizeExportHtml('<p><!--[CDATA[--><img src="/lab-secret/m.png">' +
-                '<!--]]>--></p>');
-            assert.doesNotMatch(out, /lab-secret/);
-            assert.doesNotMatch(out, /<\s*img/i);
-          });
+          it('does not echo a comment whose bytes would become live markup',
+              function () {
+                // An unterminated comment swallows everything up to the end of
+                // the document. Echoing its bytes back verbatim would hand the
+                // converter a live <style> block instead of text.
+                const out = sanitizeExportHtml(
+                    '<p><!--x<style>body{background:url(/lab-secret/m.svg)}');
+                assert.doesNotMatch(out, /lab-secret/);
+                assert.doesNotMatch(out, /url\(/i);
+                assert.doesNotMatch(out, /<\s*style/i);
+              });
 
           it('keeps a user-typed "<" visible as text', function () {
             const out = sanitizeExportHtml('<p>if a < b then</p>');
@@ -506,6 +511,116 @@ describe(__filename, function () {
                 '<img src="data:image/png;base64,AA" alt="/cmd" title="/shrug">');
             assert.match(out, /alt="\/cmd"/);
             assert.match(out, /title="\/shrug"/);
+          });
+        });
+
+    // Shapes a later review found. Every one of them either ends in a reference
+    // the converter resolves from its own position, or comes back out as live
+    // markup that carries one.
+    describe('buffered style blocks, data payloads, refresh directives and ' +
+        'entity-decoded attribute values', function () {
+      const mustNotSurviveLater: [string, string][] = [
+        // Inside foreign content htmlparser2 does not treat <style> as raw
+        // text, so the block arrives in pieces; a tag dropped from the middle
+        // must not splice the remaining pieces back together.
+        ['style inside svg split by a dropped tag',
+          '<svg><style>body{background:u<script></script>' +
+              'rl(/lab-secret/marker.svg)}</style></svg>'],
+        ['style inside math split by a dropped tag',
+          '<math><style>body{background:u<img src="x">' +
+              'rl(/lab-secret/marker.svg)}</style></math>'],
+        // A `/*` inside a CSS string makes a comment stripper delete real
+        // declarations before the fetch check runs.
+        ['comment-looking string hiding an escaped url()',
+          '<style>a{content:"/*"} body{background:u\\72l(http://evil.example/x)}' +
+              ' c{content:"*/"}</style>'],
+        // A `data:` payload is inert only as an inline raster image: anything
+        // else carries markup or CSS that names further references.
+        ['data: stylesheet on <link>',
+          '<link rel="stylesheet" href="data:text/css,' +
+              'body{background:url(http://evil.example/x)}">'],
+        ['data: svg carrying an image reference',
+          `<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'>` +
+              `<image href='file:///lab-secret/m.png'/></svg>">`],
+        ['refresh directive',
+          '<meta http-equiv="refresh" content="0;url=file:///etc/passwd">'],
+        // Encoded prefixes WITHOUT a climbing segment: the prefix logic itself
+        // has to deny these. A literal `%23` / `data%3a` is an ordinary
+        // relative path, resolved against the converter's own directory.
+        ['percent-encoded fragment prefix, no traversal',
+          '<img src="%23x/lab-secret/marker.png">'],
+        ['percent-encoded data: prefix, no traversal',
+          '<img src="data%3ax/lab-secret/marker.png">'],
+        ['percent-encoded fragment prefix in CSS, no traversal',
+          '<style>body{background:url(%23x/lab-secret/m.svg)}</style>'],
+        ['entity-encoded data: prefix in CSS, no traversal',
+          '<style>body{background:url(data&colon;x/lab-secret/m.svg)}</style>'],
+      ];
+
+      for (const [name, html] of mustNotSurviveLater) {
+        it(`drops the reference in: ${name}`, function () {
+          assert.doesNotMatch(
+              sanitizeExportHtml(html),
+              /lab-secret|relmarker2|fileserver|evil\.example/);
+        });
+      }
+
+      it('does not reassemble a split url() into a live reference', function () {
+        const out = sanitizeExportHtml(
+            '<svg><style>body{background:u<script></script>' +
+            'rl(/lab-secret/marker.svg)}</style></svg>');
+        assert.doesNotMatch(out, /url\(/i);
+        assert.doesNotMatch(out, /lab-secret/);
+      });
+
+      it('keeps a legitimate <style> block inside foreign content', function () {
+        const out = sanitizeExportHtml(
+            '<svg><style>a{fill:red} b{fill:blue}</style></svg>');
+        assert.match(out, /a\{fill:red\} b\{fill:blue\}/);
+      });
+
+      it('drops a <meta http-equiv="refresh"> element entirely', function () {
+        const out = sanitizeExportHtml(
+            '<head><meta charset="utf-8">' +
+            '<meta http-equiv="Refresh" content="0;url=file:///etc/passwd"></head>');
+        assert.doesNotMatch(out, /refresh/i);
+        assert.doesNotMatch(out, /etc\/passwd/);
+        assert.match(out, /<meta charset="utf-8">/);
+      });
+
+      // Core writes links with every special character as a character
+      // reference (Security.escapeHTMLAttribute), so the value the converter
+      // sees is the DECODED one — and that decoded value is what has to be
+      // emitted, once, or the link target is garbage.
+      it('decodes character references in an attribute value exactly once',
+          function () {
+            const out = sanitizeExportHtml(
+                '<a href="https&#x3a;&#x2F;&#x2F;example.com/x?a=1&amp;b=2">l</a>');
+            assert.match(out, /href="https:\/\/example\.com\/x\?a=1&amp;b=2"/);
+          });
+
+      it('still denies a decoded value that climbs out of the working directory',
+          function () {
+            assert.doesNotMatch(
+                sanitizeExportHtml('<img src="data&#x3a;/../../../lab-secret/m.png">'),
+                /lab-secret/);
+            assert.doesNotMatch(
+                sanitizeExportHtml('<img src="&#35;/../../../lab-secret/m.png">'),
+                /lab-secret/);
+          });
+
+      it('accepts an entity-encoded inline image payload', function () {
+        const out = sanitizeExportHtml(
+            '<img src="data&#x3a;image&#x2F;png;base64,AA" alt="/cmd">');
+        assert.match(out, /src="data:image\/png;base64,AA"/);
+        assert.match(out, /alt="\/cmd"/);
+      });
+
+      it('denies a non-navigational scheme hidden behind character references',
+          function () {
+            const out = sanitizeExportHtml('<a href="&#106;avascript:alert(1)">x</a>');
+            assert.doesNotMatch(out, /javascript/i);
+            assert.match(out, /x/);
           });
         });
   });

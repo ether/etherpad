@@ -194,10 +194,10 @@ export const wrapLooseLines = (html: string): string => {
 const URL_IGNORED_RE = /[\u0000-\u0020\u007f]/g;
 
 // Undo the encodings a downstream HTML or CSS parser will undo before it sees
-// a URL. The serializer below still emits the ORIGINAL bytes (decodeEntities
-// stays off, so export output round-trips); only the security decision is
-// taken on the decoded view. `decodeHTML` is htmlparser2's own decoder, so
-// this check cannot drift from the parser that produced the attributes.
+// a URL. Attribute values reach here already character-reference-decoded (see
+// `decodeAttribs`); this adds the percent-decoding and whitespace stripping
+// used by the GENERIC checks below. It is a detector only — nothing decoded is
+// ever emitted.
 const canonicalizeUrl = (raw: string): string => {
   const decoded = decodeHTML(raw).replace(URL_IGNORED_RE, '');
   let pctDecoded: string;
@@ -255,17 +255,23 @@ const trimUrlWhitespace = (raw: string): string =>
 
 const hasDotDotSegment = (v: string): boolean => v.split(/[/\\]/).includes('..');
 
-// Only `data:` payloads survive as a subresource: they carry their bytes inline
-// and dereference nothing. Everything else — remote, protocol-relative,
-// absolute local path, UNC share, drive-relative path, bare relative path — is
-// resolved by the converter from the SERVER's position, so it is denied.
+const DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|gif|webp|bmp);base64,/i;
+
+// Only an inline RASTER-IMAGE payload survives as a subresource: it carries its
+// bytes inline and dereferences nothing. The MIME type matters — `data:text/css`
+// is a whole stylesheet and `data:image/svg+xml` is markup that can name further
+// references of its own (`<image href>`, `url()`), none of which this pass ever
+// sees. Everything else — remote, protocol-relative, absolute local path, UNC
+// share, drive-relative path, bare relative path — is resolved by the converter
+// from the SERVER's position, so it is denied.
 //
-// The decision is taken on the bytes the consumer receives, NOT on a decoded
-// copy. `%23` and `&#35;` are not a fragment and `%64ata:`/`data&colon;` are
-// not a `data:` scheme: after HTML parsing they are ordinary characters inside
-// a RELATIVE reference, which the converter resolves against its own directory
-// (and, with a `..` segment, outside it). Decoding before testing would let
-// exactly that shape through, so no decoding happens here at all.
+// The decision is taken on the bytes the consumer resolves. Character
+// references have already been decoded by the caller — that IS what an HTML
+// parser hands the converter. PERCENT-escapes are deliberately left alone:
+// `%23` is not a fragment delimiter and `data%3a` is not a `data:` scheme, they
+// are ordinary characters inside a RELATIVE reference, which the converter
+// resolves against its own directory (and, with a `..` segment, outside it).
+// Percent-decoding here would let exactly that shape through.
 const isAllowedSubresource = (raw: string): boolean => {
   const v = trimUrlWhitespace(raw);
   // Empty, and CSS/SVG internal references (`url(#gradient)`), fetch nothing.
@@ -274,7 +280,7 @@ const isAllowedSubresource = (raw: string): boolean => {
   // decoded view is checked too, so an encoded separator cannot hide one.
   if (hasDotDotSegment(v) || hasDotDotSegment(canonicalizeUrl(raw))) return false;
   if (v.startsWith('#')) return true;
-  return /^data:/i.test(v);
+  return DATA_IMAGE_RE.test(v);
 };
 
 // Candidate lists (`srcset`) hold several URLs, so EVERY candidate has to pass:
@@ -411,13 +417,21 @@ const cssHexEscapeToChar = (hex: string): string => {
 // DETECTION ONLY — the text that gets emitted is never the decoded copy,
 // because decoding would corrupt legitimate escapes inside CSS strings
 // (`content: "\201C"`).
-const resolveCssObfuscation = (css: string): string =>
-    css.replace(CSS_COMMENT_RE, '')
-        .replace(CSS_HEX_ESCAPE_RE, (_, hex) => cssHexEscapeToChar(hex))
+const resolveCssEscapes = (css: string): string =>
+    css.replace(CSS_HEX_ESCAPE_RE, (_, hex) => cssHexEscapeToChar(hex))
         // A backslash escapes the next character; a backslash before a newline
         // is a line continuation and disappears entirely.
         .replace(/\\[\r\n]/g, '')
         .replace(/\\([\s\S])/g, '$1');
+
+// Two views of the same block, because neither one alone is enough. Stripping
+// comments first lets a `/*` inside a CSS STRING swallow real declarations
+// before the check runs; keeping them hides an escape spelled inside a comment.
+// A fetch found in EITHER view is a fetch.
+const cssDetectionViews = (css: string): string[] => [
+  resolveCssEscapes(css.replace(CSS_COMMENT_RE, '')),
+  resolveCssEscapes(css),
+];
 
 // The argument of a `url(` whose opening paren ends at `from`. Returns null
 // when the argument cannot be positively identified — no closing paren, or a
@@ -451,13 +465,16 @@ const cssResidualFetch = (css: string): boolean => {
   return false;
 };
 
-const cssTextFetches = (css: string): boolean => {
+const cssViewFetches = (css: string): boolean => {
   if (/@import/i.test(css)) return true;
   for (const m of css.matchAll(new RegExp(CSS_URL_RE.source, 'gi'))) {
     if (!isAllowedSubresource(m[2])) return true;
   }
   return cssResidualFetch(css);
 };
+
+const cssTextFetches = (css: string): boolean =>
+    cssDetectionViews(css).some((view) => cssViewFetches(view));
 
 const sanitizeCssText = (css: string): string => {
   // Surgical pass: remove the plainly-written forms, keeping the rest of the
@@ -469,7 +486,7 @@ const sanitizeCssText = (css: string): string => {
   // could not see, the block is not something we can safely rewrite
   // declaration-by-declaration — drop its contents. Nothing core or any known
   // plugin emits reaches this, so ordinary exports keep their CSS.
-  if (cssTextFetches(resolveCssObfuscation(surgical))) return '';
+  if (cssTextFetches(surgical)) return '';
   return surgical;
 };
 
@@ -541,19 +558,37 @@ const VOID_TAGS = new Set([
   'link', 'meta', 'source', 'track', 'wbr',
 ]);
 
+// htmlparser2 runs with `decodeEntities` off, so an attribute value arrives
+// exactly as written. The converter decodes character references before it
+// resolves anything — core itself writes links as `https&#x3a;&#x2F;&#x2F;...` —
+// so the decoded value is what has to be judged AND what has to be emitted,
+// once, re-escaped. Decoding twice would corrupt a query string containing
+// `&amp;`; not decoding at all would ship `&amp;#x3a;` as the link target.
+const decodeAttribs = (attribs: {[k: string]: string}): {[k: string]: string} => {
+  const out: {[k: string]: string} = {};
+  for (const [k, v] of Object.entries(attribs)) out[k] = decodeHTML(v);
+  return out;
+};
+
 // Keep only the attributes that cannot make the converter dereference
-// anything. Returns the serialized attribute list, already escaped.
+// anything. Returns the serialized attribute list, already escaped. Values are
+// expected pre-decoded (see `decodeAttribs`).
 const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string => {
   const navAttrs = NAVIGATIONAL_URL_ATTRS[tag];
   let out = '';
   for (const [k, v] of Object.entries(attribs)) {
     const key = k.toLowerCase();
     if (key === 'style') {
-      if (CSS_FETCH_RE.test(decodeHTML(v))) continue;
+      if (CSS_FETCH_RE.test(v)) continue;
     } else if (navAttrs && navAttrs.has(key)) {
       if (!isSafeNavUrl(v)) continue;
+    } else if (tag === 'link' && key === 'href') {
+      // A `<link>` href names a resource to load, and a `data:` payload there
+      // is a whole stylesheet whose own `url()`s this pass never sees. Only an
+      // in-document fragment is inert.
+      if (!trimUrlWhitespace(v).startsWith('#')) continue;
     } else if (SUBRESOURCE_URL_ATTRS.has(key)) {
-      // Default-deny: only data: payloads and #fragments survive here.
+      // Default-deny: only inline raster-image payloads and #fragments.
       if (!hasAllowedSubresourceValue(key, v)) continue;
     } else if (TEXT_ONLY_ATTRS.has(key)) {
       // Display text — never dereferenced.
@@ -572,17 +607,37 @@ export const sanitizeExportHtml = (input: string): string => {
   // markup, text and comments — is suppressed while this is non-zero, so
   // `<script>` bodies don't leak out as document text.
   let skipDepth = 0;
-  // `<style>` and `<script>` contents arrive as raw text (htmlparser2 does not
-  // decode entities there and neither should the serializer re-escape it, or
-  // `ol > li` would come back out as `ol &gt; li`).
-  let inStyle = false;
+  // A `<style>` block is buffered instead of being sanitized per text chunk.
+  // Outside foreign content htmlparser2 hands the whole block over as one raw
+  // text node, but inside `<svg>`/`<math>` it parses the content as markup: the
+  // CSS then arrives in pieces, and dropping a tag from the middle SPLICES the
+  // remaining pieces back together (`u` + `rl(` ). Everything between
+  // `<style>` and `</style>` is therefore collected verbatim — tags opened
+  // inside are simply not emitted — and sanitized once, at the close.
+  let styleBuf: string | null = null;
   const parser = new Parser({
-    onopentag(name, attribs) {
-      if (skipDepth > 0 || FORBIDDEN_TAGS.has(name) || DROPPED_RAW_TEXT_TAGS.has(name)) {
+    onopentag(name, rawAttribs) {
+      if (skipDepth > 0) {
         skipDepth++;
         return;
       }
-      if (name === 'style') inStyle = true;
+      // Inside a `<style>` block nothing here is markup.
+      if (styleBuf !== null) return;
+      if (FORBIDDEN_TAGS.has(name) || DROPPED_RAW_TEXT_TAGS.has(name)) {
+        skipDepth++;
+        return;
+      }
+      if (name === 'style') {
+        styleBuf = '';
+        return;
+      }
+      const attribs = decodeAttribs(rawAttribs);
+      // A refresh directive resolves its URL from the server's position and
+      // sends the reader elsewhere; no export needs one.
+      if (name === 'meta' &&
+          trimUrlWhitespace(attribs['http-equiv'] || '').toLowerCase() === 'refresh') {
+        return;
+      }
       if (name === 'img' && !isAllowedSubresource(attribs.src || '')) {
         // An `<img>` stripped of its src renders as a broken-image box, so
         // substitute the alt text the way this function always has.
@@ -593,14 +648,25 @@ export const sanitizeExportHtml = (input: string): string => {
     },
     ontext(text) {
       if (skipDepth > 0) return;
-      out += inStyle ? sanitizeCssText(text) : escapeText(text);
+      if (styleBuf !== null) {
+        styleBuf += text;
+        return;
+      }
+      out += escapeText(text);
     },
     onclosetag(name) {
       if (skipDepth > 0) {
         skipDepth--;
         return;
       }
-      if (name === 'style') inStyle = false;
+      if (styleBuf !== null) {
+        // Anything else closing inside the block is not markup either.
+        if (name !== 'style') return;
+        const css = sanitizeCssText(styleBuf);
+        styleBuf = null;
+        out += `<style>${css}</style>`;
+        return;
+      }
       if (VOID_TAGS.has(name)) return;
       out += `</${name}>`;
     },
@@ -610,7 +676,7 @@ export const sanitizeExportHtml = (input: string): string => {
     // htmlparser2 surfaces the doctype as a processing instruction whose
     // `data` is e.g. `!doctype html`.
     onprocessinginstruction(name, data) {
-      if (skipDepth > 0) return;
+      if (skipDepth > 0 || styleBuf !== null) return;
       // Only the document directive. Any other processing instruction is
       // echoed back as-is by most readers, and one of them can name a
       // stylesheet to fetch.
@@ -618,7 +684,7 @@ export const sanitizeExportHtml = (input: string): string => {
       out += `<${data}>`;
     },
     oncomment(data) {
-      if (skipDepth > 0) return;
+      if (skipDepth > 0 || styleBuf !== null) return;
       const safe = sanitizeCommentData(data);
       if (safe === null) return;
       out += `<!--${safe}-->`;
