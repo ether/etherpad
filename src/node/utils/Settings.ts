@@ -1270,12 +1270,25 @@ const lookupEnvironmentVariables = (obj: MapArrayType<any>) => {
 
     replaceEnvs(obj);
 
-    // Add plugin ENV variables
+    return applyEnvVariableOverrides(obj);
+};
 
-    /**
-     * If the key contains a double underscore, it's a plugin variable
-     * E.g.
-     */
+/**
+ * Applies the `EP__<path>` environment variable overrides onto `obj`.
+ *
+ * A variable whose name contains a double underscore becomes a nested
+ * configuration object: `EP__ep_webrtc__enabled=true` sets
+ * `settings.ep_webrtc.enabled`, and `EP__soffice=/usr/bin/soffice` sets
+ * `settings.soffice`. This is how plugins receive their configuration from the
+ * environment, but the mechanism is not limited to `ep_*` blocks.
+ *
+ * It used to live inline in lookupEnvironmentVariables(), which meant the
+ * overrides were silently dropped whenever no settings file existed on disk:
+ * parseSettings() returns null before performing any substitution at all. That
+ * is the normal state of a bare checkout and of CI, so the loop now lives here
+ * and reloadSettings() calls it independently of the files.
+ */
+const applyEnvVariableOverrides = (obj: MapArrayType<any>): MapArrayType<any> => {
     let treeEntries = new Map<string, string | undefined>
     const root = new SettingsNode("EP")
 
@@ -1284,17 +1297,10 @@ const lookupEnvironmentVariables = (obj: MapArrayType<any>) => {
         treeEntries.set(env, envVal)
     }
     treeEntries.forEach((value, key) => {
-        let pathToKey = key.split("__")
-        let currentNode = root
-        let depth = 0
-        depth++
-        currentNode.addChild(pathToKey, value!)
+        root.addChild(key.split("__"), value!)
     })
 
-    //console.log(root.collectFromLeafsUpwards())
-    const rooting = root.collectFromLeafsUpwards()
-    obj = Object.assign(obj, rooting)
-    return obj;
+    return Object.assign(obj, root.collectFromLeafsUpwards());
 };
 
 
@@ -1308,6 +1314,13 @@ export const reloadSettings = () => {
 
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);
+    if (settingsParsed == null) {
+        // No settings.json on disk (bare checkout, CI): parseSettings() returned
+        // null without performing any environment variable substitution, so apply
+        // the EP__* overrides here too. Inert unless such variables are set, and
+        // applied first so that a settings file always wins.
+        storeSettings(applyEnvVariableOverrides({}));
+    }
     storeSettings(settingsParsed);
     storeSettings(credentials);
 

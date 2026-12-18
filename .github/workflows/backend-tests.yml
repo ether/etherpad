@@ -16,6 +16,12 @@ jobs:
   withoutpluginsLinux:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # The "Install libreoffice" step below puts soffice(1) on PATH; tell
+      # Etherpad where it is so the backend specs that need LibreOffice run
+      # instead of skipping themselves. Settings.ts applies EP__* environment
+      # overrides even when there is no settings.json on disk (a CI checkout has
+      # none), so no settings file is needed here. Unset => unchanged behaviour.
+      EP__soffice: /usr/bin/soffice
     # run on pushes to any branch
     # run on PRs from external forks
     if: |
@@ -74,6 +80,9 @@ jobs:
   withpluginsLinux:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # See withoutpluginsLinux: points Etherpad at the LibreOffice installed
+      # below so the soffice-dependent backend specs run rather than skip.
+      EP__soffice: /usr/bin/soffice
     # run on pushes to any branch
     # run on PRs from external forks
     if: |
