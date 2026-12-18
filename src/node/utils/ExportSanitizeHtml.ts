@@ -263,13 +263,17 @@ const DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,/i;
 // separates two payloads inside one candidate list, so it belongs to the
 // alphabet here. Anything else — a stray `%`, a `<`, a quote — is not an image
 // payload, and the converters decode such values before they embed them, which
-// throws on a malformed escape sequence.
+// throws on a malformed escape sequence. The one exception is a percent-encoded
+// `=` padding, which decodes to a character already in the alphabet.
 const BASE64_PAYLOAD_RE = /^[A-Za-z0-9+/=,]*$/;
+const PERCENT_ENCODED_PADDING_RE = /%3[dD]/g;
 
 const isAllowedDataImage = (v: string): boolean => {
   const m = DATA_IMAGE_RE.exec(v);
   if (!m) return false;
-  return BASE64_PAYLOAD_RE.test(v.slice(m[0].length).replace(/\s/g, ''));
+  const payload = v.slice(m[0].length).replace(/\s/g, '')
+      .replace(PERCENT_ENCODED_PADDING_RE, '=');
+  return BASE64_PAYLOAD_RE.test(payload);
 };
 
 // Only an inline RASTER-IMAGE payload survives as a subresource: it carries its
@@ -417,6 +421,11 @@ const NON_REFERENCE_ATTRS = new Set(['class', 'id']);
 // resolves off-box or climbs out of the working directory is denied.
 const PLAIN_TEXT_ATTRS = new Set(['value', 'label', 'summary']);
 
+// A leading backslash, a `/` followed by a backslash or a UNC share reads as a
+// Windows path reference rather than as ordinary text, so it is denied even for
+// the attributes above.
+const WINDOWS_PATH_RE = /^(?:\\|\/\\)/;
+
 // The linkifier also produces these schemes; they are navigational only
 // and are never accepted for a subresource.
 const NAV_SCHEME_RE =
@@ -540,12 +549,11 @@ const cssViewFetches = (css: string): boolean => {
 const cssTextFetches = (css: string): boolean =>
     cssDetectionViews(css).some((view) => cssViewFetches(view));
 
-// Index of the `}` closing the `{` at `open`, or -1 when there is none.
-// Strings and comments are skipped, so a brace inside one does not end a
-// block. Nested blocks (an at-rule with a body) are counted.
-const findBlockEnd = (css: string, open: number): number => {
-  let depth = 0;
-  let i = open;
+// Index of the next character listed in `targets` at or after `from`, or -1
+// when there is none. Comments, quoted strings and escapes are skipped, so a
+// brace or semicolon written inside one is not read as structure.
+const findStructural = (css: string, from: number, targets: string): number => {
+  let i = from;
   while (i < css.length) {
     const c = css[i];
     if (c === '\\') {
@@ -564,12 +572,26 @@ const findBlockEnd = (css: string, open: number): number => {
       i = end + 2;
       continue;
     }
-    if (c === '{') depth++;
-    else if (c === '}') {
-      depth--;
-      if (depth === 0) return i;
-    }
+    if (targets.includes(c)) return i;
     i++;
+  }
+  return -1;
+};
+
+// Index of the `}` closing the `{` at `open`, or -1 when there is none.
+// Nested blocks (an at-rule with a body) are counted.
+const findBlockEnd = (css: string, open: number): number => {
+  let depth = 0;
+  let i = open;
+  while (i < css.length) {
+    const next = findStructural(css, i, '{}');
+    if (next === -1) return -1;
+    if (css[next] === '{') depth++;
+    else {
+      depth--;
+      if (depth === 0) return next;
+    }
+    i = next + 1;
   }
   return -1;
 };
@@ -581,12 +603,23 @@ const findBlockEnd = (css: string, open: number): number => {
 // is dropped rather than walked.
 const MAX_CSS_NESTING = 32;
 
-const removeFetchingRules = (css: string, depth = 0): string => {
+const removeFetchingRules = (css: string, depth = 0,
+    isStylesheet = false): string => {
   if (depth > MAX_CSS_NESTING) return '';
   let out = '';
   let i = 0;
   while (i < css.length) {
-    const open = css.indexOf('{', i);
+    // At the top level an at-statement ends at its own `;`, so one written in
+    // an obfuscated form is judged alone instead of taking the first rule with
+    // it. Inside a block the `;` separates declarations, which are not units.
+    const semi = isStylesheet ? findStructural(css, i, ';') : -1;
+    const open = findStructural(css, i, '{');
+    if (semi !== -1 && (open === -1 || semi < open)) {
+      const stmt = css.slice(i, semi);
+      if (!cssTextFetches(stmt)) out += stmt;
+      i = semi + 1;
+      continue;
+    }
     if (open === -1) {
       // Text after the last block. Kept only when it cannot fetch.
       const tail = css.slice(i);
@@ -620,7 +653,7 @@ const sanitizeCssText = (css: string): string => {
   // An obfuscated form the surgical pass could not see costs its own rule,
   // not the whole stylesheet.
   if (!cssTextFetches(surgical)) return surgical;
-  const pruned = removeFetchingRules(surgical);
+  const pruned = removeFetchingRules(surgical, 0, true);
   // Whatever still fetches after the pruning cannot be attributed to a single
   // rule, so the block goes whole.
   if (cssTextFetches(pruned)) return '';
@@ -783,7 +816,9 @@ const sanitizeAttribs = (tag: string, attribs: {[k: string]: string}): string =>
       // Display text and presentation/identity classes — never dereferenced.
     } else if (PLAIN_TEXT_ATTRS.has(key)) {
       // Ordinary text: only a value that resolves somewhere is denied.
-      if (hasFetchableToken(v)) continue;
+      if (WINDOWS_PATH_RE.test(canonicalizeUrl(v)) || hasFetchableToken(v)) {
+        continue;
+      }
     } else if (PATH_LIKE_RE.test(canonicalizeUrl(v)) || hasFetchableToken(v)) {
       continue;
     }
@@ -806,9 +841,13 @@ export const sanitizeExportHtml = (input: string): string => {
   // `<script>` bodies don't leak out as document text.
   let skipDepth = 0;
   // A `<style>` block is buffered instead of being sanitized per text chunk:
-  // htmlparser2 hands the whole block over as one raw text node, so it can be
-  // judged once, at the close. That holds inside foreign content too, where the
-  // block's text is read as markup rather than as CSS.
+  // the parser does not always hand the whole block over as one raw text node
+  // (a self-closing `<style/>` is parsed as markup), so the content can arrive
+  // in pieces. Dropping one tag from the middle would splice the remaining
+  // pieces back together into different markup, so everything is collected
+  // verbatim and sanitized once, at the close. Inside `<svg>`/`<math>` the
+  // block's text is read as markup rather than as CSS, which the close takes
+  // into account as well.
   let styleBuf: string | null = null;
   // Whether the buffered block opened inside `<svg>`/`<math>`.
   let styleInForeignContent = false;

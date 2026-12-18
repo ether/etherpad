@@ -980,10 +980,61 @@ describe(__filename, function () {
       for (const payload of ['%', '%zz', 'AA<b', 'AA%2Fb', 'AA-B']) {
         const out = sanitizeExportHtml(
             `<img src="data:image/png;base64,${payload}" alt="a">`);
-        assert.doesNotMatch(out, /data:image/i, `payload kept: ${payload}`);
-        assert.match(out, /a/);
+        // The <img> is replaced by its alt text and nothing else survives.
+        assert.strictEqual(out, 'a');
       }
     });
+
+    it('keeps a percent-encoded padding in an inline image payload',
+        function () {
+          const html = '<img src="data:image/png;base64,iVBORw0KGgo%3D" ' +
+              'alt="a">';
+          assert.strictEqual(sanitizeExportHtml(html), html);
+          // Any other escape sequence is still not a payload.
+          assert.strictEqual(
+              sanitizeExportHtml('<img src="data:image/png;base64,AAAB%zz" ' +
+                  'alt="a">'), 'a');
+        });
+
+    it('keeps the rules around a brace written inside a comment or string',
+        function () {
+          const commented = sanitizeExportHtml(
+              '<style>/* { */ p{color:red} ' +
+              'b{background:\\75 rl(http://e/x)}</style>');
+          assert.doesNotMatch(commented, /evil|http:\/\/e/);
+          assert.match(commented, /p\{color:red\}/);
+          const quoted = sanitizeExportHtml(
+              '<style>p{content:"{"} q{background:\\75 rl(http://e/x)} ' +
+              'r{color:red}</style>');
+          assert.doesNotMatch(quoted, /evil|http:\/\/e/);
+          assert.match(quoted, /p\{content:"\{"\}/);
+          assert.match(quoted, /r\{color:red\}/);
+        });
+
+    it('judges an obfuscated at-statement on its own', function () {
+      const out = sanitizeExportHtml(
+          '<style>@\\69mport "x"; ol{counter-reset:listitem} ' +
+          'b{background:\\75 rl(http://e/x)}</style>');
+      assert.doesNotMatch(out, /@import/i);
+      assert.doesNotMatch(out, /evil|http:\/\/e/);
+      assert.match(out, /counter-reset:listitem/);
+    });
+
+    it('drops a plain-text attribute whose value is a Windows path',
+        function () {
+          for (const value of ['\\\\host\\share\\x', '/\\evil.example/x',
+            '\\\\host\\share']) {
+            assert.doesNotMatch(
+                sanitizeExportHtml(`<input value="${value}">`),
+                new RegExp('host|evil', 'i'), `kept: ${value}`);
+          }
+          // Ordinary prose in the same attributes is untouched.
+          assert.strictEqual(sanitizeExportHtml('<input value="/">'),
+              '<input value="/">');
+          assert.strictEqual(
+              sanitizeExportHtml('<option value="/pad/p/abc">t</option>'),
+              '<option value="/pad/p/abc">t</option>');
+        });
 
     it('keeps an inline image payload that is base64', function () {
       const html = '<img src="data:image/png;base64,AAABbb==" alt="a">';
