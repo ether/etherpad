@@ -297,7 +297,10 @@ const makeContentCollector = (collectStyles, abrowser, apool, className2Author) 
     delete state.lineAttributes.start;
     if (!m || m[1] === 'indent') return;
     const [, type, levelStr] = m;
-    const level = Number(levelStr);
+    // The level comes from untrusted HTML (e.g. `list-number4294967295`), so clamp it to the
+    // maximum list level; otherwise assigning a huge array length throws and breaks the whole
+    // document import.
+    const level = Math.min(_MAX_LIST_LEVEL, Number(levelStr));
     const positions = state.listPositions;
     positions.length = level + 1; // deeper levels start again
     const pos = positions[level];
