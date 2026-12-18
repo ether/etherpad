@@ -905,6 +905,182 @@ describe(__filename, function () {
     });
   });
 
+  // Hardening pass over the export sanitizer: attribute matching, foreign
+  // content, stylesheet granularity, inline image payloads, navigational
+  // schemes and plain-text attributes.
+  describe('sanitizeExportHtml hardening', function () {
+    const {sanitizeExportHtml, applyMonospaceToCode} =
+        require('../../../node/utils/ExportSanitizeHtml');
+
+    it('does not read a style attribute out of a longer attribute name',
+        function () {
+          // `data-style=` ends in a word boundary too, so an unanchored match
+          // lifted its value onto the wrapping <p>.
+          const out = applyMonospaceToCode(
+              '<code data-style="text-align:right">x</code>');
+          assert.doesNotMatch(out, /<p/);
+          assert.match(out, /font-family:'Courier New'/);
+          const pre = applyMonospaceToCode(
+              '<pre data-style="color:red">x</pre>');
+          assert.strictEqual(
+              pre, `<p><span style="font-family:'Courier New', monospace">` +
+              'x</span></p>');
+        });
+
+    it('still forwards a real style attribute to the <p>', function () {
+      const out = applyMonospaceToCode(
+          "<code style='text-align:right'>x</code>");
+      assert.match(out, /<p style="text-align:right">/);
+    });
+
+    // Inside foreign content the block's text is read as markup, so a
+    // character reference or an escape means the bytes here are not the bytes a
+    // reader resolves; such a block is dropped whole.
+    it('drops a <style> inside foreign content carrying a character reference',
+        function () {
+          for (const wrapper of ['svg', 'math']) {
+            const out = sanitizeExportHtml(
+                `<${wrapper}><style>a{fill:url(&#47;lab-secret/m.svg)}` +
+                `</style></${wrapper}>`);
+            assert.doesNotMatch(out, /<style/i);
+            assert.doesNotMatch(out, /lab-secret/);
+          }
+        });
+
+    it('drops a <style> inside foreign content carrying an escape', function () {
+      const out = sanitizeExportHtml(
+          '<svg><style>a{fill:\\75 rl(/lab-secret/m.svg)}</style></svg>');
+      assert.doesNotMatch(out, /<style/i);
+      assert.doesNotMatch(out, /lab-secret/);
+    });
+
+    it('keeps a <style> element outside foreign content', function () {
+      assert.strictEqual(sanitizeExportHtml('<style>a{fill:red}</style>'),
+          '<style>a{fill:red}</style>');
+    });
+
+    it('drops only the rule that fetches from a style block', function () {
+      const out = sanitizeExportHtml(
+          '<style>ol{counter-reset:listitem} ' +
+          'body{background:\\75 rl(http://evil.example/x.png)} ' +
+          'p{color:red}</style>');
+      assert.doesNotMatch(out, /evil\.example/);
+      assert.doesNotMatch(out, /url\s*\(/i);
+      assert.match(out, /counter-reset:listitem/);
+      assert.match(out, /p\{color:red\}/);
+    });
+
+    it('keeps a whole style block when no rule fetches', function () {
+      const css = 'ol{counter-reset:listitem} p{color:red}';
+      assert.strictEqual(sanitizeExportHtml(`<style>${css}</style>`),
+          `<style>${css}</style>`);
+    });
+
+    it('drops an inline image payload that is not base64', function () {
+      for (const payload of ['%', '%zz', 'AA<b', 'AA%2Fb', 'AA-B']) {
+        const out = sanitizeExportHtml(
+            `<img src="data:image/png;base64,${payload}" alt="a">`);
+        // The <img> is replaced by its alt text and nothing else survives.
+        assert.strictEqual(out, 'a');
+      }
+    });
+
+    it('keeps a percent-encoded padding in an inline image payload',
+        function () {
+          const html = '<img src="data:image/png;base64,iVBORw0KGgo%3D" ' +
+              'alt="a">';
+          assert.strictEqual(sanitizeExportHtml(html), html);
+          // Any other escape sequence is still not a payload.
+          assert.strictEqual(
+              sanitizeExportHtml('<img src="data:image/png;base64,AAAB%zz" ' +
+                  'alt="a">'), 'a');
+        });
+
+    it('keeps the rules around a brace written inside a comment or string',
+        function () {
+          const commented = sanitizeExportHtml(
+              '<style>/* { */ p{color:red} ' +
+              'b{background:\\75 rl(http://e/x)}</style>');
+          assert.doesNotMatch(commented, /evil|http:\/\/e/);
+          assert.match(commented, /p\{color:red\}/);
+          const quoted = sanitizeExportHtml(
+              '<style>p{content:"{"} q{background:\\75 rl(http://e/x)} ' +
+              'r{color:red}</style>');
+          assert.doesNotMatch(quoted, /evil|http:\/\/e/);
+          assert.match(quoted, /p\{content:"\{"\}/);
+          assert.match(quoted, /r\{color:red\}/);
+        });
+
+    it('judges an obfuscated at-statement on its own', function () {
+      const out = sanitizeExportHtml(
+          '<style>@\\69mport "x"; ol{counter-reset:listitem} ' +
+          'b{background:\\75 rl(http://e/x)}</style>');
+      assert.doesNotMatch(out, /@import/i);
+      assert.doesNotMatch(out, /evil|http:\/\/e/);
+      assert.match(out, /counter-reset:listitem/);
+    });
+
+    it('drops a plain-text attribute whose value is a Windows path',
+        function () {
+          for (const value of ['\\\\host\\share\\x', '/\\evil.example/x',
+            '\\\\host\\share']) {
+            assert.doesNotMatch(
+                sanitizeExportHtml(`<input value="${value}">`),
+                new RegExp('host|evil', 'i'), `kept: ${value}`);
+          }
+          // Ordinary prose in the same attributes is untouched.
+          assert.strictEqual(sanitizeExportHtml('<input value="/">'),
+              '<input value="/">');
+          assert.strictEqual(
+              sanitizeExportHtml('<option value="/pad/p/abc">t</option>'),
+              '<option value="/pad/p/abc">t</option>');
+        });
+
+    it('keeps an inline image payload that is base64', function () {
+      const html = '<img src="data:image/png;base64,AAABbb==" alt="a">';
+      assert.strictEqual(sanitizeExportHtml(html), html);
+    });
+
+    it('keeps the navigational schemes the linkifier produces', function () {
+      const hrefs = ['sftp://h/p', 'smb://h/p', 'nfs://h/p', 'geo:12,34'];
+      for (const href of hrefs) {
+        const html = `<a href="${href}">l</a>`;
+        assert.strictEqual(sanitizeExportHtml(html), html, href);
+      }
+    });
+
+    it('still refuses file: and javascript: in <a href>', function () {
+      assert.doesNotMatch(
+          sanitizeExportHtml('<a href="file:///etc/passwd">l</a>'), /file:/i);
+      assert.doesNotMatch(sanitizeExportHtml(
+          '<a href="javascript:alert(1)">l</a>'), /javascript/i);
+    });
+
+    it('never accepts a navigational scheme for a subresource', function () {
+      for (const url of ['sftp://h/a.png', 'smb://h/a.png', 'nfs://h/a.png',
+        'geo:12,34']) {
+        assert.doesNotMatch(
+            sanitizeExportHtml(`<img src="${url}" alt="a">`), new RegExp(url));
+      }
+    });
+
+    it('keeps a plain-text attribute whose value starts with "/"', function () {
+      assert.strictEqual(sanitizeExportHtml('<input value="/">'),
+          '<input value="/">');
+      assert.strictEqual(
+          sanitizeExportHtml('<option value="/pad/p/abc">t</option>'),
+          '<option value="/pad/p/abc">t</option>');
+    });
+
+    it('still drops a path in an attribute carrying a reference', function () {
+      assert.doesNotMatch(sanitizeExportHtml(
+          '<div data-preview="/lab-secret/marker.png">x</div>'), /lab-secret/);
+      assert.doesNotMatch(
+          sanitizeExportHtml('<input value="http://evil.example/x">'),
+          /evil\.example/);
+    });
+  });
+
   describe('extractBody', function () {
     const {extractBody} = require('../../../node/utils/ExportSanitizeHtml');
 
