@@ -57,19 +57,19 @@ jobs:
           cache: pnpm
       -
         name: Install libreoffice
-        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
-        with:
-          packages: libreoffice
-          # Bumped from 1.0 so the previously cached archive (restored without
-          # running any maintainer scripts) is not reused.
-          version: "2.0"
-          # On a cache hit this action only untars the stored files and runs
-          # ldconfig/update-alternatives; the packages' postinst scripts never
-          # run, which leaves LibreOffice unusable ("terminate called after
-          # throwing an instance of 'com::sun::star::uno::RuntimeException'",
-          # exit code 134) and makes every soffice conversion fail. Running the
-          # install scripts once (on the cache miss) fixes that.
-          execute_install_scripts: true
+        # Deliberately NOT awalsh128/cache-apt-pkgs-action: on a cache hit it
+        # only untars a stored file tree and never runs the packages' maintainer
+        # scripts, which leaves LibreOffice unusable (soffice aborts with
+        # uno::RuntimeException, exit 134) and every conversion fails. A plain
+        # apt-get install always runs postinst, so the result is deterministic.
+        # Only Writer (doc/docx/odt import+export) and Draw (the PDF import path
+        # converts via the "XHTML Draw File" filter) are needed by the backend
+        # specs; calc/impress/base would just add download time.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-writer libreoffice-draw
+          command -v soffice
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm i --frozen-lockfile
@@ -125,19 +125,19 @@ jobs:
           cache: pnpm
       -
         name: Install libreoffice
-        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
-        with:
-          packages: libreoffice
-          # Bumped from 1.0 so the previously cached archive (restored without
-          # running any maintainer scripts) is not reused.
-          version: "2.0"
-          # On a cache hit this action only untars the stored files and runs
-          # ldconfig/update-alternatives; the packages' postinst scripts never
-          # run, which leaves LibreOffice unusable ("terminate called after
-          # throwing an instance of 'com::sun::star::uno::RuntimeException'",
-          # exit code 134) and makes every soffice conversion fail. Running the
-          # install scripts once (on the cache miss) fixes that.
-          execute_install_scripts: true
+        # Deliberately NOT awalsh128/cache-apt-pkgs-action: on a cache hit it
+        # only untars a stored file tree and never runs the packages' maintainer
+        # scripts, which leaves LibreOffice unusable (soffice aborts with
+        # uno::RuntimeException, exit 134) and every conversion fails. A plain
+        # apt-get install always runs postinst, so the result is deterministic.
+        # Only Writer (doc/docx/odt import+export) and Draw (the PDF import path
+        # converts via the "XHTML Draw File" filter) are needed by the backend
+        # specs; calc/impress/base would just add download time.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-writer libreoffice-draw
+          command -v soffice
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile
