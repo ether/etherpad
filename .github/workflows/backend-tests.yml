@@ -60,7 +60,16 @@ jobs:
         uses: awalsh128/cache-apt-pkgs-action@v2.0.4
         with:
           packages: libreoffice
-          version: 1.0
+          # Bumped from 1.0 so the previously cached archive (restored without
+          # running any maintainer scripts) is not reused.
+          version: "2.0"
+          # On a cache hit this action only untars the stored files and runs
+          # ldconfig/update-alternatives; the packages' postinst scripts never
+          # run, which leaves LibreOffice unusable ("terminate called after
+          # throwing an instance of 'com::sun::star::uno::RuntimeException'",
+          # exit code 134) and makes every soffice conversion fail. Running the
+          # install scripts once (on the cache miss) fixes that.
+          execute_install_scripts: true
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm i --frozen-lockfile
@@ -119,7 +128,16 @@ jobs:
         uses: awalsh128/cache-apt-pkgs-action@v2.0.4
         with:
           packages: libreoffice
-          version: 1.0
+          # Bumped from 1.0 so the previously cached archive (restored without
+          # running any maintainer scripts) is not reused.
+          version: "2.0"
+          # On a cache hit this action only untars the stored files and runs
+          # ldconfig/update-alternatives; the packages' postinst scripts never
+          # run, which leaves LibreOffice unusable ("terminate called after
+          # throwing an instance of 'com::sun::star::uno::RuntimeException'",
+          # exit code 134) and makes every soffice conversion fail. Running the
+          # install scripts once (on the cache miss) fixes that.
+          execute_install_scripts: true
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile
