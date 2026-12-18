@@ -1,3 +1,21 @@
+# 3.3.28
+
+3.3.28 closes two problems in code paths that handle untrusted input: one that let anyone able to open a pad crash the server with a single message, and one where an export could pull local files into the exported document. It also fixes two long-standing export bugs. Upgrading is recommended.
+
+### Security
+
+- **Timeslider — `CHANGESET_REQ` rejects invalid granularities (#8688).** The socket message `CHANGESET_REQ`, which the timeslider and history use to fetch revisions, accepted any integer `granularity`, including `0` and negative values. With a start revision above the pad's head revision and a negative granularity, the server's changeset loop never ended: it blocked Node's event loop and grew memory until the process crashed, so anyone able to open a pad — read-only pads included, with no login required under default settings — could take the server down with one message. `granularity` must now be a positive integer, the start revision is clamped before the end revision is computed, and requests that fail these checks are rejected without the pad being read. Reported by Madhava (Qohere).
+- **Export — the HTML sanitizer refuses everything except inline images and fragments (#8690).** The sanitizer that runs over export HTML, before LibreOffice (`soffice`) and html-to-docx conversion, only blocked URLs carrying a scheme or a `..` segment, so absolute paths such as `/etc/passwd` and bare relative paths in subresource attributes (`img src` and the like) reached the converter. When a plugin put user-controlled tags into the export HTML, those paths let the converter read local files into the exported document. The sanitizer now works default-deny: only inline `data:image/(png|jpeg|gif|webp|bmp);base64` URLs and `#fragment` references survive, and `srcset` candidates, CSS `url()` in style blocks and in attributes, `meta` refresh, raw-text elements, CDATA sections and control characters are handled as well. Reported by DQuang (@dquangpt), and independently by Madhava (Qohere).
+
+### Notable fixes
+
+- **Export — links keep their query strings (#8690).** Links in exports were escaped twice, turning `&amp;` into `&amp;amp;`, which broke URLs with query strings in every export format built on the HTML. They are escaped once now.
+- **Export — font size, colour and family survive the sanitizer (#8690).** Text styled through `ep_font_size`, `ep_font_color` and `ep_font_family` lost its formatting in exports, because the sanitizer stripped the class attributes carrying that styling. Those classes are kept again.
+
+### Dependencies
+
+`mssql` 12.8.5, `mongodb` 7.10.1, `nodemailer` 10.6.7, `jsdom` 31.3.0 and `mysql2` 3.26.7 updated, together with `oxc-minify` and other development dependencies.
+
 # 3.3.27
 
 3.3.27 tightens how session transfer codes are redeemed and fixes several problems with pads, history and pad retention. Upgrading is recommended.
