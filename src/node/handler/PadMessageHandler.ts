@@ -1750,6 +1750,7 @@ const handleChangesetRequest = async (
     socket:any, {data: {granularity, start, requestID}}: ChangesetRequest, ctx: MessageContext) => {
   if (granularity == null) throw new Error('missing granularity');
   if (!Number.isInteger(granularity)) throw new Error('granularity is not an integer');
+  if (granularity < 1) throw new Error('granularity must be a positive integer');
   if (start == null) throw new Error('missing start');
   start = checkValidRev(start);
   if (requestID == null) throw new Error('mising requestID');
@@ -1769,6 +1770,13 @@ const handleChangesetRequest = async (
  * https://github.com/ether/pad/blob/master/etherpad/src/etherpad/control/pad/pad_changeset_control.js#L144
  */
 const getChangesetInfo = async (pad: PadType, startNum: number, endNum:number, granularity: number) => {
+  // Defensive: never iterate with a non-positive step, regardless of the caller.
+  if (!Number.isInteger(granularity) || granularity < 1) {
+    return {forwardsChangesets: [], backwardsChangesets: [],
+      apool: new AttributePool().toJsonable(), actualEndNum: startNum,
+      timeDeltas: [], start: startNum, granularity};
+  }
+
   const headRevision = pad.getHeadRevisionNumber();
 
   // calculate the last full endnum

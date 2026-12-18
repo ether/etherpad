@@ -119,7 +119,8 @@ describe(__filename, function () {
   });
 
   describe('sanitizeExportHtml', function () {
-    const {sanitizeExportHtml} = require('../../../node/utils/ExportSanitizeHtml');
+    const {sanitizeExportHtml, applyMonospaceToCode} =
+        require('../../../node/utils/ExportSanitizeHtml');
 
     // The export document is handed to a converter that runs server-side and
     // dereferences subresource URLs, so every one of these would be a request
@@ -199,8 +200,10 @@ describe(__filename, function () {
       const out = sanitizeExportHtml('<base href="http://evil.example/"><img src="a.png">');
       assert.doesNotMatch(out, /evil\.example/);
       assert.doesNotMatch(out, /<base/);
-      // The relative image is still fine — it is <base> that made it dangerous.
-      assert.match(out, /<img src="a\.png">/);
+      // The relative image goes too: a bare name resolves against the
+      // converter's own directory, so it is a local file reference like any
+      // other (see "drops local filesystem paths" below).
+      assert.doesNotMatch(out, /<img/);
     });
 
     it('drops paths that climb out of the converter working directory', function () {
@@ -245,9 +248,14 @@ describe(__filename, function () {
       assert.match(sanitizeExportHtml('<a href="mailto:a@b.co">m</a>'), /mailto:a@b\.co/);
     });
 
-    it('keeps the manifest <link> the export template emits', function () {
+    it('drops the manifest <link> href the export template emits', function () {
+      // `href` on anything but <a>/<area> is a subresource reference, so the
+      // default-deny rule takes it. No converter dereferences a web app
+      // manifest while converting to .odt/.docx/.pdf, and the raw HTML export
+      // (the only place the link is useful) never passes through here.
       const out = sanitizeExportHtml('<link rel="manifest" href="/manifest.json"/>');
-      assert.match(out, /manifest\.json/);
+      assert.doesNotMatch(out, /manifest\.json/);
+      assert.match(out, /<link rel="manifest">/);
     });
 
     it('keeps the style attributes ep_align and core lists emit', function () {
@@ -279,9 +287,82 @@ describe(__filename, function () {
       assert.match(out, /<img[^>]+src="data:image\/png/);
     });
 
-    it('keeps relative URLs', function () {
-      const out = sanitizeExportHtml('<img src="/foo/bar.png">');
-      assert.match(out, /<img[^>]+src="\/foo\/bar\.png"/);
+    // Blocking schemes and `..` traversal still leaves plain local filesystem
+    // references untouched, yet a converter resolves them from the server's own
+    // position. A bare name, an absolute path, a UNC share or a drive path must
+    // all be dropped wherever a subresource can appear.
+    const mustNotSurviveLocalPaths: [string, string][] = [
+      ['absolute POSIX path', '<img src="/lab-secret/marker.png" alt="m">'],
+      // A percent-encoded `#` is not a fragment: it is an encoded character in
+      // a relative reference, so decoding before the allow check would read it
+      // as an in-document reference and let the traversing path through.
+      ['percent-encoded fragment prefix', '<img src="%23/lab-secret/marker.png" alt="m">'],
+      ['bare relative path', '<img src="relmarker2.png" alt="m">'],
+      ['dot-relative path', '<img src="./relmarker2.png" alt="m">'],
+      ['UNC share', '<img src="\\\\fileserver\\share\\marker.png" alt="m">'],
+      ['Windows drive path', '<img src="C:\\lab-secret\\marker.png" alt="m">'],
+      ['encoded fragment prefix hiding a traversing path',
+        '<img src="%23/../../../lab-secret/marker.png" alt="m">'],
+      ['encoded data: prefix hiding a traversing path',
+        '<img src="data%3a/../../../lab-secret/marker.png" alt="m">'],
+      ['svg image href', '<svg><image href="/lab-secret/marker.svg"></image></svg>'],
+      ['table background', '<table background="/lab-secret/marker.png"></table>'],
+      ['video poster', '<video poster="/lab-secret/marker.png"></video>'],
+      ['srcset candidate', '<img srcset="/lab-secret/marker.png 1x">'],
+      ['url() in a style block',
+        '<style>body{background:url(/lab-secret/marker.svg)}</style>'],
+      ['relative url() in a style block',
+        '<style>body{background:url(relmarker2.png)}</style>'],
+      ['quoted url() in a style block',
+        `<style>body{background:url("/lab-secret/marker.svg")}</style>`],
+      ['@import of a local file', '<style>@import "/lab-secret/marker.css";</style>'],
+      // Same rule inside CSS text: an entity-encoded `data:` prefix is not a
+      // `data:` scheme, so the reference stays a traversing relative path.
+      ['entity-encoded data: prefix in a style block',
+        '<style>body{background:url(data&colon;/../../../lab-secret/marker.svg)}</style>'],
+      ['percent-encoded fragment prefix in a style block',
+        '<style>body{background:url(%23/../../../lab-secret/marker.svg)}</style>'],
+      // Not an enumerated subresource attribute: the generic path-like check
+      // still has to catch it.
+      ['path in an unenumerated attribute',
+        '<div data-preview="/lab-secret/marker.png">x</div>'],
+    ];
+
+    for (const [name, html] of mustNotSurviveLocalPaths) {
+      it(`drops a local filesystem path in: ${name}`, function () {
+        assert.doesNotMatch(sanitizeExportHtml(html), /lab-secret|relmarker2|fileserver/i);
+      });
+    }
+
+    it('falls back to alt text for an <img> whose src is a local path', function () {
+      const out = sanitizeExportHtml(
+          '<p>before<img src="/lab-secret/marker.png" alt="cat">after</p>');
+      assert.doesNotMatch(out, /lab-secret/);
+      assert.match(out, /before/);
+      assert.match(out, /cat/);
+      assert.match(out, /after/);
+    });
+
+    it('keeps internal CSS/SVG fragment references', function () {
+      // `url(#gradient)` names something inside the document; it fetches
+      // nothing, so it must not be rewritten to `none`.
+      assert.match(sanitizeExportHtml('<style>a{fill:url(#g)}</style>'), /url\(#g\)/);
+    });
+
+    it('keeps ordinary non-URL attributes', function () {
+      // Default-denying subresources must not cost us the markup that carries
+      // no reference at all.
+      const html = '<table border="1"><tr><td width="100" colspan="2">x</td></tr></table>';
+      assert.strictEqual(sanitizeExportHtml(html), html);
+      assert.match(sanitizeExportHtml('<meta charset="utf-8"/>'), /charset="utf-8"/);
+      assert.match(
+          sanitizeExportHtml('<meta name="viewport" content="width=device-width">'),
+          /width=device-width/);
+    });
+
+    it('keeps relative hyperlinks — converters do not dereference them', function () {
+      const out = sanitizeExportHtml('<p><a href="/pad/p/abc">l</a></p>');
+      assert.match(out, /href="\/pad\/p\/abc"/);
     });
 
     it('drops absolute http(s) URLs and falls back to alt', function () {
@@ -321,6 +402,506 @@ describe(__filename, function () {
       const out = sanitizeExportHtml(html);
       assert.match(out, /<!doctype html>/i);
       assert.doesNotMatch(out, /evil\.example/);
+    });
+
+    // Shapes an earlier revision of the checks let through. Every one of them
+    // ends in a reference the converter would resolve from its own position, so
+    // the marker must be absent from the sanitized output.
+    describe('encoded prefixes, candidate lists, raw text and unbalanced CSS',
+        function () {
+          const mustNotSurviveEncoded: [string, string][] = [
+            // An encoded `#` / `data:` prefix is not a fragment or a scheme:
+            // the value stays a relative path, and here a traversing one.
+            ['percent-encoded fragment prefix',
+              '<img src="%23/../../../lab-secret/marker.png">'],
+            ['percent-encoded data: prefix',
+              '<img src="data%3a/../../../lab-secret/marker.png">'],
+            ['percent-encoded fragment prefix in CSS',
+              '<style>body{background:url(%23/../../../lab-secret/marker.svg)}</style>'],
+            ['entity-encoded data: prefix in CSS',
+              '<style>body{background:url(data&colon;/../../../lab-secret/marker.svg)}' +
+                  '</style>'],
+            // A candidate list is allowed only if every candidate is.
+            ['srcset candidate behind a data: one',
+              '<img srcset="data:image/png;base64,AAAA 1x, /lab-secret/marker.png 2x">'],
+            ['srcset candidate behind a fragment one',
+              '<img srcset="#a 1x, http://evil.example/x.png 2x">'],
+            // Raw-text elements: their content is text, not markup, and must
+            // not come back out as elements.
+            ['CDATA section inside SVG',
+              '<div><svg><![CDATA[<img src="http://evil.example/x.png">]]></svg></div>'],
+            ['unterminated CDATA section',
+              '<![CDATA[--><img src="/lab-secret/marker.png">'],
+            ['xmp content', '<div><xmp><img src="http://evil.example/x.png"></xmp></div>'],
+            ['textarea content',
+              '<div><textarea><img src="http://evil.example/x.png"></textarea></div>'],
+            ['noembed content',
+              '<div><noembed><img src="http://evil.example/x.png"></noembed></div>'],
+            ['noframes content',
+              '<div><noframes><img src="http://evil.example/x.png"></noframes></div>'],
+            ['plaintext content',
+              '<div><plaintext><img src="http://evil.example/x.png"></plaintext></div>'],
+            ['iframe content',
+              '<div><iframe><img src="http://evil.example/x.png"></iframe></div>'],
+            ['noscript content',
+              '<div><noscript><img src="http://evil.example/x.png"></noscript></div>'],
+            // url() spellings the surgical rewrite does not match: fail closed.
+            ['url() with an unbalanced quote',
+              '<style>body{background:url("http://evil.example/x.png?)")}</style>'],
+            ['unterminated url()',
+              '<style>body{background:url(/lab-secret/marker.svg</style>'],
+          ];
+
+          for (const [name, html] of mustNotSurviveEncoded) {
+            it(`drops the reference in: ${name}`, function () {
+              assert.doesNotMatch(
+                  sanitizeExportHtml(html),
+                  /lab-secret|relmarker2|fileserver|evil\.example/);
+            });
+          }
+
+          // `<title>` is kept (LibreOffice takes the document title from it),
+          // so its raw-text content is emitted ESCAPED instead of dropped.
+          it('keeps the <title> element and its text', function () {
+            const out = sanitizeExportHtml(
+                '<html><head><title>mypad</title>' +
+                '<meta charset="utf-8"></head><body>x</body></html>');
+            assert.match(out, /<title>mypad<\/title>/);
+            assert.match(out, /<meta charset="utf-8">/i);
+          });
+
+          it('escapes markup inside <title> instead of emitting it', function () {
+            const out = sanitizeExportHtml(
+                '<title><img src="http://evil.example/x.png"></title>');
+            assert.doesNotMatch(out, /<\s*img/i);
+            assert.match(out, /&lt;img/);
+          });
+
+          it('escapes entities inside <title> without double-escaping them', function () {
+            const out = sanitizeExportHtml('<title>a &amp; b &lt; c</title>');
+            assert.strictEqual(out, '<title>a &amp; b &lt; c</title>');
+          });
+
+          it('does not re-emit CDATA content as markup', function () {
+            const out = sanitizeExportHtml(
+                '<div><svg><![CDATA[<img src="http://evil.example/x.png">]]></svg></div>');
+            assert.doesNotMatch(out, /<\s*img/i);
+            assert.doesNotMatch(out, /src\s*=/i);
+          });
+
+          it('does not echo a comment whose bytes would become live markup',
+              function () {
+                // An unterminated comment swallows everything up to the end of
+                // the document. Echoing its bytes back verbatim would hand the
+                // converter a live <style> block instead of text.
+                const out = sanitizeExportHtml(
+                    '<p><!--x<style>body{background:url(/lab-secret/m.svg)}');
+                assert.doesNotMatch(out, /lab-secret/);
+                assert.doesNotMatch(out, /url\(/i);
+                assert.doesNotMatch(out, /<\s*style/i);
+              });
+
+          it('keeps a user-typed "<" visible as text', function () {
+            const out = sanitizeExportHtml('<p>if a < b then</p>');
+            assert.match(out, /&lt;/);
+            assert.doesNotMatch(out, /<b\b/);
+          });
+
+          it('keeps display-text attributes that merely look like paths', function () {
+            const out = sanitizeExportHtml(
+                '<img src="data:image/png;base64,AA" alt="/cmd" title="/shrug">');
+            assert.match(out, /alt="\/cmd"/);
+            assert.match(out, /title="\/shrug"/);
+          });
+
+          it('escapes ">" in a decoded attribute value so later regexes ' +
+              'cannot split inside it', function () {
+            const {applyMonospaceToCode} =
+                require('../../../node/utils/ExportSanitizeHtml');
+            const out = sanitizeExportHtml('<code title="a &gt; b">x</code>');
+            assert.match(out, /title="a &gt; b"/);
+            const mono = applyMonospaceToCode(out);
+            assert.match(mono, /x/);
+            assert.doesNotMatch(mono, /b">/);
+          });
+
+          it('keeps a data:image/jpg payload', function () {
+            const out = sanitizeExportHtml(
+                '<img src="data:image/jpg;base64,iVBORw0KGgo=">');
+            assert.match(out, /src="data:image\/jpg;base64,/);
+          });
+        });
+
+    // Shapes a later review found. Every one of them either ends in a reference
+    // the converter resolves from its own position, or comes back out as live
+    // markup that carries one.
+    describe('buffered style blocks, data payloads, refresh directives and ' +
+        'entity-decoded attribute values', function () {
+      const mustNotSurviveLater: [string, string][] = [
+        // Inside foreign content htmlparser2 does not treat <style> as raw
+        // text, so the block arrives in pieces; a tag dropped from the middle
+        // must not splice the remaining pieces back together.
+        ['style inside svg split by a dropped tag',
+          '<svg><style>body{background:u<script></script>' +
+              'rl(/lab-secret/marker.svg)}</style></svg>'],
+        ['style inside math split by a dropped tag',
+          '<math><style>body{background:u<img src="x">' +
+              'rl(/lab-secret/marker.svg)}</style></math>'],
+        // A `/*` inside a CSS string makes a comment stripper delete real
+        // declarations before the fetch check runs.
+        ['comment-looking string hiding an escaped url()',
+          '<style>a{content:"/*"} body{background:u\\72l(http://evil.example/x)}' +
+              ' c{content:"*/"}</style>'],
+        // A `data:` payload is inert only as an inline raster image: anything
+        // else carries markup or CSS that names further references.
+        ['data: stylesheet on <link>',
+          '<link rel="stylesheet" href="data:text/css,' +
+              'body{background:url(http://evil.example/x)}">'],
+        ['data: svg carrying an image reference',
+          `<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'>` +
+              `<image href='file:///lab-secret/m.png'/></svg>">`],
+        ['refresh directive',
+          '<meta http-equiv="refresh" content="0;url=file:///lab-secret/m">'],
+        // Encoded prefixes WITHOUT a climbing segment: the prefix logic itself
+        // has to deny these. A literal `%23` / `data%3a` is an ordinary
+        // relative path, resolved against the converter's own directory.
+        ['percent-encoded fragment prefix, no traversal',
+          '<img src="%23x/lab-secret/marker.png">'],
+        ['percent-encoded data: prefix, no traversal',
+          '<img src="data%3ax/lab-secret/marker.png">'],
+        ['percent-encoded fragment prefix in CSS, no traversal',
+          '<style>body{background:url(%23x/lab-secret/m.svg)}</style>'],
+        ['entity-encoded data: prefix in CSS, no traversal',
+          '<style>body{background:url(data&colon;x/lab-secret/m.svg)}</style>'],
+      ];
+
+      for (const [name, html] of mustNotSurviveLater) {
+        it(`drops the reference in: ${name}`, function () {
+          assert.doesNotMatch(
+              sanitizeExportHtml(html),
+              /lab-secret|relmarker2|fileserver|evil\.example/);
+        });
+      }
+
+      it('does not reassemble a split url() into a live reference', function () {
+        const out = sanitizeExportHtml(
+            '<svg><style>body{background:u<script></script>' +
+            'rl(/lab-secret/marker.svg)}</style></svg>');
+        assert.doesNotMatch(out, /url\(/i);
+        assert.doesNotMatch(out, /lab-secret/);
+      });
+
+      it('keeps a legitimate <style> block inside foreign content', function () {
+        const out = sanitizeExportHtml(
+            '<svg><style>a{fill:red} b{fill:blue}</style></svg>');
+        assert.match(out, /a\{fill:red\} b\{fill:blue\}/);
+      });
+
+      it('drops a <meta http-equiv="refresh"> element entirely', function () {
+        const out = sanitizeExportHtml(
+            '<head><meta charset="utf-8">' +
+            '<meta http-equiv="Refresh" content="0;url=file:///etc/passwd"></head>');
+        assert.doesNotMatch(out, /refresh/i);
+        assert.doesNotMatch(out, /etc\/passwd/);
+        assert.match(out, /<meta charset="utf-8">/);
+      });
+
+      // Core writes links with every special character as a character
+      // reference (Security.escapeHTMLAttribute), so the value the converter
+      // sees is the DECODED one — and that decoded value is what has to be
+      // emitted, once, or the link target is garbage.
+      it('decodes character references in an attribute value exactly once',
+          function () {
+            const out = sanitizeExportHtml(
+                '<a href="https&#x3a;&#x2F;&#x2F;example.com/x?a=1&amp;b=2">l</a>');
+            assert.match(out, /href="https:\/\/example\.com\/x\?a=1&amp;b=2"/);
+          });
+
+      it('still denies a decoded value that climbs out of the working directory',
+          function () {
+            assert.doesNotMatch(
+                sanitizeExportHtml('<img src="data&#x3a;/../../../lab-secret/m.png">'),
+                /lab-secret/);
+            assert.doesNotMatch(
+                sanitizeExportHtml('<img src="&#35;/../../../lab-secret/m.png">'),
+                /lab-secret/);
+          });
+
+      it('accepts an entity-encoded inline image payload', function () {
+        const out = sanitizeExportHtml(
+            '<img src="data&#x3a;image&#x2F;png;base64,AA" alt="/cmd">');
+        assert.match(out, /src="data:image\/png;base64,AA"/);
+        assert.match(out, /alt="\/cmd"/);
+      });
+
+      it('denies a non-navigational scheme hidden behind character references',
+          function () {
+            const out = sanitizeExportHtml('<a href="&#106;avascript:alert(1)">x</a>');
+            assert.doesNotMatch(out, /javascript/i);
+            assert.match(out, /x/);
+          });
+        });
+
+    // Shapes found by a later review: a tag name carrying control characters
+    // (which are stripped from the whole input before parsing, so the tag name
+    // never reaches the parser intact), an attribute value mangled by text-mode
+    // entity decoding, and a CSS hex escape terminated by CRLF.
+    describe('tag names carrying control characters, attribute entity ' +
+        'decoding and CSS escapes ended by CRLF', function () {
+      const mustNotSurviveTagNames: [string, string][] = [
+        ['vertical tab inside a tag name', '<p>x</p><img\x0bsrc=marker.png>'],
+        ['vertical tab with a drive path', '<img\x0bsrc=C:\\lab-secret\\m.png>'],
+        ['vertical tab on a forbidden element',
+          '<iframe\x0bsrc=\\\\fileserver\\share\\x>'],
+        ['form feed inside a tag name', '<img\x0csrc=/lab-secret/marker.png>'],
+        ['control character inside an attribute name',
+          '<div data\x0bpreview="/lab-secret/marker.png">x</div>'],
+        ['control character in emitted text', '<p>a\x00\x0bb\x0cc</p>'],
+        ['control character in a comment', '<!-- co\x0bmment -->'],
+      ];
+
+      for (const [name, html] of mustNotSurviveTagNames) {
+        it(`emits no reference from: ${name}`, function () {
+          const out = sanitizeExportHtml(html);
+          assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver|marker\.png/i);
+          // Nothing outside tab/LF/CR is written out: a reader may treat any
+          // other character as whitespace, which is what splits these tags.
+          assert.doesNotMatch(out, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/);
+        });
+      }
+
+      it('drops the close tag that belongs to a dropped tag name', function () {
+        const out = sanitizeExportHtml('<div\x0bclass=x>keep me</div\x0bclass=x>');
+        assert.strictEqual(out, 'keep me');
+      });
+
+      it('keeps ordinary markup around a dropped tag name', function () {
+        const out = sanitizeExportHtml(
+            '<p>a</p><img\x0bsrc=marker.png><p>b</p>');
+        assert.strictEqual(out, '<p>a</p><p>b</p>');
+      });
+
+      it('does not decode semicolon-less entities in an attribute value',
+          function () {
+            // In an attribute a legacy entity followed by `=` or by an
+            // alphanumeric is not a character reference, so a plugin's own
+            // query string has to survive untouched.
+            const out = sanitizeExportHtml(
+                '<a href="http://x.example/?a=1&region=eu&copy=2&notify=1">l</a>');
+            assert.strictEqual(out,
+                '<a href="http://x.example/?a=1&amp;region=eu&amp;copy=2' +
+                '&amp;notify=1">l</a>');
+          });
+
+      it('still decodes numeric references in an attribute value', function () {
+        const out = sanitizeExportHtml(
+            '<a href="https&#x3a;&#x2F;&#x2F;x.example/p?a=1&amp;b=2">l</a>');
+        assert.match(out, /href="https:\/\/x\.example\/p\?a=1&amp;b=2"/);
+      });
+
+      it('drops a url() whose hex escape is terminated by CRLF', function () {
+        const out = sanitizeExportHtml(
+            '<style>body{background:\\75\r\nrl(/etc/x.png)}</style>');
+        assert.doesNotMatch(out, /etc\/x\.png/);
+        assert.doesNotMatch(out, /url\s*\(/i);
+      });
+
+      it('keeps a style block whose only escapes are legitimate', function () {
+        const out = sanitizeExportHtml(
+            '<style>a{fill:url(#g)} b{content:"\\201C"}</style>');
+        assert.match(out, /url\(#g\)/);
+        assert.match(out, /\\201C/);
+      });
+    });
+
+    // A later review: markup reassembled inside a `<style>` block, decisions
+    // taken before control characters were removed, and an attribute value that
+    // a second pass over the output can read as a new attribute.
+    describe('reassembled style content, control characters and quoting',
+        function () {
+          const mustNotSurviveStyleBlocks: [string, string][] = [
+            ['a closing tag assembled from style text',
+              '<style><@import;/style><img src="/lab-secret/m.png"></style>'],
+            ['a NUL-separated closing tag',
+              '<style><\u0000/style><img src="/lab-secret/m.png"></style>'],
+            ['CDATA remnants around a closing tag',
+              '<svg><style><![CDA<![CDATA[]]>TA[</style>' +
+              '<img src="/lab-secret/m.png">]]></style></svg>'],
+          ];
+
+          for (const [name, html] of mustNotSurviveStyleBlocks) {
+            it(`emits no live markup from: ${name}`, function () {
+              const out = sanitizeExportHtml(html);
+              assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver/i);
+              assert.doesNotMatch(out, /<img/i);
+              // No CDATA remnant is echoed back either.
+              assert.doesNotMatch(out, /\[CDATA\[/i);
+            });
+          }
+
+          const mustNotSurviveControlChars: [string, string][] = [
+            ['an entity-encoded control character in a style attribute',
+              '<p style="background:u&#1;rl(/lab-secret/m.png)">x</p>'],
+            ['a raw control character in a style attribute',
+              '<p style="background:u\u0001rl(/lab-secret/m.png)">x</p>'],
+            ['an entity-encoded control character in http-equiv',
+              '<meta http-equiv="re&#1;fresh" ' +
+              'content="0;url=file:///lab-secret/m">'],
+          ];
+
+          for (const [name, html] of mustNotSurviveControlChars) {
+            it(`decides on the emitted bytes: ${name}`, function () {
+              const out = sanitizeExportHtml(html);
+              assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver/i);
+              assert.doesNotMatch(out, /url\s*\(/i);
+              assert.doesNotMatch(out, /refresh/i);
+              // Nothing outside tab/LF/CR is written out.
+              assert.doesNotMatch(out,
+                  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/);
+            });
+          }
+
+          it('escapes a single quote in an attribute value', function () {
+            const out = sanitizeExportHtml(
+                `<code title="a style='background:url(http://x/)' b">t</code>`);
+            assert.doesNotMatch(out, /'/);
+            assert.match(out, /&#39;/);
+          });
+
+          it('cannot rebuild a style attribute through applyMonospaceToCode',
+              function () {
+                const out = applyMonospaceToCode(sanitizeExportHtml(
+                    `<code title="a style='background:url(http://x/)' b">t</code>`));
+                assert.doesNotMatch(out, /url\s*\(/i);
+                assert.doesNotMatch(out, /http:\/\/x/);
+              });
+
+          it('keeps ordinary attributes that contain a quote', function () {
+            const out = sanitizeExportHtml(
+                `<p alt="it's fine" title='a "q"'>`);
+            assert.match(out, /alt="it&#39;s fine"/);
+            assert.match(out, /title="a &quot;q&quot;"/);
+          });
+        });
+
+    // A later review: a `url()` call whose argument is only part of the
+    // declaration, a candidate-list attribute that was never enumerated as a
+    // subresource carrier, and presentation classes the font plugins emit.
+    describe('url() argument boundaries, candidate lists and presentation ' +
+        'classes', function () {
+      const mustNotSurviveUrlArgs: [string, string][] = [
+        // Only optional whitespace may sit between the closing quote and the
+        // ')'. Text after it belongs to the declaration, so the empty argument
+        // does not make the call safe.
+        ['empty quoted argument followed by a path',
+          '<style>body{background:url(""/../../lab-secret/marker.svg)}</style>'],
+        ['same with single quotes',
+          "<style>body{background:url(''/../../lab-secret/marker.svg)}</style>"],
+        ['CSS-escaped quotes around an empty argument',
+          '<style>a{background:\\75rl("\\22/../../lab-secret/x.png")}</style>'],
+        ['CSS-escaped closing paren ending the argument early',
+          '<style>a{background:\\75rl(\\29/../../lab-secret/x.png)}</style>'],
+        ['empty unquoted argument followed by a path',
+          '<style>a{background:url()/../../lab-secret/x.png)}</style>'],
+      ];
+
+      for (const [name, html] of mustNotSurviveUrlArgs) {
+        it(`drops the reference in: ${name}`, function () {
+          const out = sanitizeExportHtml(html);
+          assert.doesNotMatch(out, /lab-secret|relmarker2|fileserver/i);
+          assert.doesNotMatch(out, /url\s*\(/i);
+        });
+      }
+
+      it('keeps a well-formed url() call that ends at its closing paren',
+          function () {
+            const out = sanitizeExportHtml(
+                '<style>a{fill:url(#g)} b{background:url(/lab-secret/m.svg)}</style>');
+            assert.match(out, /url\(#g\)/);
+            assert.doesNotMatch(out, /lab-secret/);
+          });
+
+      // `imagesrcset` carries the same candidate list as `srcset`, so every
+      // candidate has to pass — a leading allowed one must not license the rest.
+      const mustNotSurviveCandidateLists: [string, string][] = [
+        ['imagesrcset with a local candidate behind an allowed one',
+          '<link rel="preload" as="image" imagesrcset="data:image/png;base64,AAAA 1x, ' +
+              '/lab-secret/x.png 2x">'],
+        ['imagesrcset with a remote candidate behind a fragment one',
+          '<link rel="preload" as="image" imagesrcset="#a 1x, http://evil.example/x.png 2x">'],
+        // Neither candidate looks like a path on its own, so only the
+        // per-candidate rule for this attribute can catch the second one.
+        ['imagesrcset with a bare relative candidate behind a fragment one',
+          '<link rel="preload" as="image" imagesrcset="#a 1x, relmarker2.png 2x">'],
+      ];
+
+      for (const [name, html] of mustNotSurviveCandidateLists) {
+        it(`drops the reference in: ${name}`, function () {
+          assert.doesNotMatch(
+              sanitizeExportHtml(html), /lab-secret|relmarker2|fileserver|evil\.example/);
+        });
+      }
+
+      it('keeps an imagesrcset whose candidates are all inline or internal',
+          function () {
+            const out = sanitizeExportHtml(
+                '<link rel="preload" as="image" ' +
+                'imagesrcset="data:image/png;base64,AAAA 1x, #a 2x">');
+            assert.match(out, /imagesrcset=/);
+          });
+
+      // A `data:` candidate written without a descriptor: the comma that ends
+      // it is only recognised when whitespace follows, so the text behind it
+      // lands in descriptor position. Whatever is there has to be a width or a
+      // height descriptor; anything else means the list was not read as a list
+      // and the whole attribute goes.
+      const mustNotSurviveDescriptorSlots: [string, string][] = [
+        ['srcset with a remote candidate in descriptor position',
+          '<img srcset="data:image/png;base64,AA, http://evil.example/x.png">'],
+        ['srcset with a local candidate in descriptor position',
+          '<img srcset="data:image/png;base64,AA, /lab-secret/x.png">'],
+        ['imagesrcset with a remote candidate in descriptor position',
+          '<link rel="preload" as="image" ' +
+              'imagesrcset="data:image/png;base64,AA, http://evil.example/x.png">'],
+        ['imagesrcset with a local candidate in descriptor position',
+          '<link rel="preload" as="image" ' +
+              'imagesrcset="data:image/png;base64,AA, /lab-secret/x.png">'],
+      ];
+
+      for (const [name, html] of mustNotSurviveDescriptorSlots) {
+        it(`drops the reference in: ${name}`, function () {
+          assert.doesNotMatch(
+              sanitizeExportHtml(html), /lab-secret|relmarker2|fileserver|evil\.example/);
+        });
+      }
+
+      it('keeps a data: payload whose own commas are not followed by whitespace',
+          function () {
+            const html = '<img srcset="data:image/png;base64,AAAA,BBBB 1x">';
+            assert.strictEqual(sanitizeExportHtml(html), html);
+          });
+
+      // The font plugins rewrite `data-font-size="14"` into
+      // `class="font-size:14"`. No converter dereferences a class or an id, so
+      // these have to survive even though the value reads as a scheme.
+      const keptPresentationClasses: [string, string][] = [
+        ['font-size:14', '<span class="font-size:14">t</span>'],
+        ['color:red', '<span class="color:red">t</span>'],
+        ['font-family:arial', '<span class="font-family:arial">t</span>'],
+      ];
+
+      for (const [name, html] of keptPresentationClasses) {
+        it(`keeps the presentation class ${name}`, function () {
+          assert.strictEqual(sanitizeExportHtml(html), html);
+        });
+      }
+
+      it('keeps an id and still escapes a presentation class', function () {
+        assert.strictEqual(
+            sanitizeExportHtml('<div id="a:b">t</div>'), '<div id="a:b">t</div>');
+        const out = sanitizeExportHtml(`<span class="a'b">t</span>`);
+        assert.match(out, /class="a&#39;b"/);
+      });
     });
   });
 
