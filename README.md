@@ -360,6 +360,26 @@ send pull request to each plugin individually.
 
 Visit the **[FAQ](https://github.com/ether/etherpad/wiki/FAQ)**.
 
+## Sponsors
+
+This section lists paid adverts. A company appears here only if it donates to
+the Etherpad Foundation through [GitHub Sponsors](https://github.com/sponsors/ether),
+and every listing is an advert for a third party that the maintainers have
+agreed to. A listing is a commercial relationship, and being listed here is
+effectively an endorsement of the company; it does not make the company a
+partner of the project.
+
+To become a sponsor: [sponsor the Etherpad Foundation](https://github.com/sponsors/ether).
+Listings start at $5 a month and must be agreed with the maintainers first. Your
+sponsorship has to be public on GitHub, because a scheduled check reads it from
+there. If a listed company stops sponsoring, its listing is removed within
+30 days.
+
+There are no listings yet.
+
+<!-- sponsors:start -->
+<!-- sponsors:end -->
+
 ## Get in touch
 
 The official channel for contacting the development team is via the [GitHub
