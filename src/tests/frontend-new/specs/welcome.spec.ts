@@ -1,4 +1,5 @@
 import {type Page, type Route, test, expect} from '@playwright/test';
+import {goToNewPad} from '../helper/padHelper';
 
 // English text of index.sessionTransferError. The error elements are
 // localized via data-l10n-id; server-supplied error strings must never be
@@ -363,7 +364,14 @@ test.describe('Session Transfer Functionality', () => {
           {name: 'token', value, domain: 'localhost', path: '/'},
         ]);
       };
-      await setAuthorCookie('transfer-source-author');
+      // POST /tokenTransfer only transfers an author token the server knows
+      // about, so the source device opens a pad first: that mints its author
+      // token cookie and registers it with the author database.
+      await goToNewPad(page);
+      const sourceToken = (await context.cookies())
+          .find((c) => c.name === 'token' && c.domain.includes('localhost'))?.value;
+      expect(sourceToken).toBeTruthy();
+      await page.goto('http://localhost:9001/');
 
       await openSettingsDialog(page);
       const createdResponse = page.waitForResponse(
@@ -374,8 +382,9 @@ test.describe('Session Transfer Functionality', () => {
       const {id} = await created.json() as {id: string};
       expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
-      // Until the code is redeemed this device keeps its own author.
-      await setAuthorCookie('receiving-device-author');
+      // Until the code is redeemed this device keeps its own author. Any
+      // token in the canonical format works here; it need not be known yet.
+      await setAuthorCookie('t.cmVjZWl2aW5nRGV2aWNlQXV0aG9y');
 
       // The dialog is still open, so switch straight to the receive tab.
       await page.locator('#button-bar button[data-l10n-id="index.receiveSessionTitle"]').click();
@@ -398,7 +407,7 @@ test.describe('Session Transfer Functionality', () => {
       // The redeemed author is the one the code was created from.
       const token = (await context.cookies())
           .find((c) => c.name === 'token' && c.domain.includes('localhost'));
-      expect(token?.value).toBe('transfer-source-author');
+      expect(token?.value).toBe(sourceToken);
     });
   });
 

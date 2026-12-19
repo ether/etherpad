@@ -37,10 +37,15 @@ const tokenTransferKey = (id: string) => `${TOKEN_TRANSFER_KEY_PREFIX}${id}`;
 const TRANSFER_TTL_MS = 5 * 60 * 1000;
 
 // Real pad preferences are a few hundred bytes of JSON. A record is allowed
-// at most this much canonical JSON text; anything larger is dropped instead
-// of being stored, so an oversized preference blob can neither bloat the
-// database nor push the request body towards the express.json() limit.
-const MAX_PREFS_CHARS = 4 * 1024;
+// at most this many UTF-8 bytes of canonical JSON; anything larger is dropped
+// instead of being stored, so an oversized preference blob can neither bloat
+// the database nor push the request body towards the express.json() limit.
+// Measured in bytes rather than characters: a multi-byte character counts for
+// what it costs on the wire and in the database.
+const MAX_PREFS_BYTES = 4 * 1024;
+
+// Size of a preferences string as it would be stored (canonical JSON text).
+const prefsByteLength = (prefs: string): number => Buffer.byteLength(prefs, 'utf8');
 
 // Expired records are removed by a background sweep. A sweep reads the
 // transfer keys, so it runs rarely and never inside a request: an expired
@@ -56,8 +61,12 @@ const FIRST_SWEEP_DELAY_MS = 5 * 1000;
 const SWEEP_PAGE_SIZE = 500;
 
 // Upper bound on a single run. When it is reached the run stops and the next
-// scheduled one continues; the database state advances either way.
+// scheduled one continues from here.
 const SWEEP_MAX_RUNTIME_MS = 60 * 1000;
+
+// Position a run stopped at, so the next run continues instead of scanning the
+// same keys again. Reset once a run reaches the end of the keyspace.
+let sweepCursor: string | undefined;
 
 // A transfer code is redeemed by the welcome page only: a POST carrying
 // SESSION_TRANSFER_HEADER, sent from Etherpad's own page. Any other request is
@@ -145,17 +154,18 @@ const isExpired = (record: any, now: number): boolean => {
  *
  * Returns the number of removed records. The transfer keys are read in
  * fixed-size pages, so neither the memory nor the work of one run grows with
- * the size of the rest of the database.
+ * the size of the rest of the database. A run that stops on the runtime budget
+ * keeps its position and the next one continues there; once a pass reaches the
+ * end of the keyspace the scan starts over.
  */
 export const removeExpiredTokenTransfers = async (): Promise<number> => {
   const now = Date.now();
   const startMs = Date.now();
   let removed = 0;
   let scanned = 0;
-  let live = 0;
-  let after: string | undefined;
+  // Continue where a previous run stopped; undefined means from the beginning.
+  let after: string | undefined = sweepCursor;
   let budgetExhausted = false;
-  let cursorAborted = false;
   // eslint-disable-next-line no-constant-condition
   while (true) {
     const page: string[] = await db.findKeysPaged(
@@ -163,14 +173,19 @@ export const removeExpiredTokenTransfers = async (): Promise<number> => {
           limit: SWEEP_PAGE_SIZE,
           ...(after != null ? {after} : {}),
         });
-    if (!page || page.length === 0) break;
+    if (!page || page.length === 0) {
+      // The end of the keyspace was reached: the next run starts over.
+      sweepCursor = undefined;
+      break;
+    }
     // Defensive: `after` is exclusive, so the first key of the next page must
     // be strictly greater than the cursor. Otherwise stop instead of looping.
     if (after != null && page[0] <= after) {
       logger.error(
           `token transfer cleanup: paged cursor did not advance ` +
           `(after=${after}, page[0]=${page[0]}); aborting this run`);
-      cursorAborted = true;
+      // Keep the cursor so the next run retries from the same position.
+      sweepCursor = after;
       break;
     }
     for (const key of page) {
@@ -181,9 +196,6 @@ export const removeExpiredTokenTransfers = async (): Promise<number> => {
       if (isExpired(record, now)) {
         await db.remove(key);
         removed++;
-      } else {
-        // Still within its TTL: it has to be looked at again later.
-        live++;
       }
     }
     after = page[page.length - 1];
@@ -195,30 +207,19 @@ export const removeExpiredTokenTransfers = async (): Promise<number> => {
     await new Promise((resolve) => setImmediate(resolve));
   }
   if (budgetExhausted) {
+    // Keep the position so the next run continues here instead of scanning
+    // the same keys again.
+    sweepCursor = after;
     logger.warn(
         `token transfer cleanup: hit ${SWEEP_MAX_RUNTIME_MS}ms budget after ` +
         `scanning ${scanned} keys (${removed} removed); the next run continues`);
   }
-  // A run only counts as complete when it read every page: stopping on the
-  // budget or on a stuck cursor leaves records behind that a later run has to
-  // pick up (see sweepIsPending()).
-  lastRunCompleted = !budgetExhausted && !cursorAborted;
-  lastLiveRecordsSeen = live;
   return removed;
 };
 
 // Only ever one sweep at a time: against a slow database overlapping runs
 // would pile up. Callers get 0 back when a run is already under way.
 let sweepRunning = false;
-// Whether the most recent run read every page (false when it stopped on the
-// runtime budget, on a stuck cursor or failed).
-let lastRunCompleted = false;
-// Start time of the most recent run that read every page.
-let lastCompleteRunStartAt = 0;
-// How many records that complete run found still within their TTL.
-let lastLiveRecordsSeen = 0;
-// When a transfer record was created most recently.
-let lastRecordAt = 0;
 
 /**
  * Runs one sweep unless one is already running. Failures are logged and
@@ -227,56 +228,19 @@ let lastRecordAt = 0;
 export const sweepExpiredTokenTransfers = async (): Promise<number> => {
   if (sweepRunning) return 0;
   sweepRunning = true;
-  const startedAt = Date.now();
   try {
     const removed = await removeExpiredTokenTransfers();
-    // Remember when the run started, not when it ended: a record created
-    // during the run must not look older than the run that follows it.
-    if (lastRunCompleted) lastCompleteRunStartAt = startedAt;
     if (removed > 0) {
       logger.info(`token transfer cleanup: removed ${removed} expired records`);
     }
     return removed;
   } catch (err) {
     logger.warn('token transfer cleanup failed', err);
-    lastRunCompleted = false;
     return 0;
   } finally {
     sweepRunning = false;
   }
 };
-
-/**
- * Whether a scheduled run has something to do. Exported so the rule can be
- * checked directly.
- *
- * Skipping is only safe when the previous run read every page, kept nothing
- * that was still within its TTL, and was not followed by a new record: such a
- * run has removed everything that existed then. Anything else needs another
- * look, because a record it kept may have expired since.
- */
-export const sweepIsPending = (state: {
-  lastRunCompleted: boolean;
-  lastCompleteRunStartAt: number;
-  lastRecordAt: number;
-  liveRecordsSeen?: number;
-}): boolean => {
-  // An incomplete run left records behind, or no complete run happened yet.
-  if (!state.lastRunCompleted || state.lastCompleteRunStartAt === 0) return true;
-  // The last complete run kept records that were still within their TTL; they
-  // may have expired since, so look again.
-  if ((state.liveRecordsSeen ?? 0) > 0) return true;
-  // Nothing was left: skip unless a record appeared after that run started.
-  return state.lastRecordAt > state.lastCompleteRunStartAt;
-};
-
-// The same decision for the live scheduler state.
-export const sweepIsNeeded = (): boolean => sweepIsPending({
-  lastRunCompleted,
-  lastCompleteRunStartAt,
-  lastRecordAt,
-  liveRecordsSeen: lastLiveRecordsSeen,
-});
 
 let sweepTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -284,17 +248,19 @@ let sweepTimer: ReturnType<typeof setTimeout> | null = null;
 // it never holds the event loop open.
 const scheduleSweep = (delay: number): void => {
   sweepTimer = setTimeout(async () => {
+    // No timer is pending any more while this run is under way.
+    sweepTimer = null;
     // The database is closed during shutdown; there is nothing left to clean.
     if (db.db == null) return;
-    // Skip the scan only when the previous run proved there is nothing left
-    // to remove (see sweepIsPending()).
-    if (sweepIsNeeded()) {
-      await sweepExpiredTokenTransfers();
-    }
+    await sweepExpiredTokenTransfers();
     scheduleSweep(SWEEP_INTERVAL_MS);
   }, delay);
   sweepTimer.unref?.();
 };
+
+// Whether a run is scheduled. Exported so the start/stop behaviour can be
+// checked directly.
+export const isSweepScheduled = (): boolean => sweepTimer != null;
 
 // Started once per process, no matter how many express apps register the hook.
 export const startExpirySweep = (): void => {
@@ -306,6 +272,12 @@ export const stopExpirySweep = (): void => {
   if (sweepTimer == null) return;
   clearTimeout(sweepTimer);
   sweepTimer = null;
+};
+
+// Registered as a `shutdown` hook (see ep.json): the chain must not keep a
+// timer alive past shutdown, and a later start schedules it again.
+export const shutdown = async (): Promise<void> => {
+  stopExpirySweep();
 };
 
 export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => {
@@ -363,12 +335,13 @@ export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => 
     const cookieCandidates = [prefsCookieName(secure), prefsCookieName(!secure)]
         .flatMap((name) => [`${cp}${name}`, name])
         .map((name) => req.cookies?.[name]);
-    const prefs = [...cookieCandidates, body.prefsHttp]
+    // The first candidate that is non-empty AND fits the cap wins, so an
+    // oversized cookie does not hide a smaller valid one further down.
+    // Preferences that do not fit are dropped rather than stored: the
+    // transfer still happens, just without those preferences.
+    const storedPrefs = [...cookieCandidates, body.prefsHttp]
         .map(normalizePrefs)
-        .find((v) => v !== '') || '';
-    // Preferences larger than MAX_PREFS_CHARS are dropped rather than stored:
-    // the transfer still happens, just without those preferences.
-    const storedPrefs = prefs.length <= MAX_PREFS_CHARS ? prefs : '';
+        .find((v) => v !== '' && prefsByteLength(v) <= MAX_PREFS_BYTES) ?? '';
 
     const id = crypto.randomUUID();
     const token: TokenTransferRequest = {
@@ -378,8 +351,6 @@ export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => 
     };
 
     await db.set(tokenTransferKey(id), token);
-    // Lets the background sweep tell that something changed since it last ran.
-    lastRecordAt = Date.now();
     res.send({id});
   })
 

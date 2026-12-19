@@ -39,6 +39,10 @@ describe(__filename, function () {
   const recordKeys = async (): Promise<string[]> =>
       (await db.findKeys('tokenTransfer::*', null)) as string[];
 
+  // Matches MAX_PREFS_BYTES in node/hooks/express/tokenTransfer.ts. Kept as a
+  // local constant so a change there shows up as a failing expectation here.
+  const MAX_PREFS_BYTES = 4 * 1024;
+
   describe('the author token must be a known author', function () {
     it('accepts a token the author database knows about', async function () {
       const token = validToken('known');
@@ -107,14 +111,12 @@ describe(__filename, function () {
   });
 
   describe('stored preferences are capped', function () {
-    const MAX_PREFS_CHARS = 4 * 1024;
-
     it('drops preferences larger than the cap but keeps the transfer working',
         async function () {
           const token = validToken('bigPrefs');
           await plantAuthor(token);
           // Canonical JSON well above the cap.
-          const big = JSON.stringify({blob: 'x'.repeat(MAX_PREFS_CHARS + 1)});
+          const big = JSON.stringify({blob: 'x'.repeat(MAX_PREFS_BYTES + 1)});
           const res = await agent.post('/tokenTransfer')
               .set('Cookie', authorCookie(token))
               .send({prefsHttp: big})
@@ -281,155 +283,176 @@ describe(__filename, function () {
   // Matches SWEEP_MAX_RUNTIME_MS in node/hooks/express/tokenTransfer.ts.
   const SWEEP_MAX_RUNTIME_MS = 60 * 1000;
 
-  describe('when a scheduled run may be skipped', function () {
+  // Serves the transfer keys in fixed-size pages instead of all at once, and
+  // remembers the cursor each call was asked for.
+  const pageKeys = async (pageSize: number) => {
+    const realFindKeysPaged = db.findKeysPaged;
+    const cursors: Array<string | undefined> = [];
+    let calls = 0;
+    db.findKeysPaged = async (pattern: string, op: any, opts: any) => {
+      calls++;
+      cursors.push(opts?.after);
+      const all = ((await realFindKeysPaged(pattern, null, {limit: 1000})) as string[])
+          .sort();
+      const after = opts?.after;
+      return all.filter((k) => after == null ? true : k > after).slice(0, pageSize);
+    };
+    return {
+      cursors,
+      get calls() { return calls; },
+      restore: () => { db.findKeysPaged = realFindKeysPaged; },
+    };
+  };
+
+  const clearRecords = async () => {
+    for (const key of await recordKeys()) await db.remove(key);
+  };
+
+  describe('stored preferences are capped in bytes', function () {
+    it('drops multi-byte preferences that are larger than the cap',
+        async function () {
+          const token = validToken('multiBytePrefs');
+          await plantAuthor(token);
+          // Short as characters, well over the cap as UTF-8 bytes.
+          const prefs = JSON.stringify({blob: '\u00e9'.repeat(MAX_PREFS_BYTES / 2)});
+          assert.ok(prefs.length <= MAX_PREFS_BYTES,
+              'the fixture must stay under the cap as characters');
+          assert.ok(Buffer.byteLength(prefs, 'utf8') > MAX_PREFS_BYTES,
+              'the fixture must be over the cap as bytes');
+          const res = await agent.post('/tokenTransfer')
+              .set('Cookie', authorCookie(token))
+              .send({prefsHttp: prefs})
+              .expect(200);
+          const record = await db.get(`tokenTransfer::${res.body.id}`);
+          assert.equal(record.prefsHttp, '');
+
+          // The code is still redeemable; only the preferences are gone.
+          const redeemed = await agent.post(`/tokenTransfer/${res.body.id}`)
+              .set(tokenTransfer.SESSION_TRANSFER_HEADER, '1')
+              .expect(200);
+          assert.equal(redeemed.body.prefsHttp, '');
+        });
+
+    it('keeps multi-byte preferences that fit in the cap', async function () {
+      const token = validToken('smallMultiByte');
+      await plantAuthor(token);
+      const prefs = JSON.stringify({theme: 'd\u00fcnfark', note: '\u4f60\u597d'});
+      const res = await agent.post('/tokenTransfer')
+          .set('Cookie', authorCookie(token))
+          .send({prefsHttp: prefs})
+          .expect(200);
+      const record = await db.get(`tokenTransfer::${res.body.id}`);
+      assert.equal(record.prefsHttp, prefs);
+    });
+
+    it('takes the first candidate that fits instead of the first one present',
+        async function () {
+          const token = validToken('oversizedCookie');
+          await plantAuthor(token);
+          // An oversized preferences cookie plus a small one in the body: the
+          // cookie comes first, so it must not hide the smaller value.
+          const oversized = JSON.stringify({blob: 'x'.repeat(MAX_PREFS_BYTES)});
+          const small = JSON.stringify({theme: 'light'});
+          const res = await agent.post('/tokenTransfer')
+              .set('Cookie', `${authorCookie(token)}; ${cookiePrefix()}prefsHttp=${oversized}`)
+              .send({prefsHttp: small})
+              .expect(200);
+          const record = await db.get(`tokenTransfer::${res.body.id}`);
+          assert.equal(record.prefsHttp, small);
+        });
+  });
+
+  describe('a run that stops early continues where it stopped', function () {
+    before(function () { tokenTransfer.stopExpirySweep(); });
+    after(async function () {
+      await clearRecords();
+      tokenTransfer.startExpirySweep();
+    });
+
+    it('picks up the cursor of a run that hit the runtime budget',
+        async function () {
+          this.timeout(20000);
+          await clearRecords();
+          const stamp = Date.now();
+          const ids = [1, 2, 3, 4, 5].map((i) => `budget-${stamp}-${i}`);
+          const expiredAt = stamp - TRANSFER_TTL_MS - 1000;
+          for (const id of ids) {
+            await db.set(`tokenTransfer::${id}`,
+                {token: 't.budget', prefsHttp: '', createdAt: expiredAt});
+          }
+          const paged = await pageKeys(2);
+          let firstRunRemoved = 0;
+          try {
+            // Every clock reading jumps well past the per-run budget, so the
+            // run stops after its first page instead of finishing.
+            const realNow = Date.now;
+            const base = realNow();
+            let calls = 0;
+            Date.now = (() => {
+              calls++;
+              return base + calls * (SWEEP_MAX_RUNTIME_MS + 10_000);
+            }) as typeof Date.now;
+            try {
+              firstRunRemoved = await tokenTransfer.removeExpiredTokenTransfers();
+            } finally {
+              Date.now = realNow;
+            }
+          } finally {
+            paged.restore();
+          }
+          assert.equal(firstRunRemoved, 2,
+              'only the first page may be handled by the interrupted run');
+          for (const id of ids.slice(2)) {
+            assert.ok((await db.get(`tokenTransfer::${id}`)) != null,
+                'expected the rest to be left for the next run');
+          }
+
+          // The next run continues from the position the interrupted one kept.
+          const second = await pageKeys(2);
+          let secondRemoved = 0;
+          try {
+            secondRemoved = await tokenTransfer.removeExpiredTokenTransfers();
+          } finally {
+            second.restore();
+          }
+          assert.equal(second.cursors[0], `tokenTransfer::${ids[1]}`,
+              'the next run must continue at the saved position');
+          assert.equal(secondRemoved, 3, 'the rest is removed by the next run');
+          for (const id of ids) {
+            assert.ok((await db.get(`tokenTransfer::${id}`)) == null,
+                'expected every expired record to be gone');
+          }
+
+          // A pass that reached the end is followed by a run from the start.
+          const third = await pageKeys(2);
+          try {
+            await tokenTransfer.removeExpiredTokenTransfers();
+          } finally {
+            third.restore();
+          }
+          assert.equal(third.cursors[0], undefined,
+              'after a complete pass the scan starts from the beginning');
+        });
+  });
+
+  describe('the background chain', function () {
     before(function () { tokenTransfer.stopExpirySweep(); });
     after(function () { tokenTransfer.startExpirySweep(); });
 
-    // Runs Date.now() shifted by `offsetMs` for the duration of `fn`.
-    const shiftClock = async (offsetMs: number, fn: () => Promise<void>) => {
-      const realNow = Date.now;
-      Date.now = (() => realNow() + offsetMs) as typeof Date.now;
-      try {
-        await fn();
-      } finally {
-        Date.now = realNow;
-      }
-    };
-
-    const clearRecords = async () => {
-      for (const key of await recordKeys()) await db.remove(key);
-    };
-
-    it('is skipped only once a complete run found nothing left to remove',
-        function () {
-          const t = 1_000_000;
-          const pending = tokenTransfer.sweepIsPending;
-          // Nothing has run yet.
-          assert.equal(
-              pending({lastRunCompleted: false, lastCompleteRunStartAt: 0, lastRecordAt: t}),
-              true, 'the first run must happen');
-          // A run that stopped early (runtime budget, stuck cursor, failure)
-          // leaves work behind and must be followed up, however old the
-          // records are.
-          assert.equal(
-              pending({
-                lastRunCompleted: false,
-                lastCompleteRunStartAt: t + TRANSFER_TTL_MS * 10,
-                lastRecordAt: 0,
-              }),
-              true, 'an incomplete run must be followed up');
-          // A complete run that kept a record which was still within its TTL.
-          assert.equal(
-              pending({
-                lastRunCompleted: true,
-                lastCompleteRunStartAt: t + 1000,
-                lastRecordAt: t,
-                liveRecordsSeen: 1,
-              }),
-              true, 'a kept record may expire before the next run');
-          // ... and the schedule right after it must not skip either.
-          assert.equal(
-              pending({
-                lastRunCompleted: true,
-                lastCompleteRunStartAt: t + 1000,
-                lastRecordAt: t,
-                liveRecordsSeen: 1,
-              }),
-              true, 'the following schedule must look again');
-          // A complete run that found nothing and was not followed by a new
-          // record: there is nothing to remove.
-          assert.equal(
-              pending({
-                lastRunCompleted: true,
-                lastCompleteRunStartAt: t + TRANSFER_TTL_MS + 1,
-                lastRecordAt: t,
-                liveRecordsSeen: 0,
-              }),
-              false, 'nothing is left to remove');
-          // A record created after that run started.
-          assert.equal(
-              pending({
-                lastRunCompleted: true,
-                lastCompleteRunStartAt: t,
-                lastRecordAt: t + 1,
-                liveRecordsSeen: 0,
-              }),
-              true, 'a newer record has to be looked at');
-        });
-
-    it('looks again until a record that outlived a run is removed',
+    it('is stopped by the shutdown hook and started again afterwards',
         async function () {
-          this.timeout(20000);
-          await clearRecords();
-          const token = validToken('lateExpire');
-          await plantAuthor(token);
-          const res = await agent.post('/tokenTransfer')
-              .set('Cookie', authorCookie(token))
-              .send({})
-              .expect(200);
-          const key = `tokenTransfer::${res.body.id}`;
-
-          // First run: the record is well within its TTL, so it is kept.
-          await tokenTransfer.sweepExpiredTokenTransfers();
-          assert.ok((await db.get(key)) != null, 'expected the record to be kept');
-          assert.equal(tokenTransfer.sweepIsNeeded(), true,
-              'a record that was still unexpired must be looked at again');
-
-          // Later, once the TTL has passed: the record goes away and from then
-          // on there is nothing left to do.
-          await shiftClock(TRANSFER_TTL_MS + 1000, async () => {
-            await tokenTransfer.sweepExpiredTokenTransfers();
-          });
-          assert.ok((await db.get(key)) == null,
-              'expected the record to be removed once it expired');
-          assert.equal(tokenTransfer.sweepIsNeeded(), false,
-              'nothing is left to remove afterwards');
+          tokenTransfer.startExpirySweep();
+          assert.equal(tokenTransfer.isSweepScheduled(), true,
+              'expected a run to be scheduled');
+          await tokenTransfer.shutdown('shutdown', {});
+          assert.equal(tokenTransfer.isSweepScheduled(), false,
+              'shutdown must not leave a run scheduled');
+          tokenTransfer.startExpirySweep();
+          assert.equal(tokenTransfer.isSweepScheduled(), true,
+              'starting again must schedule a run');
+          tokenTransfer.stopExpirySweep();
+          assert.equal(tokenTransfer.isSweepScheduled(), false);
         });
-
-    it('keeps looking after a run that hit the runtime budget',
-        async function () {
-          this.timeout(20000);
-          await clearRecords();
-          const id = `budget-${Date.now()}`;
-          await db.set(`tokenTransfer::${id}`,
-              {token: 't.budget', prefsHttp: '', createdAt: Date.now()});
-          // Make every clock reading jump well past the per-run budget, so the
-          // run stops after its first page instead of finishing.
-          const realNow = Date.now;
-          const base = realNow();
-          let calls = 0;
-          Date.now = (() => {
-            calls++;
-            return base + calls * (SWEEP_MAX_RUNTIME_MS + 10_000);
-          }) as typeof Date.now;
-          try {
-            await tokenTransfer.sweepExpiredTokenTransfers();
-          } finally {
-            Date.now = realNow;
-          }
-          assert.equal(tokenTransfer.sweepIsNeeded(), true,
-              'a run stopped on its budget must be continued');
-          await db.remove(`tokenTransfer::${id}`);
-        });
-
-    it('keeps looking after a run that failed', async function () {
-      this.timeout(20000);
-      await clearRecords();
-      await db.set(`tokenTransfer::failing-${Date.now()}`,
-          {token: 't.failing', prefsHttp: '', createdAt: Date.now()});
-      const realGet = db.get;
-      db.get = async (...args: any[]) => {
-        throw new Error('database unavailable');
-      };
-      try {
-        await tokenTransfer.sweepExpiredTokenTransfers();
-      } finally {
-        db.get = realGet;
-      }
-      assert.equal(tokenTransfer.sweepIsNeeded(), true,
-          'a failed run must be retried');
-      await clearRecords();
-    });
   });
 
   describe('rate limiting', function () {
