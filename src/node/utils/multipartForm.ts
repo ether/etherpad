@@ -119,6 +119,74 @@ const failParse = (form: any, err: any): void => {
   }
 };
 
+// Upper bound for how long the rest of a rejected request body may be read.
+// A client that never finishes its body must not hold the answer back forever;
+// afterwards the connection is dropped instead.
+const DRAIN_TIMEOUT_MS = 30 * 1000;
+
+/**
+ * Reads and discards whatever is left of a request body.
+ *
+ * A request that is refused early (over the size cap, an unsupported media
+ * type, a file part) would otherwise be answered while the client is still
+ * sending. Closing such a connection leaves unread bytes in flight, which some
+ * platforms turn into a reset: the client then never sees the status code at
+ * all, although the server did refuse the request. Draining first means every
+ * byte is accounted for before the answer goes out.
+ *
+ * Nothing is buffered and nothing is written to disk here: the bytes are read
+ * off the socket and thrown away. The parser is made to hold on to nothing
+ * either, so no data reaches it after the rejection.
+ */
+export const drainRequest = async (req: any, form?: any, err?: any): Promise<void> => {
+  if (!req || typeof req.on !== 'function') return;
+  // Already finished or gone: there is nothing left to read.
+  if (req.readableEnded || req.destroyed) return;
+
+  // Make sure the parser keeps nothing: once it holds an error it drops every
+  // byte it is handed instead of parsing or storing it.
+  if (form && !form.error && err !== undefined) failParse(form, err);
+
+  // The connection is not reused after a refused request.
+  try {
+    const res = req.res;
+    if (res && typeof res.setHeader === 'function' && !res.headersSent) {
+      res.setHeader('Connection', 'close');
+    }
+  } catch (headerError) {
+    // Answering without the header still works.
+  }
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      try {
+        req.destroy?.();
+      } catch (destroyError) {
+        // Nothing more can be done about this connection.
+      }
+      done();
+    }, DRAIN_TIMEOUT_MS);
+    req.once('end', done);
+    req.once('close', done);
+    req.once('error', done);
+    req.once('aborted', done);
+    try {
+      // Resuming puts the stream into flowing mode: every chunk is read and
+      // discarded by whoever has no use for it.
+      req.resume();
+    } catch (resumeError) {
+      done();
+    }
+  });
+};
+
 /**
  * Stops a part from taking the parse down with it.
  *
@@ -190,40 +258,45 @@ export const parseFieldsOnly = async (
   const maxFieldsSize = options.maxFieldsSize ??
       Math.max(FORMIDABLE_DEFAULT_MAX_FIELDS_SIZE, maxBodyBytes);
 
-  // An oversized body is refused before any of it is read. The stream is kept
-  // draining so the client can finish writing and still receives the answer
-  // instead of a broken connection.
-  const contentLength = declaredContentLength(req);
-  if (contentLength !== null && contentLength > maxBodyBytes) {
-    try {
-      req.resume();
-    } catch (err) {
-      // The stream is already gone; nothing left to drain.
+  let form: any = null;
+  try {
+    // An oversized body is refused before any of it is read. What is left of it
+    // is still drained first, so the client receives the answer instead of a
+    // reset connection.
+    const contentLength = declaredContentLength(req);
+    if (contentLength !== null && contentLength > maxBodyBytes) {
+      await drainRequest(req);
+      throw tooLargeError();
     }
-    throw tooLargeError();
+
+    const formOptions: any = {
+      ...NO_FILE_UPLOAD_OPTIONS,
+      fileWriteStreamHandler: discardFileWriteStream,
+      // Restricting the plugins keeps formidable from picking a parser for
+      // media types these endpoints do not accept: it then answers "no parser
+      // found" (415) without reading the body.
+      enabledPlugins: [querystringPlugin, multipartPlugin],
+    };
+    formOptions.maxFieldsSize = maxFieldsSize;
+    form = new IncomingForm(formOptions);
+    guardPartHandling(form);
+
+    // The Content-Length header may be missing or wrong, so the cap is enforced
+    // again while the body arrives. Failing the parse through the form itself
+    // makes form.parse() reject and closes whatever the parser holds.
+    form.on('progress', (bytesReceived: number) => {
+      if (bytesReceived > maxBodyBytes) (form as any)._error(tooLargeError());
+    });
+
+    const [fields] = await form.parse(req);
+    return fields;
+  } catch (err) {
+    // A refused request is answered only once the rest of its body has been
+    // read and discarded, so the client sees the status code rather than a
+    // broken connection. Nothing of it is kept.
+    await drainRequest(req, form, err);
+    throw err;
   }
-
-  const formOptions: any = {
-    ...NO_FILE_UPLOAD_OPTIONS,
-    fileWriteStreamHandler: discardFileWriteStream,
-    // Restricting the plugins keeps formidable from picking a parser for media
-    // types these endpoints do not accept: it then answers "no parser found"
-    // (415) without reading the body.
-    enabledPlugins: [querystringPlugin, multipartPlugin],
-  };
-  formOptions.maxFieldsSize = maxFieldsSize;
-  const form = new IncomingForm(formOptions);
-  guardPartHandling(form);
-
-  // The Content-Length header may be missing or wrong, so the cap is enforced
-  // again while the body arrives. Failing the parse through the form itself
-  // makes form.parse() reject and closes whatever the parser holds.
-  form.on('progress', (bytesReceived: number) => {
-    if (bytesReceived > maxBodyBytes) (form as any)._error(tooLargeError());
-  });
-
-  const [fields] = await form.parse(req);
-  return fields;
 };
 
 /**

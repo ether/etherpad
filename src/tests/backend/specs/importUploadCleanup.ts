@@ -15,6 +15,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const common = require('../common');
+const settings = require('../../../node/utils/Settings');
 const padManager = require('../../../node/db/PadManager');
 
 const BOUNDARY = '----EtherpadImportBoundary2c9e51';
@@ -204,6 +205,61 @@ describe(__filename, function () {
     assert.ok([200, 400].includes(res.status), `unexpected status ${res.status}`);
     assert.equal(leaked.length, 0,
         `the request left files in the upload directory: ${describeLeaks(leaked)}`);
+  });
+
+  // An upload that is refused while it is still arriving leaves its stream open
+  // at the moment the cleanup runs. Only a closed stream may be removed: an
+  // unlink that races with the stream that is still creating the file can leave
+  // the file behind.
+  describe('an upload that fails halfway', () => {
+    let savedMaxFileSize: number;
+
+    before(function () {
+      savedMaxFileSize = settings.importMaxFileSize;
+    });
+
+    after(function () {
+      settings.importMaxFileSize = savedMaxFileSize;
+    });
+
+    it('leaves nothing behind when the file part is over the size limit',
+        async function () {
+      settings.importMaxFileSize = 64 * 1024;
+      const {res, leaked} = await postImport([
+        {name: 'file', filename: 'tooLarge.txt', content: payloadOf(512 * 1024)},
+      ]);
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      // Refused because of its size, whatever limit of it was reached first.
+      assert.ok(['maxFileSize', 'uploadFailed'].includes(res.body.message),
+          JSON.stringify(res.body));
+      assert.equal(leaked.length, 0,
+          `the request left files in the upload directory: ${describeLeaks(leaked)}`);
+    });
+
+    it('leaves nothing behind when the upload is cut off mid-stream',
+        async function () {
+      settings.importMaxFileSize = 64 * 1024;
+      const padID = `importCutOffPad${Date.now()}_${padCounter++}`;
+      const before = listTmpFileNames();
+      const startedAtMs = Date.now() - 2000;
+      // A body that stops in the middle of the file part: the parser never sees
+      // the end of the upload, so its stream is closed by the abort instead.
+      const res = await agent.post(`/p/${encodeURIComponent(padID)}/import`)
+          .set('Authorization', token)
+          .set('Content-Type', `multipart/form-data; boundary=${BOUNDARY}`)
+          .send(multipartBody([
+            {name: 'file', filename: 'cutOff.txt', content: payloadOf(200 * 1024)},
+          ]).subarray(0, 8 * 1024))
+          .timeout(30000)
+          .catch((err: any) => err);
+      assert.ok(res == null || [200, 400].includes(res.status),
+          `unexpected status ${res && res.status}`);
+      await sleep(300);
+      const leaked = ourFilesSince(before, startedAtMs);
+      removeFiles(leaked);
+      assert.equal(leaked.length, 0,
+          `the request left files in the upload directory: ${describeLeaks(leaked)}`);
+    });
   });
 
   it('still imports the text of the uploaded file', async function () {

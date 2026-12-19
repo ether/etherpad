@@ -28,7 +28,7 @@ import {promises as fs} from 'fs';
 import path from 'path';
 import settings from '../utils/Settings';
 const {Formidable, errors: formidableErrors} = require('formidable');
-import {guardPartHandling} from '../utils/multipartForm';
+import {drainRequest, guardPartHandling} from '../utils/multipartForm';
 import os from 'os';
 const importHtml = require('../utils/ImportHtml');
 const importEtherpad = require('../utils/ImportEtherpad');
@@ -58,39 +58,83 @@ const rm = async (path: string) => {
   }
 };
 
-// Same, but never throws: used to clean up after a request that already failed.
-const rmQuietly = async (path: string) => {
-  try {
-    await fs.unlink(path);
-  } catch (err:any) {
-    // The file was never written or is already gone.
+// How long to wait before removing a file whose removal was refused because
+// something may still hold it open.
+const REMOVE_RETRY_DELAY_MS = 50;
+
+/**
+ * Removes a temporary upload, never throwing.
+ *
+ * A refusal that says the file is busy or locked (Windows keeps a descriptor
+ * alive a little longer than the close that follows it) is retried once after a
+ * short delay; a missing file means it is gone either way. Anything else is
+ * worth a warning, because such a file stays behind until somebody notices.
+ */
+const rmQuietly = async (filepath: string) => {
+  const warn = (err: any) => {
+    logger.warn(`Could not remove the temporary upload ${filepath}: ${err?.message ?? err}`);
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await fs.unlink(filepath);
+      return;
+    } catch (err:any) {
+      if (err?.code === 'ENOENT') return;
+      const retryable = err?.code === 'EBUSY' || err?.code === 'EPERM' ||
+          err?.code === 'EACCES' || err?.code === 'ESTALE';
+      if (!retryable) return warn(err);
+      if (attempt === 1) return warn(err);
+      await new Promise((resolve) => setTimeout(resolve, REMOVE_RETRY_DELAY_MS));
+    }
   }
 };
+
+// Upper bound for waiting for a stream to close. Cleanup must never hang, so
+// the stream is destroyed and the wait ends even if it does not close itself.
+const CLOSE_TIMEOUT_MS = 5000;
 
 /**
  * Closes the write stream of an upload and waits until it really is closed.
  *
  * Removing a file while its stream is still open would race with the stream:
  * the unlink could run before the operating system call that creates the file,
- * leaving an empty file behind and a descriptor open forever.
+ * leaving an empty file behind and a descriptor open forever. Only the 'close'
+ * event says the descriptor is gone - an 'error' does not, and neither does a
+ * stream that reports itself as destroyed - so that is what is waited for.
  */
 const closeWriteStream = (file: any): Promise<void> => {
   const stream = file && typeof file === 'object' ? file._writeStream : null;
   if (!stream || typeof stream !== 'object') return Promise.resolve();
-  if (stream.destroyed || stream.closed) return Promise.resolve();
+  if (stream.closed) return Promise.resolve();
   return new Promise((resolve) => {
     let settled = false;
     const done = () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve();
     };
-    stream.once('close', done);
-    stream.once('error', done);
-    try {
-      if (!stream.writableEnded) stream.end();
-    } catch (err) {
+    const timer = setTimeout(() => {
+      try {
+        stream.destroy();
+      } catch (err) {
+        // Nothing more can be done about this stream.
+      }
       done();
+    }, CLOSE_TIMEOUT_MS);
+    stream.once('close', done);
+    // A failing stream still has to close; the error itself is reported by the
+    // caller's cleanup, so it only makes sure the wait below cannot throw.
+    stream.on('error', () => {});
+    try {
+      if (stream.destroyed) {
+        // Destroyed without having closed: ask for the close to happen.
+        stream.destroy();
+      } else if (!stream.writableEnded) {
+        stream.end();
+      }
+    } catch (err) {
+      // Whatever happens next, the timeout above ends the wait.
     }
   });
 };
@@ -165,6 +209,10 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
       [fields, files] = await form.parse(req);
     } catch (err:any) {
       logger.warn(`Import failed due to form error: ${err.stack || err}`);
+      // The rest of the body is read and discarded before the answer goes out,
+      // so the client receives the error instead of a reset connection. None of
+      // it is kept.
+      await drainRequest(req, form, err);
       if (err.code === formidableErrors.biggerThanMaxFileSize) {
         throw new ImportError('maxFileSize');
       }
