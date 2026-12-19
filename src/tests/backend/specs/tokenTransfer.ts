@@ -9,6 +9,7 @@ const common = require('../common');
 import settings from '../../../node/utils/Settings';
 
 const db = require('../../../node/db/DB');
+const authorManager = require('../../../node/db/AuthorManager');
 
 let agent: any;
 
@@ -22,14 +23,28 @@ describe(__filename, function () {
   before(async function () { agent = await common.init(); });
 
   // Each test plants a fresh author cookie because POST /tokenTransfer reads
-  // the token off the request's own cookie jar. Using a literal value (not a
-  // real Etherpad-minted token) is fine for this test surface — the handler
-  // does not validate the token's shape.
+  // the token off the request's own cookie jar. The handler only accepts a
+  // token the author database already knows about, so the token is registered
+  // as an existing author first (see plantAuthor below).
   const cookiePrefix = (): string => settings.cookie.prefix || '';
   const authorCookie = (val: string) => `${cookiePrefix()}token=${val}`;
 
+  // Makes `token` a known author token, the way visiting a pad would.
+  const plantAuthor = async (token: string) => {
+    await authorManager.getAuthorId(token, {});
+  };
+
+  // POST /tokenTransfer only accepts an author token in the canonical format
+  // ('t.' followed by base64url whose length is a multiple of 4). Pad the
+  // labels used below so they stay readable and are still valid tokens.
+  const validToken = (label: string): string => {
+    const body = label.replace(/[^A-Za-z0-9]/g, '');
+    return `t.${body.padEnd(Math.ceil(body.length / 4) * 4, 'x')}`;
+  };
+
   const postTransfer = async (
       tokenValue: string, body: object = {}): Promise<string> => {
+    await plantAuthor(tokenValue);
     const res = await agent.post('/tokenTransfer')
         .set('Cookie', authorCookie(tokenValue))
         .send(body)
@@ -51,7 +66,7 @@ describe(__filename, function () {
 
   describe('happy path', function () {
     it('POST returns an id and redeeming sets the HttpOnly cookie', async function () {
-      const id = await postTransfer('t.abc123', {prefsHttp: '{"theme":"dark"}'});
+      const id = await postTransfer(validToken('abc123'), {prefsHttp: '{"theme":"dark"}'});
       const res = await redeem(id).expect(200);
 
       // The response body must not contain the raw `token` field —
@@ -84,7 +99,7 @@ describe(__filename, function () {
       }
       // The HttpOnly cookie should carry the original token value (URL-encoded
       // by supertest; do a substring check to keep the assertion stable).
-      if (!tokenCookie.includes('t.abc123')) {
+      if (!tokenCookie.includes(validToken('abc123'))) {
         throw new Error(
             `expected author cookie to carry the original token, got ${
               tokenCookie}`);
@@ -148,8 +163,9 @@ describe(__filename, function () {
     });
 
     it('HTTP: prefsHttp cookie wire value is not double-encoded', async function () {
+      await plantAuthor(validToken('http'));
       const res = await agent.post('/tokenTransfer')
-          .set('Cookie', `${authorCookie('t.http')}; ${cookiePrefix()}prefsHttp=${wire}`)
+          .set('Cookie', `${authorCookie(validToken('http'))}; ${cookiePrefix()}prefsHttp=${wire}`)
           // Legacy client behaviour: the raw (percent-encoded) cookie text.
           .send({prefsHttp: wire})
           .expect(200);
@@ -158,16 +174,17 @@ describe(__filename, function () {
     });
 
     it('HTTP: legacy client body without the cookie is decoded once', async function () {
-      const id = await postTransfer('t.http-body', {prefsHttp: wire});
+      const id = await postTransfer(validToken('httpBody'), {prefsHttp: wire});
       const get = await redeem(id).expect(200);
       assertPrefsCookie(get, `${cookiePrefix()}prefsHttp`);
     });
 
     it('HTTPS: prefs cookie is transferred and written as prefs', async function () {
       simulateHttps();
+      await plantAuthor(validToken('https'));
       const res = await agent.post('/tokenTransfer')
           .set('X-Forwarded-Proto', 'https')
-          .set('Cookie', `${authorCookie('t.https')}; ${cookiePrefix()}prefs=${wire}`)
+          .set('Cookie', `${authorCookie(validToken('https'))}; ${cookiePrefix()}prefs=${wire}`)
           // The HTTPS page has no prefsHttp cookie, so the client sends nothing.
           .send({})
           .expect(200);
@@ -181,7 +198,7 @@ describe(__filename, function () {
     });
 
     it('ignores preferences that are not a JSON object', async function () {
-      const id = await postTransfer('t.garbage', {prefsHttp: 'not%20json'});
+      const id = await postTransfer(validToken('garbage'), {prefsHttp: 'not%20json'});
       const get = await redeem(id).expect(200);
       const value = readSetCookie(get, `${cookiePrefix()}prefsHttp`);
       if (value) throw new Error(`expected no/empty prefs cookie, got ${value}`);
@@ -190,7 +207,7 @@ describe(__filename, function () {
 
   describe('single-use enforcement', function () {
     it('a second redemption with the same id returns 404', async function () {
-      const id = await postTransfer('t.single-use');
+      const id = await postTransfer(validToken('singleUse'));
       await redeem(id).expect(200);
       // Second redemption: the record must be gone.
       await redeem(id).expect(404);
@@ -199,7 +216,7 @@ describe(__filename, function () {
 
   describe('TTL enforcement', function () {
     it('a redemption more than TRANSFER_TTL_MS after POST returns 410', async function () {
-      const id = await postTransfer('t.expired');
+      const id = await postTransfer(validToken('expired'));
       // Backdate the stored record by mutating it directly. Going through
       // setTimeout for 5+ minutes inside a unit test isn't viable, and the
       // production code path reads createdAt off the DB record — so it's

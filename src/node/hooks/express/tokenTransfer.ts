@@ -2,6 +2,12 @@ import {ArgsExpressType} from "../../types/ArgsExpressType";
 const db = require('../../db/DB');
 import crypto from 'crypto'
 import settings from '../../utils/Settings';
+import {anonymizeIp} from '../../utils/anonymizeIp';
+import padutils from '../../../static/js/pad_utils';
+const rateLimit = require('express-rate-limit');
+const log4js = require('log4js');
+
+const logger = log4js.getLogger('tokenTransfer');
 
 
 type TokenTransferRequest = {
@@ -17,14 +23,50 @@ type TokenTransferRequest = {
   createdAt?: number;
 }
 
+// Key prefix of a transfer record. Kept as one constant so the handler and
+// the expiry sweep below cannot drift apart.
+const TOKEN_TRANSFER_KEY_PREFIX = 'tokenTransfer::';
+
 // Keep the legacy on-the-wire key shape so any in-flight transfers
 // created before this change are still redeemable.
-const tokenTransferKey = (id: string) => `tokenTransfer::${id}`;
+const tokenTransferKey = (id: string) => `${TOKEN_TRANSFER_KEY_PREFIX}${id}`;
 
 // Transfer records have a hard TTL — the legitimate flow is "scan a QR
 // code on another device and click within a few minutes". A stale id
 // should not be redeemable indefinitely.
 const TRANSFER_TTL_MS = 5 * 60 * 1000;
+
+// Real pad preferences are a few hundred bytes of JSON. A record is allowed
+// at most this many UTF-8 bytes of canonical JSON; anything larger is dropped
+// instead of being stored, so an oversized preference blob can neither bloat
+// the database nor push the request body towards the express.json() limit.
+// Measured in bytes rather than characters: a multi-byte character counts for
+// what it costs on the wire and in the database.
+const MAX_PREFS_BYTES = 4 * 1024;
+
+// Size of a preferences string as it would be stored (canonical JSON text).
+const prefsByteLength = (prefs: string): number => Buffer.byteLength(prefs, 'utf8');
+
+// Expired records are removed by a background sweep. A sweep reads the
+// transfer keys, so it runs rarely and never inside a request: an expired
+// record cannot be redeemed any more, it only has to go away eventually.
+const SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+
+// One run shortly after start, so records left over from before a restart are
+// removed as well.
+const FIRST_SWEEP_DELAY_MS = 5 * 1000;
+
+// Keys are read in fixed-size pages so a large transfer keyspace is not loaded
+// into memory at once (same pattern as SessionStore's cleanup).
+const SWEEP_PAGE_SIZE = 500;
+
+// Upper bound on a single run. When it is reached the run stops and the next
+// scheduled one continues from here.
+const SWEEP_MAX_RUNTIME_MS = 60 * 1000;
+
+// Position a run stopped at, so the next run continues instead of scanning the
+// same keys again. Reset once a run reaches the end of the keyspace.
+let sweepCursor: string | undefined;
 
 // A transfer code is redeemed by the welcome page only: a POST carrying
 // SESSION_TRANSFER_HEADER, sent from Etherpad's own page. Any other request is
@@ -86,17 +128,203 @@ const normalizePrefs = (value: unknown): string => {
   }
 };
 
+// AuthorManager keeps the author-token to authorID mapping under
+// `token2author:<token>` (see mapAuthorWithDBKey()). Read that mapping
+// directly instead of going through AuthorManager.getAuthorId(): that helper
+// mints a new author for an unknown token, and a transfer must never create
+// an author as a side effect.
+const knownAuthorId = async (token: string): Promise<string | null> => {
+  const authorId = await db.get(`token2author:${token}`);
+  return typeof authorId === 'string' && authorId !== '' ? authorId : null;
+};
+
+// A record may only be stored while it is still within its TTL. Records
+// without a usable createdAt are legacy ones and count as expired, matching
+// the redemption check below.
+const isExpired = (record: any, now: number): boolean => {
+  const createdAt = record != null && typeof record.createdAt === 'number'
+      ? record.createdAt : 0;
+  return now - createdAt > TRANSFER_TTL_MS;
+};
+
+/**
+ * Removes transfer records that have passed their TTL and were never
+ * redeemed. Without this an unredeemed code would stay in the database
+ * forever even though it stopped being usable after TRANSFER_TTL_MS.
+ *
+ * Returns the number of removed records. The transfer keys are read in
+ * fixed-size pages, so neither the memory nor the work of one run grows with
+ * the size of the rest of the database. A run that stops on the runtime budget
+ * keeps its position and the next one continues there; once a pass reaches the
+ * end of the keyspace the scan starts over.
+ */
+export const removeExpiredTokenTransfers = async (): Promise<number> => {
+  const now = Date.now();
+  const startMs = Date.now();
+  let removed = 0;
+  let scanned = 0;
+  // Continue where a previous run stopped; undefined means from the beginning.
+  let after: string | undefined = sweepCursor;
+  let budgetExhausted = false;
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const page: string[] = await db.findKeysPaged(
+        `${TOKEN_TRANSFER_KEY_PREFIX}*`, null, {
+          limit: SWEEP_PAGE_SIZE,
+          ...(after != null ? {after} : {}),
+        });
+    if (!page || page.length === 0) {
+      // The end of the keyspace was reached: the next run starts over.
+      sweepCursor = undefined;
+      break;
+    }
+    // Defensive: `after` is exclusive, so the first key of the next page must
+    // be strictly greater than the cursor. Otherwise stop instead of looping.
+    if (after != null && page[0] <= after) {
+      logger.error(
+          `token transfer cleanup: paged cursor did not advance ` +
+          `(after=${after}, page[0]=${page[0]}); aborting this run`);
+      // Keep the cursor so the next run retries from the same position.
+      sweepCursor = after;
+      break;
+    }
+    for (const key of page) {
+      scanned++;
+      const record = await db.get(key);
+      // A missing record means it was redeemed or swept already.
+      if (record == null) continue;
+      if (isExpired(record, now)) {
+        await db.remove(key);
+        removed++;
+      }
+    }
+    after = page[page.length - 1];
+    if (Date.now() - startMs > SWEEP_MAX_RUNTIME_MS) {
+      budgetExhausted = true;
+      break;
+    }
+    // Yield between pages so request handlers can run.
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  if (budgetExhausted) {
+    // Keep the position so the next run continues here instead of scanning
+    // the same keys again.
+    sweepCursor = after;
+    logger.warn(
+        `token transfer cleanup: hit ${SWEEP_MAX_RUNTIME_MS}ms budget after ` +
+        `scanning ${scanned} keys (${removed} removed); the next run continues`);
+  }
+  return removed;
+};
+
+// Only ever one sweep at a time: against a slow database overlapping runs
+// would pile up. Callers get 0 back when a run is already under way.
+let sweepRunning = false;
+
+/**
+ * Runs one sweep unless one is already running. Failures are logged and
+ * swallowed: cleanup is best effort and must never affect a transfer.
+ */
+export const sweepExpiredTokenTransfers = async (): Promise<number> => {
+  if (sweepRunning) return 0;
+  sweepRunning = true;
+  try {
+    const removed = await removeExpiredTokenTransfers();
+    if (removed > 0) {
+      logger.info(`token transfer cleanup: removed ${removed} expired records`);
+    }
+    return removed;
+  } catch (err) {
+    logger.warn('token transfer cleanup failed', err);
+    return 0;
+  } finally {
+    sweepRunning = false;
+  }
+};
+
+let sweepTimer: ReturnType<typeof setTimeout> | null = null;
+
+// Chained setTimeout (not setInterval) so runs cannot overlap, and unref'd so
+// it never holds the event loop open.
+const scheduleSweep = (delay: number): void => {
+  sweepTimer = setTimeout(async () => {
+    // No timer is pending any more while this run is under way.
+    sweepTimer = null;
+    // The database is closed during shutdown; there is nothing left to clean.
+    if (db.db == null) return;
+    await sweepExpiredTokenTransfers();
+    scheduleSweep(SWEEP_INTERVAL_MS);
+  }, delay);
+  sweepTimer.unref?.();
+};
+
+// Whether a run is scheduled. Exported so the start/stop behaviour can be
+// checked directly.
+export const isSweepScheduled = (): boolean => sweepTimer != null;
+
+// Started once per process, no matter how many express apps register the hook.
+export const startExpirySweep = (): void => {
+  if (sweepTimer != null) return;
+  scheduleSweep(FIRST_SWEEP_DELAY_MS);
+};
+
+export const stopExpirySweep = (): void => {
+  if (sweepTimer == null) return;
+  clearTimeout(sweepTimer);
+  sweepTimer = null;
+};
+
+// Registered as a `shutdown` hook (see ep.json): the chain must not keep a
+// timer alive past shutdown, and a later start schedules it again.
+export const shutdown = async (): Promise<void> => {
+  stopExpirySweep();
+};
+
 export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => {
-  app.post('/tokenTransfer', async (req: any, res) => {
+  // Creating a code is rate limited per IP, in the same style as the
+  // import/export routes. The default is generous for normal use (a visitor
+  // transfers a session once or twice); it only bounds how fast records can
+  // be created.
+  const limiter = rateLimit({
+    ...settings.tokenTransferRateLimiting,
+    handler: (request:any, response:any, next:Function, options:any) => {
+      if (request.rateLimit.current === request.rateLimit.limit + 1) {
+        // when the rate limiter triggers, write a warning in the logs
+        console.warn('Session transfer rate limiter triggered on ' +
+            `"${request.originalUrl}" for IP address ` +
+            `${anonymizeIp(request.ip, settings.ipLogging)}`);
+      }
+      // A custom handler replaces the library's default response, so send it
+      // here; otherwise the request is left waiting with no answer.
+      response.status(options.statusCode).send(options.message);
+    },
+  });
+
+  startExpirySweep();
+
+  app.post('/tokenTransfer', limiter, async (req: any, res) => {
     // The author token is HttpOnly (ether/etherpad#6701 PR3) so the browser
     // cannot read it. Read it off the request's own cookie jar instead of
     // trusting the request body. The client still supplies non-HttpOnly
     // prefs via body because `prefsHttp` is intentionally JS-readable.
     const cp = settings.cookie.prefix || '';
-    const authorToken: string | undefined =
-        req.cookies?.[`${cp}token`] || req.cookies?.token;
+    const rawAuthorToken: unknown =
+        req.cookies?.[`${cp}token`] ?? req.cookies?.token;
     const body = (req.body || {}) as Partial<TokenTransferRequest>;
-    if (!authorToken) {
+
+    // The cookie value must be a plain author token in the canonical format.
+    // cookie-parser turns `j:`-prefixed values into JSON, so without this check
+    // a non-string value could reach the key built below.
+    if (typeof rawAuthorToken !== 'string' || !padutils.isValidAuthorToken(rawAuthorToken)) {
+      return res.status(400).send({error: 'No author cookie to transfer'});
+    }
+    const authorToken = rawAuthorToken;
+
+    // Only a token the author database already knows about may be
+    // transferred. Anything else is refused before anything is written, so a
+    // record cannot be created for an arbitrary cookie value and no author is
+    // created as a side effect.
+    if ((await knownAuthorId(authorToken)) == null) {
       return res.status(400).send({error: 'No author cookie to transfer'});
     }
 
@@ -107,14 +335,18 @@ export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => 
     const cookieCandidates = [prefsCookieName(secure), prefsCookieName(!secure)]
         .flatMap((name) => [`${cp}${name}`, name])
         .map((name) => req.cookies?.[name]);
-    const prefs = [...cookieCandidates, body.prefsHttp]
+    // The first candidate that is non-empty AND fits the cap wins, so an
+    // oversized cookie does not hide a smaller valid one further down.
+    // Preferences that do not fit are dropped rather than stored: the
+    // transfer still happens, just without those preferences.
+    const storedPrefs = [...cookieCandidates, body.prefsHttp]
         .map(normalizePrefs)
-        .find((v) => v !== '') || '';
+        .find((v) => v !== '' && prefsByteLength(v) <= MAX_PREFS_BYTES) ?? '';
 
     const id = crypto.randomUUID();
     const token: TokenTransferRequest = {
       token: authorToken,
-      prefsHttp: prefs,
+      prefsHttp: storedPrefs,
       createdAt: Date.now(),
     };
 
@@ -153,9 +385,7 @@ export const expressCreateServer =  (hookName:string, {app}:ArgsExpressType) => 
     // Enforce the TTL. Absent/non-numeric createdAt is treated as
     // expired so legacy records that pre-date this code path are
     // rejected on the safe side.
-    const createdAt = typeof tokenData.createdAt === 'number'
-        ? tokenData.createdAt : 0;
-    if (Date.now() - createdAt > TRANSFER_TTL_MS) {
+    if (isExpired(tokenData, Date.now())) {
       return res.status(410).send({error: 'Token expired'});
     }
 
