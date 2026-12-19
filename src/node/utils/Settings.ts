@@ -362,6 +362,7 @@ export type SettingsType = {
     burstPoints?: number,
   },
   importMaxFileSize: number,
+  apiMaxBodySize: number,
   enableAdminUITests: boolean,
   lowerCasePadIds: boolean,
   randomVersionString: string,
@@ -974,6 +975,14 @@ const settings: SettingsType = {
  * File size is specified in bytes. Default is 50 MB.
  */
   importMaxFileSize: 50 * 1024 * 1024,
+  /*
+ * The maximum allowed size for a single form-encoded or multipart HTTP API
+ * request body. Endpoints of the HTTP API read form fields only and never
+ * accept an upload, so their request bodies are bounded.
+ *
+ * Size is specified in bytes. Default is 10 MB.
+ */
+  apiMaxBodySize: 10 * 1024 * 1024,
   /*
  * Disable Admin UI tests
  */

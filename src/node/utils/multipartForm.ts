@@ -1,0 +1,145 @@
+'use strict';
+
+import {Writable} from 'node:stream';
+import {IncomingForm, multipart as multipartPlugin, querystring as querystringPlugin} from 'formidable';
+import {MapArrayType} from '../types/MapType';
+
+/**
+ * Form parsing for endpoints that only ever read form fields.
+ *
+ * The handlers using this never look at uploaded files, so a file part is not
+ * wanted at all. Parsing with formidable's defaults would buffer such a part
+ * into the temporary directory and leave it there, which an unauthenticated
+ * client could repeat until the disk - or its inodes - are full. Therefore:
+ *
+ * - only urlencoded and multipart bodies are parsed; every other media type is
+ *   rejected instead of being buffered (formidable's octet-stream plugin writes
+ *   a body to disk without checking any size limit, its json plugin buffers
+ *   one in memory),
+ * - the whole request body is capped, both by its announced length and while
+ *   it streams,
+ * - a request is rejected as soon as it contains a file part, and no file part
+ *   is ever written to disk: the data of a file part goes into a write stream
+ *   that discards it.
+ *
+ * Ordinary form fields are unaffected unless a caller lowers maxFieldsSize:
+ * API calls legitimately send large text as a field. The field limit is always
+ * at least as large as the body cap, so the cap is the effective limit.
+ */
+
+// A file part is refused as soon as one starts (maxFiles), and even if some
+// data of it were still accepted, it is capped (maxFileSize).
+const NO_FILE_UPLOAD_OPTIONS = {
+  maxFiles: 0,
+  maxFileSize: 1,
+};
+
+// Default cap for the total request body, used when a caller does not pass one.
+// Pad text has no length limit, so this stays generous (10 MB, matching the
+// apiMaxBodySize setting) while still bounding what one request can make the
+// server hold on to.
+const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+// formidable's own default for the accumulated size of form fields. A body cap
+// above it would be unreachable, because the field limit is hit first.
+const FORMIDABLE_DEFAULT_MAX_FIELDS_SIZE = 20 * 1024 * 1024;
+
+export type ParseFieldsOnlyOptions = {
+  // Field size limit. Defaults to formidable's own, but never below the body
+  // cap (see FORMIDABLE_DEFAULT_MAX_FIELDS_SIZE).
+  maxFieldsSize?: number,
+  // Total request body limit in bytes.
+  maxBodyBytes?: number,
+};
+
+// File parts are discarded instead of being buffered to disk. Without this,
+// formidable opens a file in its upload directory right after announcing it,
+// which also happens when the request is rejected because of that very part -
+// leaving a file behind on every single request.
+const discardFileWriteStream = (): Writable => new Writable({
+  write(_chunk: Buffer, _encoding: string, callback: (error?: Error | null) => void) {
+    callback();
+  },
+});
+
+const tooLargeError = (): Error => {
+  const err: any = new Error('the request body exceeds the maximum accepted size');
+  err.httpCode = 413;
+  return err;
+};
+
+// Turns a configured byte limit into a usable number; unusable values are
+// dropped so the caller falls back to its own default.
+const coerceByteLimit = (value: unknown): number | null => {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+};
+
+const declaredContentLength = (req: any): number | null => {
+  const raw = req?.headers?.['content-length'];
+  if (typeof raw !== 'string') return null;
+  const length = Number.parseInt(raw, 10);
+  return Number.isFinite(length) ? length : null;
+};
+
+/**
+ * Parses a urlencoded or multipart request body and returns its fields. Any
+ * file part, any unsupported media type and any body over the size cap makes
+ * the returned promise reject.
+ */
+export const parseFieldsOnly = async (
+  req: any, options: ParseFieldsOnlyOptions = {},
+): Promise<MapArrayType<any>> => {
+  // A configured cap may arrive as a numeric string (settings values can be
+  // read from the environment), so it is coerced before being compared.
+  const maxBodyBytes = coerceByteLimit(options.maxBodyBytes) ?? DEFAULT_MAX_BODY_BYTES;
+  // The field limit must never be the smaller of the two limits, otherwise a
+  // configured body cap could not be reached at all.
+  const maxFieldsSize = options.maxFieldsSize ??
+      Math.max(FORMIDABLE_DEFAULT_MAX_FIELDS_SIZE, maxBodyBytes);
+
+  // An oversized body is refused before any of it is read. The stream is kept
+  // draining so the client can finish writing and still receives the answer
+  // instead of a broken connection.
+  const contentLength = declaredContentLength(req);
+  if (contentLength !== null && contentLength > maxBodyBytes) {
+    try {
+      req.resume();
+    } catch (err) {
+      // The stream is already gone; nothing left to drain.
+    }
+    throw tooLargeError();
+  }
+
+  const formOptions: any = {
+    ...NO_FILE_UPLOAD_OPTIONS,
+    fileWriteStreamHandler: discardFileWriteStream,
+    // Restricting the plugins keeps formidable from picking a parser for media
+    // types these endpoints do not accept: it then answers "no parser found"
+    // (415) without reading the body.
+    enabledPlugins: [querystringPlugin, multipartPlugin],
+  };
+  formOptions.maxFieldsSize = maxFieldsSize;
+  const form = new IncomingForm(formOptions);
+
+  // The Content-Length header may be missing or wrong, so the cap is enforced
+  // again while the body arrives. Failing the parse through the form itself
+  // makes form.parse() reject and closes whatever the parser holds.
+  form.on('progress', (bytesReceived: number) => {
+    if (bytesReceived > maxBodyBytes) (form as any)._error(tooLargeError());
+  });
+
+  const [fields] = await form.parse(req);
+  return fields;
+};
+
+/**
+ * Maps a parse failure onto the status code to answer with: a rejected request
+ * is a client error (413 when a limit was hit, 415 for an unsupported media
+ * type, 400 otherwise), never a 500.
+ */
+export const parseFailureStatus = (err: any): number => {
+  const status = err?.httpCode ?? err?.statusCode;
+  return status === 413 || status === 415 || status === 400 ? status : 400;
+};

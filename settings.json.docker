@@ -827,6 +827,15 @@
   "importMaxFileSize": "${IMPORT_MAX_FILE_SIZE:52428800}", // 50 * 1024 * 1024
 
   /*
+   * The maximum allowed size for a single form-encoded or multipart HTTP API
+   * request body. These requests carry form fields only and never an upload,
+   * so their size is bounded.
+   *
+   * Size is specified in bytes. Default is 10 MB.
+   */
+  "apiMaxBodySize": "${API_MAX_BODY_SIZE:10485760}", // 10 * 1024 * 1024
+
+  /*
    * From Etherpad 1.8.5 onwards, when Etherpad is in production mode commits from individual users are rate limited
    *
    * The default is to allow at most 10 changes per IP in a 1 second window.
