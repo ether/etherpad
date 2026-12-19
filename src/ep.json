@@ -61,7 +61,8 @@
     {
       "name": "transferToken",
       "hooks": {
-        "expressCreateServer": "ep_etherpad-lite/node/hooks/express/tokenTransfer"
+        "expressCreateServer": "ep_etherpad-lite/node/hooks/express/tokenTransfer",
+        "shutdown": "ep_etherpad-lite/node/hooks/express/tokenTransfer"
       }
     },
     {

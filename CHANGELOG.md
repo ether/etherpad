@@ -1,3 +1,15 @@
+# 3.3.30
+
+3.3.30 fixes one problem in session transfer that let anyone who can reach the server fill its database and disk without bound. Upgrading is strongly recommended.
+
+### Security
+
+- **Session transfer — transfers require a known author cookie, are size-capped and rate limited (#8716).** The "transfer session to another device" feature (`POST /tokenTransfer`) accepted any value in the author token cookie without checking it, stored up to about 100 KB of preferences per request, had no rate limit, and never deleted records that were not redeemed (they only stopped being redeemable after 5 minutes). Anyone able to reach the server, without logging in, could grow the database and disk without bound by repeating the request; this affects 2.6.0 through 3.3.29. A transfer is now created only when the author token cookie holds a valid token already known to the server — otherwise you get the existing "No author cookie to transfer" error — stored preferences are capped at 4 KB (larger ones are dropped and the transfer still works), expired transfers that were never redeemed are removed by a background cleanup that runs shortly after start and every 15 minutes, and the route is rate limited per IP by the new `tokenTransferRateLimiting` setting (default 60 requests per 5 minutes, Docker variables `TOKEN_TRANSFER_RATE_LIMIT_WINDOW` and `TOKEN_TRANSFER_MAX_REQ_PER_IP`). Reported by Xuetao Cai (@JeffreyCN282).
+
+### Notes
+
+- **Plugins — "transfer session" reports "No author cookie to transfer" for logged-in users on sites running ep_stable_authorid.** On sites running ep_stable_authorid (or another plugin with a `getAuthorId` hook that maps logged-in users by username), the option now shows the "No author cookie to transfer" error for logged-in users; they can simply log in on the other device to get the same author. Guests are unaffected. A plugin update hiding the option for logged-in users will follow (ether/ep_stable_authorid#106).
+
 # 3.3.29
 
 3.3.29 fixes two problems in how the server handles form uploads that let anyone who can reach it fill its disk or stop it with one request. Upgrading is strongly recommended.
