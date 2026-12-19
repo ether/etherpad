@@ -68,12 +68,103 @@ const tooLargeError = (): Error => {
   return err;
 };
 
-// Turns a configured byte limit into a usable number; unusable values are
-// dropped so the caller falls back to its own default.
+// Upper bound for a configured body cap. A larger value would only make the
+// server hold on to more per request, so it is never used.
+const MAX_CONFIGURED_BODY_BYTES = 1024 * 1024 * 1024;
+
+// Turns a configured byte limit into a whole number of bytes; unusable values
+// are dropped so the caller falls back to its own default.
 const coerceByteLimit = (value: unknown): number | null => {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
   const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  if (!Number.isFinite(parsed)) return null;
+  const wholeBytes = Math.floor(parsed);
+  // Anything below one byte cannot be a useful limit.
+  if (wholeBytes < 1) return null;
+  return Math.min(wholeBytes, MAX_CONFIGURED_BODY_BYTES);
+};
+
+// Announced encodings that describe the bytes of a part as plain text and that
+// the decoder form fields are read with understands. Anything else is refused:
+// some of them make that decoder throw.
+const PLAIN_TEXT_ENCODINGS = new Set(['utf-8', 'utf8', 'binary']);
+
+// Announced encodings that say nothing more than "plain text". They are read
+// with the form's own encoding, so a client that announces one keeps working.
+const EQUIVALENT_TEXT_ENCODINGS = new Set(['7bit', '8bit']);
+
+const clientError = (message: string): Error => {
+  const err: any = new Error(message);
+  err.httpCode = 400;
+  return err;
+};
+
+// Keeps an error raised while a part is handled a client error, so it can be
+// answered with a 4xx instead of becoming a server error.
+const asClientError = (err: any): Error => {
+  if (err && (err.httpCode || err.statusCode)) return err;
+  const wrapped: any = new Error(err?.message ? String(err.message) : 'invalid request body');
+  wrapped.httpCode = 400;
+  return wrapped;
+};
+
+// Reports a failed parse through the form. Reporting must never itself throw:
+// an emitter without an 'error' listener raises the error it is handed, and such
+// a throw would turn into a rejection of the very part being handled.
+const failParse = (form: any, err: any): void => {
+  try {
+    form._error(asClientError(err));
+  } catch (reportingError) {
+    // Nothing more can be done here; the parse has failed either way.
+  }
+};
+
+/**
+ * Stops a part from taking the parse down with it.
+ *
+ * Two things can go wrong for a single part: the announced Content-Transfer-
+ * Encoding may be one StringDecoder does not know, which makes formidable throw
+ * from inside an asynchronous listener, and handling a part is asynchronous
+ * itself, so anything it throws escapes as an unhandled rejection. Both are
+ * turned into a failed parse here, which the caller answers with a 4xx.
+ *
+ * 7bit and 8bit only say that the part holds plain text, so they are read with
+ * the form's own encoding instead of being refused.
+ */
+export const guardPartHandling = (form: any): void => {
+  const handlePart = form.onPart.bind(form);
+  form.onPart = (part: any) => {
+    try {
+      const announced = typeof part?.transferEncoding === 'string'
+          ? part.transferEncoding.trim().toLowerCase() : '';
+      if (announced !== '' && !PLAIN_TEXT_ENCODINGS.has(announced) &&
+          !EQUIVALENT_TEXT_ENCODINGS.has(announced)) {
+        throw clientError('unsupported Content-Transfer-Encoding');
+      }
+      if (EQUIVALENT_TEXT_ENCODINGS.has(announced)) {
+        part.transferEncoding = form.options.encoding;
+      }
+    } catch (err) {
+      failParse(form, err);
+      return undefined;
+    }
+    try {
+      const result = handlePart(part);
+      // The parser awaits the promise a part handler returns, so a rejection of
+      // it would escape as an unhandled rejection. The handled promise is handed
+      // back instead: it reports the failure through the form and then resolves.
+      if (result && typeof result.then === 'function') {
+        return result.catch((err: any) => {
+          failParse(form, err);
+          return undefined;
+        });
+      }
+      return result;
+    } catch (err) {
+      failParse(form, err);
+      return undefined;
+    }
+  };
 };
 
 const declaredContentLength = (req: any): number | null => {
@@ -122,6 +213,7 @@ export const parseFieldsOnly = async (
   };
   formOptions.maxFieldsSize = maxFieldsSize;
   const form = new IncomingForm(formOptions);
+  guardPartHandling(form);
 
   // The Content-Length header may be missing or wrong, so the cap is enforced
   // again while the body arrives. Failing the parse through the form itself

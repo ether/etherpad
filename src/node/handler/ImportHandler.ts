@@ -27,7 +27,8 @@ import crypto from 'node:crypto';
 import {promises as fs} from 'fs';
 import path from 'path';
 import settings from '../utils/Settings';
-const {Formidable} = require('formidable');
+const {Formidable, errors: formidableErrors} = require('formidable');
+import {guardPartHandling} from '../utils/multipartForm';
 import os from 'os';
 const importHtml = require('../utils/ImportHtml');
 const importEtherpad = require('../utils/ImportEtherpad');
@@ -66,6 +67,34 @@ const rmQuietly = async (path: string) => {
   }
 };
 
+/**
+ * Closes the write stream of an upload and waits until it really is closed.
+ *
+ * Removing a file while its stream is still open would race with the stream:
+ * the unlink could run before the operating system call that creates the file,
+ * leaving an empty file behind and a descriptor open forever.
+ */
+const closeWriteStream = (file: any): Promise<void> => {
+  const stream = file && typeof file === 'object' ? file._writeStream : null;
+  if (!stream || typeof stream !== 'object') return Promise.resolve();
+  if (stream.destroyed || stream.closed) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    stream.once('close', done);
+    stream.once('error', done);
+    try {
+      if (!stream.writableEnded) stream.end();
+    } catch (err) {
+      done();
+    }
+  });
+};
+
 let converter:any = null;
 let exportExtension = 'htm';
 
@@ -101,22 +130,27 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
   // setting flag for whether to use converter or not
   let useConverter = (converter != null);
 
-  // Only the part named "file" is imported. Any other file part is skipped by
-  // formidable itself, so nothing at all is written for it.
+  // Only the first part named "file" is imported. Any other file part is
+  // skipped by formidable itself, so nothing at all is written for it. Nothing
+  // is accepted once the form has errored either: a part that arrives after an
+  // error would otherwise open an upload that no longer belongs to anybody -
+  // nobody closes it and nobody removes it again.
+  let acceptedFileParts = 0;
   const form = new Formidable({
     keepExtensions: true,
     uploadDir: tmpDirectory,
     maxFileSize: settings.importMaxFileSize,
-    filter: (part:any) => part.name === 'file',
+    filter: (part:any) => !form.error && part.name === 'file' && acceptedFileParts++ === 0,
   });
+  guardPartHandling(form);
 
-  // Every path formidable created for this request. None of them may outlive
+  // Every upload formidable opened for this request. None of them may outlive
   // it: extra "file" parts beyond the first one are written to disk as well,
   // and only the imported file used to be removed again.
-  const createdPaths = new Set<string>();
+  const createdFiles = new Map<string, any>();
   const remember = (_name:string, file:any) => {
     const filepath = typeof file?.filepath === 'string' ? file.filepath : null;
-    if (filepath !== null) createdPaths.add(filepath);
+    if (filepath !== null && !createdFiles.has(filepath)) createdFiles.set(filepath, file);
   };
   form.on('fileBegin', remember);
   form.on('file', remember);
@@ -131,7 +165,7 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
       [fields, files] = await form.parse(req);
     } catch (err:any) {
       logger.warn(`Import failed due to form error: ${err.stack || err}`);
-      if (err.code === Formidable.formidableErrors.biggerThanMaxFileSize) {
+      if (err.code === formidableErrors.biggerThanMaxFileSize) {
         throw new ImportError('maxFileSize');
       }
       throw new ImportError('uploadFailed');
@@ -159,7 +193,7 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
 
         srcFile = path.join(path.dirname(srcFile), `${path.basename(srcFile, fileEnding)}.txt`);
         await fs.rename(oldSrcFile, srcFile);
-        createdPaths.add(srcFile);
+        createdFiles.set(srcFile, null);
       } else {
         logger.warn(`Not allowing unknown file type to be imported: ${fileEnding}`);
         throw new ImportError('uploadFailed');
@@ -350,8 +384,13 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
     return false;
   } finally {
     // Whatever happened - success, a rejected extension, a conversion error or
-    // an unexpected exception - no upload of this request is left behind.
-    for (const filepath of createdPaths) await rmQuietly(filepath);
+    // an unexpected exception - no upload of this request is left behind. Each
+    // stream is closed first, so the removal cannot lose the race against the
+    // stream that is still creating or writing the file.
+    for (const [filepath, file] of createdFiles) {
+      await closeWriteStream(file);
+      await rmQuietly(filepath);
+    }
     if (destFile !== null) await rmQuietly(destFile);
   }
 };

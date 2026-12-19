@@ -30,12 +30,23 @@ exports.expressPreSession = async (hookName:string, {app}:any) => {
   // was never meant for this endpoint at all.
   const JSERROR_MAX_BYTES = 100 * 1024;
 
+  const invalidReportError = (): Error => {
+    const err: any = new Error('the request carries no error report');
+    err.httpCode = 400;
+    return err;
+  };
+
   const parseJserrorForm = async (req:any) => {
     const fields = await parseFieldsOnly(req, {
       maxFieldsSize: JSERROR_MAX_BYTES,
       maxBodyBytes: JSERROR_MAX_BYTES,
     });
-    return fields.errorInfo;
+    // A form field arrives as a list of its values. A report without the field
+    // is not a report; handing it on below would turn into a server error
+    // instead of a client error.
+    const value = Array.isArray(fields.errorInfo) ? fields.errorInfo[0] : fields.errorInfo;
+    if (typeof value !== 'string') throw invalidReportError();
+    return value;
   };
 
   // The Etherpad client side sends information about client side javscript errors
