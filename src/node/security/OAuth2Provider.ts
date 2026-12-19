@@ -4,12 +4,12 @@ import {generateKeyPair, exportJWK, CryptoKey} from 'jose'
 import MemoryAdapter from "./OIDCAdapter";
 import path from "path";
 import settings from '../utils/Settings';
-import {IncomingForm} from 'formidable'
 import express from 'express';
 import {format} from 'url'
 import {ParsedUrlQuery} from "node:querystring";
 import {alreadyParsedBody, verifyInteractiveLogin, resolveOidcCookieKeys, isOriginAllowedForOidcClient, clientCredentialsClaims} from "./OidcProviderSecurity";
 import SecretRotator from "./SecretRotator";
+import {parseFieldsOnly, parseFailureStatus} from '../utils/multipartForm';
 
 // Held at module scope so the rotator (and its refresh timer) is not garbage
 // collected for the lifetime of the process, mirroring express.ts.
@@ -197,8 +197,19 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
             // The login page posts JSON, which the global express.json() in
             // apicalls.ts has already read off the stream. Handing a consumed
             // stream to formidable makes it wait forever, so use req.body then.
-            const fields: any = alreadyParsedBody(req) ??
-                (await new IncomingForm().parse(req))[0];
+            let fields: any = alreadyParsedBody(req);
+            if (fields == null) {
+                // The login form has no file parts. A multipart body carrying
+                // one is rejected instead of buffered, and anything formidable
+                // created is removed again by parseFieldsOnly. The body cap is
+                // read at request time so a changed setting takes effect
+                // immediately.
+                try {
+                    fields = await parseFieldsOnly(req, {maxBodyBytes: settings.apiMaxBodySize});
+                } catch (err: any) {
+                    return res.writeHead(parseFailureStatus(err)).end('Invalid request body');
+                }
+            }
             const {login, password} = fields;
             const {prompt, jti, session,cid, params, grantId} = await oidc.interactionDetails(req, res);
 
