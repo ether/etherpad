@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 // cross-spawn resolves .cmd shims such as pnpm on Windows, which child_process.spawn cannot run.
-import crossSpawn from 'cross-spawn';
+import {spawn as crossSpawn} from 'cross-spawn';
 import log4js from 'log4js';
 import {ArgsExpressType} from '../../types/ArgsExpressType';
 import settings, {getEpVersion} from '../../utils/Settings';

@@ -16,6 +16,12 @@ jobs:
   withoutpluginsLinux:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # The "Install libreoffice" step below puts soffice(1) on PATH; tell
+      # Etherpad where it is so the backend specs that need LibreOffice run
+      # instead of skipping themselves. Settings.ts applies EP__* environment
+      # overrides even when there is no settings.json on disk (a CI checkout has
+      # none), so no settings file is needed here. Unset => unchanged behaviour.
+      EP__soffice: /usr/bin/soffice
     # run on pushes to any branch
     # run on PRs from external forks
     if: |
@@ -51,10 +57,19 @@ jobs:
           cache: pnpm
       -
         name: Install libreoffice
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: libreoffice libreoffice-pdfimport
-          version: 1.0
+        # Deliberately NOT awalsh128/cache-apt-pkgs-action: on a cache hit it
+        # only untars a stored file tree and never runs the packages' maintainer
+        # scripts, which leaves LibreOffice unusable (soffice aborts with
+        # uno::RuntimeException, exit 134) and every conversion fails. A plain
+        # apt-get install always runs postinst, so the result is deterministic.
+        # Only Writer (doc/docx/odt import+export) and Draw (the PDF import path
+        # converts via the "XHTML Draw File" filter) are needed by the backend
+        # specs; calc/impress/base would just add download time.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-writer libreoffice-draw
+          command -v soffice
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm i --frozen-lockfile
@@ -74,6 +89,9 @@ jobs:
   withpluginsLinux:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # See withoutpluginsLinux: points Etherpad at the LibreOffice installed
+      # below so the soffice-dependent backend specs run rather than skip.
+      EP__soffice: /usr/bin/soffice
     # run on pushes to any branch
     # run on PRs from external forks
     if: |
@@ -107,10 +125,19 @@ jobs:
           cache: pnpm
       -
         name: Install libreoffice
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: libreoffice libreoffice-pdfimport
-          version: 1.0
+        # Deliberately NOT awalsh128/cache-apt-pkgs-action: on a cache hit it
+        # only untars a stored file tree and never runs the packages' maintainer
+        # scripts, which leaves LibreOffice unusable (soffice aborts with
+        # uno::RuntimeException, exit 134) and every conversion fails. A plain
+        # apt-get install always runs postinst, so the result is deterministic.
+        # Only Writer (doc/docx/odt import+export) and Draw (the PDF import path
+        # converts via the "XHTML Draw File" filter) are needed by the backend
+        # specs; calc/impress/base would just add download time.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-writer libreoffice-draw
+          command -v soffice
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile

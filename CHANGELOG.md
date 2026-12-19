@@ -1,3 +1,24 @@
+# 3.3.29
+
+3.3.29 fixes two problems in how the server handles form uploads that let anyone who can reach it fill its disk or stop it with one request. Upgrading is strongly recommended.
+
+### Security
+
+- **HTTP API — these routes read form fields only, never store uploaded files, and cap body size (#8713).** The HTTP API, the OAuth2 interaction route (`/interaction/:uid`) and `/jserror` parsed `multipart/form-data` before looking at the API key, using formidable's defaults — up to 200 MiB per file — and never deleted the uploaded files from the temporary directory, while `/jserror` also stored bodies of `application/octet-stream` of any size. Anyone able to reach the server, without an API key, could fill its disk; form-encoded bodies were unbounded as well, so large requests could use a lot of memory, and pad import left the extra uploaded file parts behind. These routes now read form fields only and never write file parts to disk, answering 413 when they receive one; any other content type gets 415; and bodies are capped by the new `apiMaxBodySize` setting (default 10 MB, Docker variable `API_MAX_BODY_SIZE`). Pad import accepts only the first file part and removes every temporary upload. API requests sent as forms larger than 10 MB now fail with 413 — raise `apiMaxBodySize` if you post larger `setText`/`setHTML` content — `/jserror` without `errorInfo` returns 400 instead of 500, and an oversized pad import returns the proper "file too large" error instead of a 500. Reported by Zimam Lutfi.
+- **Form parsing — an unusual content transfer encoding no longer stops the server (follow-up to #8713).** A multipart field part carrying a `Content-Transfer-Encoding: 7bit` or `8bit` header made the form parser throw outside any error handler, and the server process exited: one unauthenticated request to the API, `/jserror`, the OAuth2 interaction route or pad import was enough. Part handling is guarded now — `7bit` and `8bit` are read as UTF-8, unknown encodings get a 400, and an error while reading a part fails only the request it belongs to. Found by the Etherpad maintainers while reviewing the fix for the previous report.
+
+### Notable fixes
+
+- **Import — ordered lists restart their numbering (#8693, thanks @PedroFlores199).** Importing HTML or a document containing several separate numbered lists continued the numbering from the previous list instead of starting again at 1. Each list is numbered on its own now.
+- **TXT export — nested list numbering matches the editor (#8640, thanks @farisbasha).** Ordered list numbering in TXT exports followed a different scheme than the editor used for nested lists; both agree now.
+- **Mobile — the toolbar stays fixed while the keyboard is open (#8672).** On iPhone the editing toolbar jumped out of place when the on-screen keyboard opened. It stays fixed now.
+- **Export — the sanitizer closes further edge cases (#8702).** More ways of slipping past the default-deny rules applied to export HTML are handled.
+- **README and site — a Sponsors section (#8683).** The project's sponsors are listed in the README and on the website.
+
+### Dependencies
+
+`cross-spawn` 8.0.0, `mysql2` 3.27.0, `mssql` 12.8.9 and `rate-limiter-flexible` 11.8.0 updated, together with the admin UI and other development dependencies. Etherpad now boots on MySQL on every pull request (#8703), and the LibreOffice export tests run on Linux (#8704).
+
 # 3.3.28
 
 3.3.28 closes two problems in code paths that handle untrusted input: one that let anyone able to open a pad crash the server with a single message, and one where an export could pull local files into the exported document. It also fixes two long-standing export bugs. Upgrading is recommended.

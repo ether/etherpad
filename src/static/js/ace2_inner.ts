@@ -3665,11 +3665,11 @@ function Ace2Inner(editorInfo, cssManagers) {
     }
   };
 
-  const scrollSelectionIntoView = () => {
+  const scrollSelectionIntoView = (scrollToPadEnd = true) => {
     if (!rep.selStart) return;
     fixView();
     const innerHeight = getInnerHeight();
-    scroll.scrollNodeVerticallyIntoView(rep, innerHeight);
+    scroll.scrollNodeVerticallyIntoView(rep, innerHeight, scrollToPadEnd);
     if (!doesWrap) {
       const browserSelection = getSelection();
       if (browserSelection) {
@@ -3681,6 +3681,14 @@ function Ace2Inner(editorInfo, cssManagers) {
       }
     }
   };
+
+  // Exposed so the pad can bring the caret back into view when the editor
+  // container is resized from the outside — e.g. when an on-screen keyboard
+  // opens and shrinks the visible part of the pad (see pad_editbar.ts). Pass
+  // scrollToPadEnd=false for such external changes: the caret may be on any
+  // line, and jumping to the end of the pad would leave it off screen.
+  editorInfo.ace_scrollSelectionIntoView = (scrollToPadEnd?: boolean) =>
+    scrollSelectionIntoView(scrollToPadEnd ?? true);
 
   const listAttributeName = 'list';
 

@@ -5,7 +5,7 @@ import {ChildProcess} from "node:child_process";
 import {PromiseWithStd} from "../types/PromiseWithStd";
 import {Readable} from "node:stream";
 
-import spawn from 'cross-spawn';
+import {spawn} from 'cross-spawn';
 import log4js from 'log4js';
 import path from 'path';
 import settings from './Settings';

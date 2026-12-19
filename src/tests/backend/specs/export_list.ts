@@ -5,6 +5,7 @@ const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
 const importHtml = require('../../../node/utils/ImportHtml');
 const exportHtml = require('../../../node/utils/ExportHtml');
+const exportTxt = require('../../../node/utils/ExportTxt');
 
 describe(__filename, function () {
   before(async function () {
@@ -141,5 +142,38 @@ describe(__filename, function () {
         `Nested ol under Parent B should not continue numbering from Parent A's children: ${html}`);
 
     await pad.remove();
+  });
+
+  describe('txt export list numbering', function () {
+    const txtFor = async (html: string) => {
+      const pad = await padManager.getPad(`exportTxtOl_${common.randomString()}`, 'placeholder');
+      try {
+        await importHtml.setPadHTML(pad, `<html><body>${html}</body></html>`);
+        return exportTxt.getTXTFromAtext(pad, pad.atext);
+      } finally {
+        await pad.remove();
+      }
+    };
+
+    it('numbering continues after a nested bullet list', async function () {
+      const txt = await txtFor(
+          '<ol class="number"><li>First' +
+          '<ul class="bullet"><li>Sub</li></ul>' +
+          '</li><li>Second</li></ol>');
+      assert.equal(txt, '\t1. First\n\t\t* Sub\n\t2. Second\n\n');
+    });
+
+    it('all deeper levels restart when going back up more than one level', async function () {
+      const txt = await txtFor(
+          '<ol class="number"><li>A' +
+          '<ol class="number"><li>A1' +
+          '<ol class="number"><li>A1a</li></ol>' +
+          '</li></ol>' +
+          '</li><li>B' +
+          '<ol class="number"><li>B1</li></ol>' +
+          '</li></ol>');
+      assert.equal(txt,
+          '\t1. A\n\t\t1.1. A1\n\t\t\t1.1.1. A1a\n\t2. B\n\t\t2.1. B1\n\n');
+    });
   });
 });
