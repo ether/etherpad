@@ -355,6 +355,10 @@ export type SettingsType = {
     windowMs?: number,
     max: number,
   },
+  tokenTransferRateLimiting: {
+    windowMs?: number,
+    max: number,
+  },
   commitRateLimiting: {
     duration: number,
     points: number,
@@ -946,6 +950,19 @@ const settings: SettingsType = {
     windowMs: 90000,
     // maximum number of requests per IP to allow during the rate limit window
     max: 10,
+  },
+  /*
+ * Creating a session transfer code (POST /tokenTransfer) is rate limited per
+ * IP as well. The default is generous for normal use — a visitor transfers a
+ * session once or twice — and only bounds how fast records can be created.
+ *
+ * See https://github.com/nfriedly/express-rate-limit for more options
+ */
+  tokenTransferRateLimiting: {
+    // duration of the rate limit window (milliseconds)
+    windowMs: 300000,
+    // maximum number of requests per IP to allow during the rate limit window
+    max: 60,
   },
   /*
  * From Etherpad 1.9.0 onwards, commits from individual users are rate limited

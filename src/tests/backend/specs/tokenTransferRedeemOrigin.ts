@@ -14,6 +14,7 @@ const common = require('../common');
 import settings from '../../../node/utils/Settings';
 
 const db = require('../../../node/db/DB');
+const authorManager = require('../../../node/db/AuthorManager');
 import {SESSION_TRANSFER_HEADER} from '../../../node/hooks/express/tokenTransfer';
 
 let agent: any;
@@ -23,8 +24,19 @@ describe(__filename, function () {
 
   const cookiePrefix = (): string => settings.cookie.prefix || '';
 
-  // Creates a transfer record holding `tokenValue` and returns its id.
+  // Creates a transfer record holding `tokenValue` and returns its id. The
+  // handler only accepts a token the author database already knows about, so
+  // the token is registered as an existing author first.
+  // POST /tokenTransfer only accepts an author token in the canonical format
+  // ('t.' followed by base64url whose length is a multiple of 4). Pad the
+  // labels used below so they stay readable and are still valid tokens.
+  const validToken = (label: string): string => {
+    const body = label.replace(/[^A-Za-z0-9]/g, '');
+    return `t.${body.padEnd(Math.ceil(body.length / 4) * 4, 'x')}`;
+  };
+
   const createCode = async (tokenValue: string): Promise<string> => {
+    await authorManager.getAuthorId(tokenValue, {});
     const res = await agent.post('/tokenTransfer')
         .set('Cookie', `${cookiePrefix()}token=${tokenValue}`)
         .send({})
@@ -53,7 +65,7 @@ describe(__filename, function () {
 
     for (const [name, headers] of refused) {
       it(`rejects ${name} without touching cookies or the code`, async function () {
-        const id = await createCode('t.refused');
+        const id = await createCode(validToken('refused'));
         const res = await redeem(id, headers).expect(403);
 
         // The visitor's cookies must be left exactly as they were.
@@ -71,7 +83,7 @@ describe(__filename, function () {
     }
 
     it('does not redeem over GET, even with the header', async function () {
-      const id = await createCode('t.get');
+      const id = await createCode(validToken('get'));
       const res = await agent.get(`/tokenTransfer/${id}`)
           .set(SESSION_TRANSFER_HEADER, '1')
           .expect(404);
@@ -91,7 +103,7 @@ describe(__filename, function () {
 
   describe('accepted requests', function () {
     it('redeems a same-origin fetch with no Fetch Metadata (plain http)', async function () {
-      const id = await createCode('t.http');
+      const id = await createCode(validToken('http'));
       const res = await redeem(id, {[SESSION_TRANSFER_HEADER]: '1'}).expect(200);
       if (res.body.ok !== true) {
         throw new Error(`expected {ok:true}, got ${JSON.stringify(res.body)}`);
@@ -106,7 +118,7 @@ describe(__filename, function () {
     });
 
     it('redeems when the browser reports Sec-Fetch-Site: same-origin', async function () {
-      const id = await createCode('t.same-origin');
+      const id = await createCode(validToken('sameOrigin'));
       const res = await redeem(id, {
         [SESSION_TRANSFER_HEADER]: '1',
         'Sec-Fetch-Site': 'same-origin',
@@ -119,7 +131,7 @@ describe(__filename, function () {
     });
 
     it('still enforces the TTL and single-use rules', async function () {
-      const id = await createCode('t.ttl');
+      const id = await createCode(validToken('ttl'));
       const key = `tokenTransfer::${id}`;
       const record = await db.get(key);
       record.createdAt = Date.now() - (5 * 60 * 1000 + 1000);

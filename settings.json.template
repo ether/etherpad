@@ -969,6 +969,19 @@
   },
 
   /*
+   * Creating a session transfer code (POST /tokenTransfer) is rate limited per
+   * IP. The default is generous for normal use and only bounds how fast
+   * records can be created.
+   */
+  "tokenTransferRateLimiting": {
+    // duration of the rate limit window (milliseconds)
+    "windowMs": 300000,
+
+    // maximum number of requests per IP to allow during the rate limit window
+    "max": 60
+  },
+
+  /*
    * From Etherpad 1.8.3 onwards, the maximum allowed size for a single imported
    * file is always bounded.
    *
