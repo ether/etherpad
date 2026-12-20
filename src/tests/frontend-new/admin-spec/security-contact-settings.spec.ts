@@ -1,0 +1,92 @@
+import {expect, Page, test} from "@playwright/test";
+import {loginToAdmin} from "../helper/adminhelper";
+
+// The home-page notice links to /settings?focus=securityContact so an admin can
+// fill the setting in without hand-editing JSON. Two things have to work for
+// that: the Settings page must land on the form with that field focused, and
+// the field must exist even when settings.json predates the setting (an install
+// written before `securityContact` existed has no such key).
+
+const NS = '/settings';
+const PREFIX = `42${NS},`;
+
+const parseFrame = (msg: string | Buffer) => {
+  if (typeof msg !== 'string' || !msg.startsWith(PREFIX)) return null;
+  const m = /^(\d*)(\[[\s\S]*)$/.exec(msg.slice(PREFIX.length));
+  if (!m) return null;
+  return {ack: m[1], payload: JSON.parse(m[2]) as unknown[]};
+};
+
+const rebuild = (frame: {ack: string, payload: unknown[]}) =>
+    `${PREFIX}${frame.ack}${JSON.stringify(frame.payload)}`;
+
+// Rewrite the /settings socket payloads: the notice flag off, and optionally a
+// settings.json that does not mention securityContact at all.
+const stubSettings = async (page: Page, opts: {dropKey: boolean}) => {
+  await page.routeWebSocket(/\/socket\.io\//, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      const frame = parseFrame(msg);
+      if (frame && frame.payload[0] === 'settings') {
+        const data = frame.payload[1] as {results?: string, flags?: Record<string, unknown>};
+        data.flags = {...(data.flags ?? {}), securityContactConfigured: false};
+        if (opts.dropKey) data.results = '{}';
+        ws.send(rebuild({...frame, payload: [frame.payload[0], data]}));
+        return;
+      }
+      ws.send(msg);
+    });
+  });
+};
+
+// The shared login helper owns the server URL, so derive the origin from where
+// it landed us instead of spelling the port out again here.
+const adminUrl = async (page: Page, path: string) =>
+    `${new URL(page.url()).origin}/admin${path}`;
+
+const focusedId = (page: Page) =>
+    page.evaluate(() => document.activeElement?.id ?? '');
+
+test.describe('security contact setting from the admin notice', () => {
+  test.beforeEach(async ({page}) => {
+    await loginToAdmin(page, 'admin', 'changeme1');
+  });
+
+  test('the notice links to the settings field, which gets focused', async ({page}) => {
+    await stubSettings(page, {dropKey: false});
+    await page.goto(await adminUrl(page, '/'));
+    const notice = page.getByTestId('security-contact-notice').first();
+    await expect(notice).toBeVisible({timeout: 30000});
+    await expect(notice).toContainText('No security contact is configured.');
+    await expect(notice).toContainText('The Etherpad project uses it only');
+
+    // The action is a button (shared .pm-btn styling), not an underlined text
+    // link; it is still an anchor, so keyboard focus and middle-click work.
+    const action = notice.getByTestId('security-contact-action');
+    await expect(action).toBeVisible();
+    await expect(action).toHaveClass(/\bpm-btn\b/);
+    await expect(action).toHaveClass(/\bpm-btn-primary\b/);
+    await action.click();
+    await expect(page).toHaveURL(/\/admin\/settings\?focus=securityContact$/);
+    await expect(page.getByTestId('settings-form-view')).toBeVisible({timeout: 30000});
+    await expect.poll(() => focusedId(page)).toBe('field-securityContact');
+    await expect(page.locator('#settings-row-securityContact'))
+        .toHaveClass(/settings-row--highlight/);
+  });
+
+  test('a settings.json without the key still gets an editable field', async ({page}) => {
+    await stubSettings(page, {dropKey: true});
+    await page.goto(await adminUrl(page, '/settings?focus=securityContact'));
+    await expect(page.getByTestId('settings-form-view')).toBeVisible({timeout: 30000});
+    const field = page.locator('#field-securityContact');
+    await expect(field).toBeVisible({timeout: 30000});
+    await expect.poll(() => focusedId(page)).toBe('field-securityContact');
+
+    await field.fill('security@example.org');
+    // Nothing is written until Save; the editor buffer carries the new key.
+    await page.getByTestId('mode-toggle-raw').click();
+    await expect(page.getByTestId('settings-raw-textarea'))
+        .toHaveValue(/"securityContact": "security@example\.org"/);
+  });
+});
