@@ -22,56 +22,130 @@ const rebuild = (frame: {ack: string, payload: unknown[]}) =>
 
 // Remove `"securityContact": <value>` — plus the documentation comment above it
 // — from the JSONC text the server sent, leaving every other byte untouched.
-// This is what an install written before the setting existed looks like.
-const dropSecurityContact = (text: string): string => {
-  const prop = /^[ \t]*"securityContact"[ \t]*:/m.exec(text);
-  if (!prop) return text;
+// This is what an install written before the setting existed looks like. It has
+// to cope with a pretty-printed settings.json (comment block above the key) and
+// with a minified single-line one (key first, in the middle or last).
+const WS = /\s/;
 
-  // Where the value ends: just past the comma that terminates the entry, or
-  // just past the value when it is the last one (then the newline stays).
-  // Strings, nesting and comments inside the value are skipped.
-  let end = prop.index + prop[0].length;
-  let depth = 0;
-  let inString = false;
-  for (; end < text.length; end++) {
-    const c = text[end];
-    if (inString) {
-      if (c === '\\') end++;
-      else if (c === '"') inString = false;
-      continue;
-    }
-    if (c === '"') { inString = true; continue; }
-    if (c === '/' && text[end + 1] === '*') {
-      const close = text.indexOf('*/', end + 2);
-      end = close === -1 ? text.length : close + 1;
-      continue;
-    }
-    if (c === '/' && text[end + 1] === '/') {
-      const nl = text.indexOf('\n', end);
-      end = nl === -1 ? text.length : nl - 1;
-      continue;
-    }
-    if (c === '{' || c === '[') depth++;
-    else if (c === '}' || c === ']') depth--;
-    else if (depth === 0 && c === ',') { end++; break; }
-    else if (depth === 0 && c === '\n') break;
+// Index just past the JSON string starting at `i` (an opening quote).
+const readString = (text: string, i: number): number => {
+  let j = i + 1;
+  while (j < text.length) {
+    if (text[j] === '\\') j += 2;
+    else if (text[j] === '"') return j + 1;
+    else j++;
   }
+  return text.length;
+};
 
-  // Start of the property's own line, plus the documentation comment directly
-  // above it (block or whole-line `//`), which documents nothing else.
-  let start = text.lastIndexOf('\n', prop.index) + 1;
+// Index just past the whitespace and comments starting at `i`.
+const skipTrivia = (text: string, i: number): number => {
+  for (;;) {
+    while (i < text.length && WS.test(text[i])) i++;
+    if (text.startsWith('/*', i)) {
+      const close = text.indexOf('*/', i + 2);
+      i = close === -1 ? text.length : close + 2;
+      continue;
+    }
+    if (text.startsWith('//', i)) {
+      const nl = text.indexOf('\n', i);
+      i = nl === -1 ? text.length : nl;
+      continue;
+    }
+    return i;
+  }
+};
+
+// Index just past the value (string, container or bare token) starting at `i`.
+const readValue = (text: string, i: number): number => {
+  const c = text[i];
+  if (c === '"') return readString(text, i);
+  if (c === '{' || c === '[') {
+    const closer = c === '{' ? '}' : ']';
+    let j = i + 1;
+    let depth = 1;
+    while (j < text.length && depth > 0) {
+      if (text[j] === '"') { j = readString(text, j); continue; }
+      if (text.startsWith('/*', j)) {
+        const cl = text.indexOf('*/', j + 2);
+        j = cl === -1 ? text.length : cl + 2;
+        continue;
+      }
+      if (text.startsWith('//', j)) {
+        const nl = text.indexOf('\n', j);
+        j = nl === -1 ? text.length : nl;
+        continue;
+      }
+      if (text[j] === c) depth++;
+      else if (text[j] === closer) depth--;
+      j++;
+    }
+    return j;
+  }
+  let j = i;
+  while (j < text.length && !WS.test(text[j]) && text[j] !== ',' &&
+      text[j] !== '}' && text[j] !== ']') j++;
+  return j;
+};
+
+// Cut out [from, to), swallowing the documentation comment directly above the
+// member's line and — when it was the last member — the comma before it.
+const cutMember = (text: string, from: number, to: number, lastMember: boolean): string => {
+  let start = from;
+  // Only swallow the whole line when nothing but indentation precedes the key.
+  const lineStart = text.lastIndexOf('\n', from - 1) + 1;
+  if (/^[ \t]*$/.test(text.slice(lineStart, from))) start = lineStart;
   let back = start;
-  while (back > 0 && /\s/.test(text[back - 1])) back--;
-  if (back < start) {
-    if (text[back - 1] === '/' && text[back - 2] === '*') {
-      const open = text.lastIndexOf('/*', back - 2);
+  while (back > 0 && /[ \t]/.test(text[back - 1])) back--;
+  if (back > 0 && text[back - 1] === '\n') {
+    const prevEnd = back - 1;
+    const prevStart = text.lastIndexOf('\n', prevEnd - 1) + 1;
+    const prevLine = text.slice(prevStart, prevEnd);
+    if (/^[ \t]*\/\//.test(prevLine)) start = prevStart;
+    else if (prevLine.trimEnd().endsWith('*/')) {
+      const open = text.lastIndexOf('/*', prevStart);
       if (open !== -1) start = open;
-    } else {
-      const lineStart = text.lastIndexOf('\n', Math.max(0, back - 1)) + 1;
-      if (/^[ \t]*\/\//.test(text.slice(lineStart, back))) start = lineStart;
     }
   }
-  return text.slice(0, start) + text.slice(end);
+  if (lastMember) {
+    let c = start;
+    while (c > 0 && WS.test(text[c - 1])) c--;
+    if (c > 0 && text[c - 1] === ',') start = c - 1;
+  }
+  return text.slice(0, start) + text.slice(to);
+};
+
+const dropSecurityContact = (text: string): string => {
+  let i = skipTrivia(text, 0);
+  if (text[i] !== '{') return text;
+  i = skipTrivia(text, i + 1);
+  for (;;) {
+    if (i >= text.length || text[i] === '}') break;
+    if (text[i] !== '"') return text;
+    const keyEnd = readString(text, i);
+    let key: string;
+    try {
+      key = JSON.parse(text.slice(i, keyEnd));
+    } catch {
+      return text;
+    }
+    let j = skipTrivia(text, keyEnd);
+    if (text[j] !== ':') return text;
+    j = skipTrivia(text, j + 1);
+    const sep = skipTrivia(text, readValue(text, j));
+    const target = key === 'securityContact';
+    if (text[sep] === ',') {
+      if (target) return cutMember(text, i, sep + 1, false);
+      i = skipTrivia(text, sep + 1);
+      continue;
+    }
+    if (text[sep] === '}') {
+      if (target) return cutMember(text, i, sep, true);
+      break;
+    }
+    return text;
+  }
+  return text;
 };
 
 // Rewrite the /settings socket payloads: the notice flag off, and optionally a
@@ -146,6 +220,6 @@ test.describe('security contact setting from the admin notice', () => {
     // Nothing is written until Save; the editor buffer carries the new key.
     await page.getByTestId('mode-toggle-raw').click();
     await expect(page.getByTestId('settings-raw-textarea'))
-        .toHaveValue(/"securityContact": "security@example\.org"/);
+        .toHaveValue(/"securityContact"\s*:\s*"security@example\.org"/);
   });
 });
