@@ -435,6 +435,14 @@ export type SettingsType = {
  */
 const DEFAULT_AUTHENTICATION_METHOD = 'sso';
 
+/**
+ * Built-in default for `securityContact`. reloadSettings() restores this
+ * before applying the configuration files, so removing the key from
+ * settings.json/credentials.json stops publishing security.txt after an
+ * in-process restart instead of leaving the old address public.
+ */
+const DEFAULT_SECURITY_CONTACT: string | string[] | null = null;
+
 const settings: SettingsType = {
   /* Root path of the installation */
   root: absolutePaths.findEtherpadRoot(),
@@ -696,7 +704,7 @@ const settings: SettingsType = {
    * disables the endpoint entirely — Etherpad never invents a contact. Set to
    * an email address, a mailto:/https:// or tel: URI, or an array of those.
    */
-  securityContact: null,
+  securityContact: DEFAULT_SECURITY_CONTACT,
   /**
    * SMTP transport for outbound admin notifications. Null `host` keeps the
    * legacy log-only behaviour. Set `host`+`from` (and optionally `auth`) to
@@ -1355,6 +1363,9 @@ export const reloadSettings = () => {
     // in-process restart while a fresh start would use the built-in default.
     // Reset authenticationMethod first so the two agree.
     settings.authenticationMethod = DEFAULT_AUTHENTICATION_METHOD;
+    // Same for securityContact: a removed contact must stop being served at
+    // /.well-known/security.txt right away, not only on the next full start.
+    settings.securityContact = DEFAULT_SECURITY_CONTACT;
 
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);

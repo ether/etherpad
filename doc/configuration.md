@@ -203,9 +203,11 @@ so that people who find a problem can reach whoever runs the instance. Set
 * Each entry is either a plain email address (`admin@example.org`, served as
   `mailto:admin@example.org`) or a URI starting with `mailto:`, `https://` or
   `tel:`. An array keeps the order you list the entries in.
-* Entries containing control characters or spaces, and anything else —
-  including `http://` URLs, which RFC 9116 does not allow — are skipped, with a
-  single warning logged when settings load.
+* Entries containing control characters or spaces, anything that is not a plain
+  email address or one of those three schemes (`http://` URLs are not allowed by
+  RFC 9116), and malformed values such as `admin..ops@example.org` or
+  `https://example.org:abc` are skipped, with a single warning logged when
+  settings load.
 * The default is `null`, which means no contact is configured: both paths answer
   `404`. Etherpad never invents a contact for you.
 

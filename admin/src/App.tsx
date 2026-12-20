@@ -99,6 +99,14 @@ export const App = () => {
       useStore.getState().setShowLoading(false);
     });
 
+    // Sent by the server on connect and again after a settings reload, so the
+    // security-contact notice follows the configuration without a reconnect.
+    settingSocket.on('securityContactConfigured', (payload: any) => {
+      if (typeof payload?.configured === 'boolean') {
+        useStore.getState().setSecurityContactConfigured(payload.configured);
+      }
+    });
+
     // Sent by the server on every connect, even when settings.json can't be
     // read. The update banner and page wait for it (issue #8573).
     settingSocket.on('updatesTier', (tier: unknown) => {
