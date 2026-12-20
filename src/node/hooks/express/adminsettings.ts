@@ -10,6 +10,7 @@ const plugins = require('../../../static/js/pluginfw/plugins');
 import settings, {getEpVersion, getGitCommit, reloadSettings} from '../../utils/Settings';
 import {getLatestVersion} from '../../utils/UpdateCheck';
 import {redactSettings} from '../../utils/AdminSettingsRedact';
+import {hasSecurityContact} from '../../utils/securityContacts';
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
@@ -102,6 +103,10 @@ exports.socketio = (hookName: string, {io}: any) => {
         // /admin/update/status, which is not registered when the tier is
         // "off" (issue #8573). Sent only to admin sockets.
         updatesTier: settings.updates.tier,
+        // Whether /.well-known/security.txt would be served at all. Only the
+        // boolean crosses the wire — the contact addresses themselves stay in
+        // settings.json, which the admin already sees there.
+        securityContactConfigured: hasSecurityContact(settings.securityContact),
       };
       if (settings.showSettingsInAdminPage === false) {
         socket.emit('settings', {results: 'NOT_ALLOWED', flags});

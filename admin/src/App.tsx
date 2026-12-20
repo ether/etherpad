@@ -81,6 +81,10 @@ export const App = () => {
         if (typeof settings.flags.updatesTier === 'string') {
           useStore.getState().setUpdatesTier(settings.flags.updatesTier);
         }
+        if (typeof settings.flags.securityContactConfigured === 'boolean') {
+          useStore.getState().setSecurityContactConfigured(
+              settings.flags.securityContactConfigured);
+        }
       }
       if (settings.results === 'NOT_ALLOWED') {
         console.log('Not allowed to view settings.json')

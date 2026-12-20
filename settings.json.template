@@ -273,6 +273,33 @@
   "adminEmail": null,
 
   /*
+   * Security contacts served at /.well-known/security.txt (RFC 9116), also at
+   * the legacy /security.txt. Null (the default) means no contact is configured
+   * and both paths answer 404 — Etherpad never invents one.
+   *
+   * Each entry is either a plain email address ("admin@example.org", served as
+   * "mailto:admin@example.org") or a URI starting with "mailto:", "https://" or
+   * "tel:". Entries containing control characters or spaces, and anything else
+   * (including http:// URLs, which RFC 9116 does not allow), are skipped with a
+   * warning at startup. An array keeps the order you list them in:
+   *
+   *   "securityContact": ["admin@example.org", "https://example.com/.well-known/contact"]
+   *
+   * Before you set this, know how the address will be used:
+   *
+   *  - It is public. The value is served at /.well-known/security.txt, so
+   *    anyone who asks can read it. Use a role address such as
+   *    security@your-domain rather than a personal one.
+   *  - The Etherpad project only uses it to tell you about a security problem
+   *    with your instance -- for example running a version with known
+   *    vulnerabilities for more than 7 days after a security release. It is
+   *    never used for anything else: no newsletters, no marketing.
+   *  - Other people use it too. Security researchers and scanners may use the
+   *    address to report security issues to you.
+   */
+  "securityContact": null,
+
+  /*
    * SMTP transport for outbound admin notifications. host=null keeps the
    * legacy log-only behaviour (Notifier still dedupes; nothing leaves the
    * box). Set host+from (and optionally auth) to deliver via nodemailer.
