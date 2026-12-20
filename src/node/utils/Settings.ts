@@ -39,6 +39,7 @@ import {parse as parseJsonc, printParseErrorCode, ParseError} from 'jsonc-parser
 import log4js from 'log4js';
 import {createHash} from 'node:crypto';
 import randomString from './randomstring';
+import {parseSecurityContacts} from './securityContacts';
 const suppressDisableMsg = ' -- To suppress these warning messages change ' +
     'suppressErrorsInPadText to true in your settings.json\n';
 import _ from 'underscore';
@@ -400,6 +401,17 @@ export type SettingsType = {
   },
   adminEmail: string | null,
   /**
+   * Contacts for the RFC 9116 security.txt endpoint (/.well-known/security.txt
+   * and the legacy /security.txt). Null (the default) means no contact is
+   * configured and both paths answer 404. A value is either a single entry or
+   * an array of entries; each entry is a plain email address ("admin@example.org",
+   * served as "mailto:admin@example.org") or a URI starting with "mailto:",
+   * "https://" or "tel:". Entries containing control characters or whitespace,
+   * and anything else (including http:// URLs), are skipped with a warning at
+   * settings load time. See src/node/utils/securityContacts.ts.
+   */
+  securityContact: string | string[] | null,
+  /**
    * SMTP transport for outbound admin notifications (updater + future
    * features). Null `host` disables outbound mail — the Notifier still runs
    * and dedupe state is updated, but messages only log `(would send email)`.
@@ -422,6 +434,14 @@ export type SettingsType = {
  * restart as it does after a fresh start.
  */
 const DEFAULT_AUTHENTICATION_METHOD = 'sso';
+
+/**
+ * Built-in default for `securityContact`. reloadSettings() restores this
+ * before applying the configuration files, so removing the key from
+ * settings.json/credentials.json stops publishing security.txt after an
+ * in-process restart instead of leaving the old address public.
+ */
+const DEFAULT_SECURITY_CONTACT: string | string[] | null = null;
 
 const settings: SettingsType = {
   /* Root path of the installation */
@@ -679,6 +699,12 @@ const settings: SettingsType = {
    * Null disables outbound mail from the updater.
    */
   adminEmail: null,
+  /**
+   * Security contacts served at /.well-known/security.txt (RFC 9116). Null
+   * disables the endpoint entirely — Etherpad never invents a contact. Set to
+   * an email address, a mailto:/https:// or tel: URI, or an array of those.
+   */
+  securityContact: DEFAULT_SECURITY_CONTACT,
   /**
    * SMTP transport for outbound admin notifications. Null `host` keeps the
    * legacy log-only behaviour. Set `host`+`from` (and optionally `auth`) to
@@ -1337,6 +1363,9 @@ export const reloadSettings = () => {
     // in-process restart while a fresh start would use the built-in default.
     // Reset authenticationMethod first so the two agree.
     settings.authenticationMethod = DEFAULT_AUTHENTICATION_METHOD;
+    // Same for securityContact: a removed contact must stop being served at
+    // /.well-known/security.txt right away, not only on the next full start.
+    settings.securityContact = DEFAULT_SECURITY_CONTACT;
 
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);
@@ -1390,6 +1419,17 @@ export const reloadSettings = () => {
           `socketIo.crossOriginPadSockets="${settings.socketIo.crossOriginPadSockets}" is ` +
           `not one of ${validCrossOriginPadSockets.join(', ')}; falling back to "reject".`);
       settings.socketIo.crossOriginPadSockets = 'reject';
+    }
+
+    // Validate `securityContact`. Invalid entries are skipped by the
+    // security.txt route, so warn once here (at settings load) rather than on
+    // every request — otherwise a typo would be invisible to the operator.
+    const {rejected: rejectedSecurityContacts} = parseSecurityContacts(settings.securityContact);
+    if (rejectedSecurityContacts.length > 0) {
+      logger.warn(
+          `Ignoring invalid securityContact entr${rejectedSecurityContacts.length === 1 ? 'y' : 'ies'}: ` +
+          `${JSON.stringify(rejectedSecurityContacts)}. Each entry must be an email address or a ` +
+          `mailto:, https:// or tel: URI.`);
     }
 
     // Validate `privacyBanner.dismissal`. The client treats every value other

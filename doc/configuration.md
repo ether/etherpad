@@ -190,6 +190,45 @@ default `cookie.sameSite: "Lax"`, so the admin cannot stay signed in. Set
 `SameSite=None` cookies without `Secure`), and set `trustProxy: true` if TLS
 ends at a reverse proxy. See the `cookie` section of `settings.json.template`.
 
+## security.txt (RFC 9116)
+
+Etherpad can publish a [security.txt](https://www.rfc-editor.org/rfc/rfc9116)
+so that people who find a problem can reach whoever runs the instance. Set
+`securityContact`:
+
+```json
+"securityContact": ["admin@example.org", "https://example.com/.well-known/contact"]
+```
+
+* Each entry is either a plain email address (`admin@example.org`, served as
+  `mailto:admin@example.org`) or a URI starting with `mailto:`, `https://` or
+  `tel:`. An array keeps the order you list the entries in.
+* Entries containing control characters or spaces, anything that is not a plain
+  email address or one of those three schemes (`http://` URLs are not allowed by
+  RFC 9116), and malformed values such as `admin..ops@example.org` or
+  `https://example.org:abc` are skipped, with a single warning logged when
+  settings load.
+* The default is `null`, which means no contact is configured: both paths answer
+  `404`. Etherpad never invents a contact for you.
+
+The file is served at `/.well-known/security.txt` and, for scanners that only
+probe the root, at `/security.txt`. It is public even when
+`requireAuthentication` is `true`, contains one `Contact:` line per configured
+entry plus an `Expires:` line about 180 days out (recomputed on every request),
+and nothing else. In Docker, `SECURITY_CONTACT` sets a single contact.
+
+### Before you set it
+
+* **It is public.** The address is served at `/.well-known/security.txt`, so
+  anyone who asks can read it. Use a role address such as
+  `security@your-domain` rather than a personal one.
+* **The Etherpad project only uses it to tell you about a security problem with
+  your instance** — for example running a version with known vulnerabilities for
+  more than 7 days after a security release. It is never used for anything else:
+  no newsletters, no marketing.
+* **Other people use it too.** Security researchers and scanners may use the
+  address to report security issues to you.
+
 ## Self-update, email, database, and metrics
 
 These areas have their own pages:

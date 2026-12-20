@@ -10,6 +10,8 @@ import { BooleanToggle } from './widgets/BooleanToggle';
 import { NullChip } from './widgets/NullChip';
 import { EnvPill } from './widgets/EnvPill';
 import { useResolvedAt } from '../../store/store';
+import { useTranslation } from 'react-i18next';
+import { helpI18nKeyFor, isFillableSetting, labelI18nKeyFor } from './fillableSettings';
 
 type Props = {
   /** The value node (not the property node). */
@@ -36,6 +38,7 @@ const renderLeaf = (
   node: Node,
   path: JSONPath,
   text: string,
+  key: string,
   onEdit: (path: JSONPath, value: unknown) => void,
   resolvedValue: unknown,
 ) => {
@@ -79,12 +82,26 @@ const renderLeaf = (
     );
   }
   if (node.type === 'null') {
+    // A setting the form can fill in gets an input instead of a read-only chip,
+    // so "unset" is one keystroke away from "set". Same element type as the
+    // string branch above, so typing does not remount the input and lose focus.
+    if (isFillableSetting(key)) {
+      return (
+        <StringInput
+          value=""
+          path={path}
+          nullable
+          onChange={v => onEdit(path, v)}
+        />
+      );
+    }
     return <NullChip path={path} />;
   }
   return null;
 };
 
 export const JsoncNode = ({ node, property, text, onEdit, suppressOwnHeader }: Props) => {
+  const { t } = useTranslation();
   const path = getNodePath(node);
   const key = propertyKey(property);
   // useResolvedAt must be called unconditionally for every JsoncNode
@@ -104,19 +121,36 @@ export const JsoncNode = ({ node, property, text, onEdit, suppressOwnHeader }: P
   // Trailing same-line comments (e.g. "altF9": true, /* focus on … */) are
   // brief per-key annotations: the key itself reads as the label, the comment
   // belongs in the help slot below the control.  See #7740.
+  // Curated translated label for keys whose template comment is too long to be
+  // a label (a whole sentence): it always wins, comment or not — the comment's
+  // explanation stays in the help slot below the control. Otherwise the label
+  // comes from the comment, falling back to the humanized key name.
+  const labelI18nKey = labelI18nKeyFor(key);
+  const fallbackLabel = (): string => (labelI18nKey ? t(labelI18nKey) : humanize(key));
+
   let label: string;
   let help: string;
-  if (leading) {
+  if (labelI18nKey) {
+    label = t(labelI18nKey);
+    const r = leading ? labelAndHelp(leading, key) : null;
+    help = [r?.help, trailing].filter(Boolean).join(' ');
+  } else if (leading) {
     const r = labelAndHelp(leading, key);
     label = r.label;
     help = [r.help, trailing].filter(Boolean).join(' ');
   } else if (trailing) {
-    label = humanize(key);
+    label = fallbackLabel();
     help = trailing;
   } else {
-    label = humanize(key);
+    label = fallbackLabel();
     help = '';
   }
+
+  // Some fields carry a curated, translated warning that must match the wording
+  // shown elsewhere (the home-page notice). It replaces the comment-derived
+  // help rather than being appended, so the row stays short.
+  const helpKey = helpI18nKeyFor(key);
+  if (helpKey) help = t(helpKey);
 
   const rowId = `settings-row-${path.join('.') || 'root'}`;
   const helpId = help ? `${rowId}-help` : undefined;
@@ -171,7 +205,7 @@ export const JsoncNode = ({ node, property, text, onEdit, suppressOwnHeader }: P
         {label}
       </label>
       <div className="settings-row-control">
-        {renderLeaf(node, path, text, onEdit, resolvedValue)}
+        {renderLeaf(node, path, text, key, onEdit, resolvedValue)}
       </div>
       {help && (
         <p className="settings-row-help" id={helpId}>{help}</p>

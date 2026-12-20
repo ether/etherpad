@@ -97,6 +97,11 @@ type StoreState = {
   // requests /admin/update/status when the tier is "off".
   updatesTier: string | null,
   setUpdatesTier: (tier: string | null) => void,
+  // Whether the server has a securityContact configured (i.e. whether
+  // /.well-known/security.txt is served). null until the first `settings`
+  // payload arrives; only the boolean is sent, never the contact itself.
+  securityContactConfigured: boolean | null,
+  setSecurityContactConfigured: (configured: boolean | null) => void,
 }
 
 
@@ -132,6 +137,8 @@ export const useStore = create<StoreState>()((set) => ({
   setGdprAuthorErasureEnabled: (gdprAuthorErasureEnabled)=>set({gdprAuthorErasureEnabled}),
   updatesTier: null,
   setUpdatesTier: (updatesTier) => set({updatesTier}),
+  securityContactConfigured: null,
+  setSecurityContactConfigured: (securityContactConfigured) => set({securityContactConfigured}),
 }));
 
 export const useResolvedAt = (path: JSONPath): unknown =>

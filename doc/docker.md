@@ -174,6 +174,7 @@ The `settings.json.docker` available by default allows to control almost every s
 | `ENABLE_DARK_MODE` | Respect the end user's browser dark-mode preference. When enabled this overrides the admin-configured skin variants and skin name for that user.                                              | `true`                                                                                                                                                                                                          |
 | `ADMIN_PASSWORD`   | the password for the `admin` user (leave unspecified if you do not want to create it)      |                                                                                                                                                                                                                                     |
 | `USER_PASSWORD`    | the password for the first user `user` (leave unspecified if you do not want to create it) |                                                                                                                                                                                                                                     |
+| `SECURITY_CONTACT` | Contact published in `/.well-known/security.txt` (RFC 9116): an email address or a `mailto:`, `https://` or `tel:` URI. Invalid values are skipped; when unset the endpoint answers 404. See [Configuration](/configuration.md). | `null` |
 
 
 ### Updates & privacy (offline / air-gapped)

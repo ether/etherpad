@@ -247,6 +247,21 @@
   "adminEmail": null,
 
   /*
+   * Security contacts served at /.well-known/security.txt (RFC 9116), also at
+   * the legacy /security.txt. Null (the default) answers 404 on both paths.
+   * Each entry is an email address or a mailto:, https:// or tel: URI; invalid
+   * entries are skipped with a warning. This variable carries a single
+   * contact, e.g. SECURITY_CONTACT="admin@example.org"; use settings.json for
+   * an ordered list of several.
+   *
+   * The address is published publicly at /.well-known/security.txt, so use a
+   * role address (security@your-domain), not a personal one. The Etherpad
+   * project only uses it to warn you about security problems with your
+   * instance; other people may use it to report security issues to you.
+   */
+  "securityContact": "${SECURITY_CONTACT:null}",
+
+  /*
    * SMTP transport. host=null keeps log-only behaviour; set host+from to send
    * real mail via nodemailer (lazy-loaded). Pulls from env vars by default —
    * leave the template as-is and provide MAIL_HOST / MAIL_FROM at runtime.
