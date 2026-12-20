@@ -500,6 +500,66 @@ pre {
   z-index: 101;
 }
 
+
+/* Loading screen (Radix dialog shown while a page loads) */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  z-index: 50;
+}
+
+.loading-screen-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  /* Radix moves focus to Dialog.Content; never draw a ring/box around the logo */
+  outline: none;
+}
+
+.loading-screen-content:focus,
+.loading-screen-content:focus-visible {
+  outline: none;
+}
+
+.loading-screen-spinner {
+  width: 64px;
+  height: 64px;
+  border: 2px solid transparent;
+  border-top-color: var(--ep-accent-h);
+  border-bottom-color: var(--ep-accent-h);
+  border-radius: 50%;
+  animation: loading-screen-spin 1s linear infinite;
+}
+
+@keyframes loading-screen-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading-screen-spinner {
+    animation: none;
+  }
+}
+
+.loading-screen-logo {
+  margin-top: 16px;
+}
+
+.loading-screen-logo img {
+  display: block;
+  width: 120px;
+  height: auto;
+}
+
 .dialog-title {
   color: var(--etherpad-color);
   font-size: 2em;
