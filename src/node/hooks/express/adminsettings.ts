@@ -3,6 +3,7 @@
 
 import {PAD_FILTERS, PadFilter, PadQueryResult, PadSearchQuery} from "../../types/PadSearchQuery";
 import log4js from 'log4js';
+import type {Socket} from 'socket.io';
 
 const fsp = require('fs').promises;
 const hooks = require('../../../static/js/pluginfw/hooks');
@@ -49,7 +50,7 @@ const safeErr = (err: unknown): string => {
 
 // Admin sockets that passed the is_admin check, so a settings reload can push
 // refreshed derived flags to them without waiting for the client to reconnect.
-const adminSockets = new Set<any>();
+const adminSockets = new Set<Socket>();
 
 /**
  * Tell one admin client whether /.well-known/security.txt would be served at
@@ -58,7 +59,7 @@ const adminSockets = new Set<any>();
  * payload) because `load` emits nothing when the settings file cannot be read,
  * and because nothing re-sends it after an in-process restart.
  */
-const emitSecurityContactFlag = (socket: any) => {
+const emitSecurityContactFlag = (socket: Socket) => {
   try {
     socket.emit('securityContactConfigured', {
       configured: hasSecurityContact(settings.securityContact),

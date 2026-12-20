@@ -20,8 +20,65 @@ const parseFrame = (msg: string | Buffer) => {
 const rebuild = (frame: {ack: string, payload: unknown[]}) =>
     `${PREFIX}${frame.ack}${JSON.stringify(frame.payload)}`;
 
+// Remove `"securityContact": <value>` — plus the documentation comment above it
+// — from the JSONC text the server sent, leaving every other byte untouched.
+// This is what an install written before the setting existed looks like.
+const dropSecurityContact = (text: string): string => {
+  const prop = /^[ \t]*"securityContact"[ \t]*:/m.exec(text);
+  if (!prop) return text;
+
+  // Where the value ends: just past the comma that terminates the entry, or
+  // just past the value when it is the last one (then the newline stays).
+  // Strings, nesting and comments inside the value are skipped.
+  let end = prop.index + prop[0].length;
+  let depth = 0;
+  let inString = false;
+  for (; end < text.length; end++) {
+    const c = text[end];
+    if (inString) {
+      if (c === '\\') end++;
+      else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') { inString = true; continue; }
+    if (c === '/' && text[end + 1] === '*') {
+      const close = text.indexOf('*/', end + 2);
+      end = close === -1 ? text.length : close + 1;
+      continue;
+    }
+    if (c === '/' && text[end + 1] === '/') {
+      const nl = text.indexOf('\n', end);
+      end = nl === -1 ? text.length : nl - 1;
+      continue;
+    }
+    if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') depth--;
+    else if (depth === 0 && c === ',') { end++; break; }
+    else if (depth === 0 && c === '\n') break;
+  }
+
+  // Start of the property's own line, plus the documentation comment directly
+  // above it (block or whole-line `//`), which documents nothing else.
+  let start = text.lastIndexOf('\n', prop.index) + 1;
+  let back = start;
+  while (back > 0 && /\s/.test(text[back - 1])) back--;
+  if (back < start) {
+    if (text[back - 1] === '/' && text[back - 2] === '*') {
+      const open = text.lastIndexOf('/*', back - 2);
+      if (open !== -1) start = open;
+    } else {
+      const lineStart = text.lastIndexOf('\n', Math.max(0, back - 1)) + 1;
+      if (/^[ \t]*\/\//.test(text.slice(lineStart, back))) start = lineStart;
+    }
+  }
+  return text.slice(0, start) + text.slice(end);
+};
+
 // Rewrite the /settings socket payloads: the notice flag off, and optionally a
-// settings.json that does not mention securityContact at all.
+// settings.json that does not mention securityContact at all. The rest of the
+// real file is kept verbatim — replacing the whole payload with `{}` would not
+// exercise "key absent" but a settings file the admin UI rejects outright (its
+// JSON check treats a brace-only file as invalid), which is a different thing.
 const stubSettings = async (page: Page, opts: {dropKey: boolean}) => {
   await page.routeWebSocket(/\/socket\.io\//, (ws) => {
     const server = ws.connectToServer();
@@ -31,7 +88,9 @@ const stubSettings = async (page: Page, opts: {dropKey: boolean}) => {
       if (frame && frame.payload[0] === 'settings') {
         const data = frame.payload[1] as {results?: string, flags?: Record<string, unknown>};
         data.flags = {...(data.flags ?? {}), securityContactConfigured: false};
-        if (opts.dropKey) data.results = '{}';
+        if (opts.dropKey && typeof data.results === 'string') {
+          data.results = dropSecurityContact(data.results);
+        }
         ws.send(rebuild({...frame, payload: [frame.payload[0], data]}));
         return;
       }
