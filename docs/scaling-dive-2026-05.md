@@ -1,8 +1,36 @@
 # Scaling dive — 2026-05
 
-**Closes Phase 2 of #7756.** Numbers-backed answer to "how many editors can be on one pad, and what is the bottleneck when it falls over?"
+**Numbers-backed answer to "how many editors can be on one pad, and what is the bottleneck when it falls over?"** Parent issue: [#7756](https://github.com/ether/etherpad/issues/7756), which is being closed with a summary that links this document.
 
 Every claim links to a CI run whose `report.json` is downloadable for re-analysis.
+
+## Status (December 2026)
+
+This investigation is **closed**. Every lever below has been measured and either merged or rejected; nothing is still awaiting a decision. If you are about to do performance or scaling work on Etherpad, read this file first, check the summary table below before you start, and add your result to that table when you are done. Do not repeat a lever listed there as rejected without new evidence.
+
+## Summary of what was tried
+
+One row per lever and per experiment. Numbers are taken from the sections below; where an early headline was later retracted, the retraction is noted at the point of the claim.
+
+**Read the noise caveat before trusting any single number here.** Below the cliff, three identical runs of `develop` produced p95 between 38 and 71 ms at step 300 (1.9× spread) and 39 to 122 ms at step 350 (3.1× spread). Single-run lever-vs-baseline differences in that range are inside the noise envelope — the retracted #7768 headline came from exactly that mistake. Score with N ≥ 3 runs and report min/median/max.
+
+| Lever | What it was | PR or issue | Result | Verdict |
+|---|---|---|---|---|
+| 0 — baseline | Stock `develop`, default settings, sweep `authors=100..500:step=50:dwell=8s:warmup=2s` | — | Cliff at step 400: p95 2015 ms, apply_mean 39.1 ms, 54.2 CPU-seconds accumulated in 8 wall-seconds (~6.8 cores of work) on a 4-vCPU runner | Finding |
+| 1 — `perMessageDeflate` | Compress socket.io wire bytes | — | Never measured | Not run |
+| 2 — `--max-old-space-size=4096` | Larger V8 old space via `NODE_OPTIONS` | — | p95 deltas -8 / +8 / 0 ms at steps 100 / 200 / 300; RSS comparable | Rejected (no effect) |
+| 3 — per-socket fan-out serialization + NEW_CHANGES_BATCH | Claim `(startRev, headRev]` immediately so overlapping fan-outs skip; pack queued revs into one batch emit | [#7768](https://github.com/ether/etherpad/pull/7768) | Like-for-like N=3 slightly net-negative across the curve (step 300: 38/45/71 vs 40/77/119); the earlier "70% p95 drop at step 200" was a cross-matrix-entry artefact | Not merged as a performance change; its correctness claim (overlapping fan-outs can race, a failed emit can lose revisions) is unverified and to be examined separately as a possible bug |
+| 4 — `socketTransportProtocols: ["websocket"]` | Drop the polling fallback | [#7767](https://github.com/ether/etherpad/issues/7767) (closed) | Reliably worst at the cliff: its minimum (2463 ms at step 400) equals baseline's maximum | Rejected (reliably worst at the cliff) |
+| 5 — raw `ws` | Drop socket.io entirely | — | Never attempted | Not run |
+| 6 — `historicalAuthorData` cache | Cache author data per pad to collapse join-time lookups | [#7769](https://github.com/ether/etherpad/pull/7769) | Net-negative above 300 authors (step 350: 301/488/633 vs 39/39/122); motivating hypothesis falsified | Rejected (net-negative above 300 authors; the join-path thundering herd it targeted does not exist) |
+| 7 — rebase-loop prefetch | Collapse N `pad.getRevision` awaits into one `Promise.all` | [#7770](https://github.com/ether/etherpad/pull/7770) | apply_mean and p95 unchanged within noise at every step | Rejected (no effect; cached `getRevision` resolves via microtask, so the model was wrong) |
+| 8 — engine.io WS transport-level packing | Monkey-patch the WS transport so multi-packet flushes go out as one frame | [#7772](https://github.com/ether/etherpad/pull/7772) | apply_mean 23.86 ms vs baseline 16.15 ms at step 350 — neutral-to-worse | Rejected (the patch never fired; engine.io flushes as soon as the transport is writable) |
+| 8b — engine.io socket flush deferral | Coalesce `sendPacket` calls via `queueMicrotask` before draining `writeBuffer` | [#7774](https://github.com/ether/etherpad/pull/7774) | Tighter tail at mid-load (step 300 max 71 → 58 ms, step 350 max 122 → 110 ms); not a cliff-mover | Rejected (closed unmerged December 2026; the gain did not justify a new setting and ~290 lines) |
+| 9 — SessionManager throw-as-control-flow | Non-throwing `getSessionInfoOrNull` for the internal callers | [#7775](https://github.com/ether/etherpad/pull/7775) | -1.4% to -5.3% CPU% alone; -12% to -20% CPU% stacked with #7776, cliff effectively ~400 → ~500 authors | Merged |
+| 10 — `settings.loadTest` per-message warn | Move the loadTest warning from every message to startup | [#7776](https://github.com/ether/etherpad/pull/7776) | -3.6% to -8.9% CPU% alone; p95 -9% to -16% past the cliff | Merged |
+| Measurement artefact fix | Raise `commitRateLimiting.points` to 1 000 000 in the dive workflow so colocated authors stop sharing one bucket | [etherpad-load-test#105](https://github.com/ether/etherpad-load-test/pull/105) | Removed the fake "250-author cliff"; the real ceiling is ~350-400 authors | Finding |
+| Local vCPU scaling experiment | Same sweep locally with the SUT pinned to 4 vs 8 cores via `taskset` | — | Cliff at ~350 authors on both; 96-98% CPU% of a single core | Finding |
+| Worker-thread `applyToText` microbenchmark | Per-call offload of OT apply to a `node:worker_threads` worker | — | Worker round-trip slower than synchronous execution at every size (+11% at 10 KB up to +326% at 2 MB) | Finding |
 
 ## TL;DR
 
@@ -12,9 +40,9 @@ Every claim links to a CI run whose `report.json` is downloadable for re-analysi
 
 3. **Server-side changeset apply is not the bottleneck.** `etherpad_changeset_apply_duration_seconds_{sum,count}` mean stays under 13 ms up to 300 authors. apply_mean ballooning to 40+ ms at the cliff is **OS preemption** (4 vCPU can't run 7 cores of work simultaneously), not slow code paths.
 
-4. **Two changes hold up under the dive and are merge-worthy:**
-   - **Per-socket fan-out serialization** ([#7768](https://github.com/ether/etherpad/pull/7768)): claims the `(startRev, headRev]` range immediately so a second concurrent `updatePadClients` for the same socket sees the bumped rev and skips. 70% p95 drop at step 200 in [run 25941483750](https://github.com/ether/etherpad-load-test/actions/runs/25941483750) — *not* from the NEW_CHANGES_BATCH framing (which never fired in steady state) but from preventing CPU contention between overlapping fan-outs.
-   - **Per-pad `historicalAuthorData` cache** ([#7769](https://github.com/ether/etherpad/pull/7769)): collapses simultaneous joiners' Promise.all-over-all-authors into one shared computation. Doesn't move the dive cliff (steady-state CPU is the wall) but fixes a real production thundering-herd at join time.
+4. **The two changes that looked merge-worthy mid-dive did not survive N=3 scoring, and neither was merged.** *(Retracted — this point originally claimed both were merge-worthy and that #7768 gave a 70% p95 drop.)*
+   - **Per-socket fan-out serialization + NEW_CHANGES_BATCH** ([#7768](https://github.com/ether/etherpad/pull/7768)): the 70% p95 drop at step 200 in [run 25941483750](https://github.com/ether/etherpad-load-test/actions/runs/25941483750) was a cross-matrix-entry comparison inside the noise envelope. The like-for-like N=3 comparison ("Lever 3 re-evaluation" below) is slightly net-negative across the curve, so it was not merged as a performance change. Its correctness claim — that overlapping fan-outs on one socket can race and that a failed emit can lose revisions — has **not** been independently verified; treat it as a possible bug to investigate separately, not as a performance lever.
+   - **Per-pad `historicalAuthorData` cache** ([#7769](https://github.com/ether/etherpad/pull/7769)): the motivating hypothesis (a join-path thundering herd) was falsified — the cliff that prompted the PR was the rate-limit artefact from point 1 — and the implementation was net-negative above 300 authors. Closed unmerged.
 
 5. **Four directions did not pan out** and are documented for the record:
    - WebSocket-only transport (`socketTransportProtocols: ["websocket"]`): consistently **worse** at high concurrency. Cause traced to engine.io's WebSocket transport sending one frame per packet vs polling's payload-batched HTTP responses. See [#7767](https://github.com/ether/etherpad/issues/7767).
@@ -22,9 +50,9 @@ Every claim links to a CI run whose `report.json` is downloadable for re-analysi
    - Message-level batching alone (debounced fan-out, [first #7766 attempt, closed](https://github.com/ether/etherpad/pull/7766)): didn't reduce emit volume — the per-socket loop still fires one emit per rev regardless of how many revs are pending in one call.
    - Rebase-loop `Promise.all` prefetch ([#7770, closed](https://github.com/ether/etherpad/pull/7770)): cached `pad.getRevision` resolves via **microtask** continuation, not macrotask. Microtasks drain freely under CPU pressure so collapsing N→1 yields buys nothing.
 
-The next concrete direction with leverage is **engine.io transport-level packing** — sending multiple engine.io packets in one WebSocket frame instead of one frame per packet. See "Where to take this next" below.
+The next concrete direction with leverage was thought to be **engine.io transport-level packing** — sending multiple engine.io packets in one WebSocket frame instead of one frame per packet. *(Update: this was tried twice, as the monkey-patch [#7772](https://github.com/ether/etherpad/pull/7772) and the flush-deferral follow-up [#7774](https://github.com/ether/etherpad/pull/7774); both were closed unmerged. See levers 8 and 8b.)*
 
-**Update (later in the dive):** CPU profiling against the SUT under load identified two adjacent log4js entry paths that together drive **-12% to -20% of total process CPU** when fixed in combination — see [#7775](https://github.com/ether/etherpad/pull/7775) (SessionManager throw-as-control-flow) and [#7776](https://github.com/ether/etherpad/pull/7776) (settings.loadTest per-message warn). At step 400, two of three N=3 combined-branch runs landed *below* the cliff entirely. **This effectively moves the cliff from ~400 to ~500 authors.** A local taskset experiment confirmed the remaining cliff is single-event-loop-bound, not total-CPU-bound: 4-core and 8-core SUTs hit the cliff at the same step. Worker-thread offload of OT (~25% of profile) is the smallest next architectural step.
+**Update (later in the dive):** CPU profiling against the SUT under load identified two adjacent log4js entry paths that together drive **-12% to -20% of total process CPU** when fixed in combination — see [#7775](https://github.com/ether/etherpad/pull/7775) (SessionManager throw-as-control-flow) and [#7776](https://github.com/ether/etherpad/pull/7776) (settings.loadTest per-message warn), both since merged. At step 400, two of three N=3 combined-branch runs landed *below* the cliff entirely. **This effectively moves the cliff from ~400 to ~500 authors.** A local taskset experiment confirmed the remaining cliff is single-event-loop-bound, not total-CPU-bound: 4-core and 8-core SUTs hit the cliff at the same step. Worker-thread offload of OT (~25% of profile) is the smallest next architectural step.
 
 ## Methodology
 
@@ -93,7 +121,7 @@ Within noise. RSS comparable. No effect.
 
 **Verdict: do not recommend.** Memory isn't where the cost lives.
 
-### Lever 3 — fan-out batching (per-socket serialization + NEW_CHANGES_BATCH) — **open as [#7768](https://github.com/ether/etherpad/pull/7768)**
+### Lever 3 — fan-out batching (per-socket serialization + NEW_CHANGES_BATCH) — [#7768](https://github.com/ether/etherpad/pull/7768)
 
 The dive identified fan-out emits scaling O(N²) as the dominant per-csps work. This PR delivers two changes bundled together:
 
@@ -116,6 +144,8 @@ The dive's apply-duration histogram confirms the mechanism: of 66 069 applies at
 **Important caveat:** `etherpad_socket_emits_total{type=NEW_CHANGES_BATCH}` stayed at 0 in this run because the steady-state catch-up is 1 rev at a time per recipient. So the *win above is from change A* (serialization), not change B (batching). The batching codepath fires under server slowness (GC pauses, disk hiccups, sustained delays inside `updatePadClients`) — and the serialization in change A guarantees we'll coalesce when there's something to coalesce.
 
 **Verdict: recommend merging.** Both changes are correctness-preserving (the rev-claim-rollback keeps the original retry semantics; batching is flag-gated). Change A is a real correctness improvement on top of being a perf win — the previous implementation was racy under concurrent commits.
+
+*(Retracted. The N=3 like-for-like re-evaluation below shows no perf improvement, and #7768 was not merged as a performance change. The correctness claim above has not been independently verified — if it holds it is a possible bug worth investigating on its own, not a performance lever.)*
 
 ### Lever 4 — `socketTransportProtocols: ["websocket"]` (drop polling fallback)
 
@@ -160,6 +190,8 @@ Two compounding problems:
 The HistoricalAuthorDataCache module is a useful template; if anyone revisits, drop the defensive clone (replace with a "don't mutate" contract) and the result might net out positive in actual production thundering-herd scenarios that the dive doesn't measure.
 
 **Verdict: recommend merging** for the production correctness benefit. Not a cliff-mover.
+
+*(Retracted. #7769 was closed unmerged: the N=3 comparison above is net-negative above 300 authors and the motivating hypothesis was falsified.)*
 
 ### Lever 7 — rebase-loop prefetch (closed [#7770](https://github.com/ether/etherpad/pull/7770))
 
@@ -217,9 +249,9 @@ Triple-running #7768 against develop *with matching matrix entry* (not cross-mat
 
 **The serialization is slightly NET-NEGATIVE across the curve, not a win.** The earlier "70% drop" and the subsequent "tighter envelope" claims were both cross-matrix-entry comparisons confounded by the noise envelope. The actually like-for-like comparison shows no perf improvement.
 
-The serialization is still a real correctness fix (overlapping fan-outs on the same socket were racy under concurrent commits, and the rev-claim-with-rollback prevents lost revisions on emit error), but the **perf headline was wrong**. #7768's recommendation now stands on the correctness benefit only, not performance.
+The **perf headline was wrong.** The claimed correctness fix — overlapping fan-outs on the same socket racing under concurrent commits, with the rev-claim-with-rollback preventing lost revisions on emit error — has **not been independently verified**. It is worth looking at separately as a possible bug, but it is not a performance lever and it was not the reason this PR was left unmerged.
 
-### Lever 9 — SessionManager throw-as-control-flow (open as [#7775](https://github.com/ether/etherpad/pull/7775))
+### Lever 9 — SessionManager throw-as-control-flow (merged [#7775](https://github.com/ether/etherpad/pull/7775))
 
 **Hotspot identified via direct-Node CPU profile** of develop at the 100→400 author dive sweep (etherpad-load-test workflow [run 25956384097](https://github.com/ether/etherpad-load-test/actions/runs/25956384097), profile capture pipeline in load-test #109/#110/#111). The captured `.cpuprofile` shows two adjacent hotspots that share one root cause:
 
@@ -253,7 +285,7 @@ The same profile also flagged:
 - **~13% in ueberdb `_setLocked` / `_write` / `evictOld` plus dirty-ts `_flush` / `writev`.** Most of this is *test-harness artifact* — the dive runs against the default `dirty.db` file-backed store. Production deployments with Postgres/SQLite see a different CPU profile here. Documenting so future readers don't chase this as a code lever.
 - **~4% attributable to `__name(fn, "...")` wrappers** (esbuild/tsx name-preservation helpers). May be reducible by shipping pre-built JS for production rather than transpiling at runtime via `tsx/cjs`; out of scope for this dive.
 
-### Lever 10 — `settings.loadTest` per-message warn (open as [#7776](https://github.com/ether/etherpad/pull/7776))
+### Lever 10 — `settings.loadTest` per-message warn (merged [#7776](https://github.com/ether/etherpad/pull/7776))
 
 While capturing the lever-9 profile against the *post-#7775* perf branch ([run 25957515210](https://github.com/ether/etherpad-load-test/actions/runs/25957515210)), the log4js cost (4% of total CPU, inverted-caller pointing at `SecurityManager.checkAccess`) was *unchanged* — which surfaced the real root cause. Line 78-81 of `SecurityManager.ts`:
 
@@ -321,7 +353,7 @@ To answer "is the cliff CPU-bound or event-loop-bound", I ran the same dive swee
 
 Doubling cores produced no improvement. The 96-98% CPU% reading is `process.cpuUsage()` against a single Node thread — it maxes out at one full core. **The cliff is single-event-loop-bound, not total-CPU-bound.** Adding cores via cluster-mode or bigger boxes does not move the cliff for a single Etherpad process. The application-layer levers (this dive) are the only way forward at fixed process count, and worker-thread offload of OT (~25% of profile spent in `Changeset.applyToAText`) is the next architectural step worth a separate program of work.
 
-### Lever 8b — engine.io socket flush deferral (open as [#7774](https://github.com/ether/etherpad/pull/7774))
+### Lever 8b — engine.io socket flush deferral (closed unmerged [#7774](https://github.com/ether/etherpad/pull/7774))
 
 Real follow-up to the closed lever 8. Instead of patching `transport.send(packets[])`, patch `Socket.prototype.sendPacket` to schedule a coalesced flush via `queueMicrotask`. Multiple `sendPacket` calls in the same task accumulate in `writeBuffer`; the queued microtask drains the whole batch via `transport.send`. The transport then sees N > 1 packets and the engine.io WS transport's existing batched-send loop has more to work with on each call.
 
@@ -341,29 +373,37 @@ Mechanism: deferred flush gives more packets per WS frame → fewer per-frame sy
 
 **Verdict: modest mid-load win, recommend merging.** Caveat: N=3 makes the signal directional rather than statistically tight; the visible tail reduction at step 300-350 across 3 independent runs is what the data supports.
 
+*(Retracted. #7774 is being closed unmerged in December 2026: the small tail-latency gain at 300-350 authors did not justify introducing a new setting and ~290 lines.)*
+
 ## Recommendation
 
-**Merge in priority order:**
+This section was written while the work was in flight as a merge queue. It is kept for the record; the outcome now reflects the December 2026 close-out. *(Superseded: it originally ordered #7775 + #7776 first, then #7774, then #7768 "for the correctness fix". #7774 and #7768 were not merged.)*
 
-0. **Merge #7775 + [#7776](https://github.com/ether/etherpad/pull/7776) together.** They attack adjacent log4js entry paths and N=3 measured combined impact is **-12% to -20% CPU% across the full cliff sweep**, with the p95 cliff effectively shifting from ~400 → ~500 authors (two of three combined runs at step 400 land below the cliff entirely). Super-additive interaction — landing only one captures < half the win.
-1. **[#7775](https://github.com/ether/etherpad/pull/7775)** — SessionManager throw-as-control-flow fix. N=3 measured 2-5% CPU% reduction alone (less when paired). No public-API behavior change; passes existing API test suite. Mechanical and low-risk.
-2. **[#7776](https://github.com/ether/etherpad/pull/7776)** — `settings.loadTest` per-message warning. N=3 measured 3.6-8.9% CPU% reduction alone. Test-harness-facing today but always-on logical cleanup. See item 0 for the recommended packaging.
-3. **[#7774](https://github.com/ether/etherpad/pull/7774)** — engine.io socket flush deferral. Tighter tail at step 300-350 (N=3). Wire-compatible, server-side only.
-4. **[#7768](https://github.com/ether/etherpad/pull/7768)** — per-socket fan-out serialization + NEW_CHANGES_BATCH. No measurable perf benefit in N=3 testing — recommend merging for the **correctness fix** (the original code was racy under concurrent commits and could lose revisions on emit error). NEW_CHANGES_BATCH framing is dormant at steady-state and fires under server slowness as forward-compat groundwork.
-5. **[#7762](https://github.com/ether/etherpad/pull/7762)** — Prometheus metrics. Already merged; instrument for any further dive.
+**Merged:**
 
-**Do not merge:**
+- **[#7775](https://github.com/ether/etherpad/pull/7775)** — SessionManager throw-as-control-flow fix. N=3 measured 2-5% CPU% reduction alone (less when paired). No public-API behavior change; passes existing API test suite. Mechanical and low-risk.
+- **[#7776](https://github.com/ether/etherpad/pull/7776)** — `settings.loadTest` per-message warning. N=3 measured 3.6-8.9% CPU% reduction alone. Test-harness-facing today but always-on logical cleanup.
+- **[#7762](https://github.com/ether/etherpad/pull/7762)** — Prometheus metrics. Instrument for any further dive.
 
-- WebSocket-only transport (lever 4) — reliably worst at the cliff across 3 runs.
+Landing #7775 and #7776 together matters more than either alone: they attack adjacent log4js entry paths and the combined N=3 impact is **-12% to -20% CPU% across the full cliff sweep**, with the p95 cliff effectively shifting from ~400 → ~500 authors (two of three combined runs at step 400 land below the cliff entirely). Super-additive interaction — landing only one captures less than half the win.
+
+**Closed unmerged:**
+
+- WebSocket-only transport (lever 4) — reliably worst at the cliff across 3 runs. The underlying question was investigated in [#7767](https://github.com/ether/etherpad/issues/7767), which is now closed.
 - `--max-old-space-size` heap bump (lever 2) — no effect.
 - The closed `fanoutDebounceMs` ([#7766](https://github.com/ether/etherpad/pull/7766)) — superseded by lever 3.
 - The closed rebase-loop prefetch ([#7770](https://github.com/ether/etherpad/pull/7770)) — didn't help.
 - The closed `historicalAuthorData` cache ([#7769](https://github.com/ether/etherpad/pull/7769)) — net-negative above 300 authors; motivating hypothesis was falsified.
 - The closed engine.io WS packing ([#7772](https://github.com/ether/etherpad/pull/7772)) — patch never fired because engine.io's flush drains too eagerly.
+- The closed engine.io socket flush deferral ([#7774](https://github.com/ether/etherpad/pull/7774)) — small tail-latency gain at 300-350 authors did not justify a new setting and ~290 lines.
+
+**Not merged as a performance change:**
+
+- [#7768](https://github.com/ether/etherpad/pull/7768) — per-socket fan-out serialization + NEW_CHANGES_BATCH. No measurable perf benefit in N=3 testing; like-for-like it is slightly net-negative. Its correctness claim (overlapping fan-outs on one socket can race, and a failed emit can lose revisions) has not been independently verified. If it holds, that is a possible bug to look at separately — it is not a performance lever.
 
 ## Where to take this next
 
-The dive's cliff at 350-400 authors is **single-event-loop saturation on one core, regardless of host vCPU count** (confirmed by local taskset experiment: 4-core and 8-core SUTs hit the same cliff at the same step with one full core busy). With #7775+#7776 stacked the cliff effectively moves from ~400 to ~500 authors and CPU% drops 12-20% across the whole sweep. With #7774 (flush deferral) a modest tail-latency improvement on top. With #7768 a correctness fix that costs nothing. Further ceiling extension needs to attack one of two remaining surfaces:
+The dive's cliff at 350-400 authors is **single-event-loop saturation on one core, regardless of host vCPU count** (confirmed by local taskset experiment: 4-core and 8-core SUTs hit the same cliff at the same step with one full core busy). With #7775+#7776 stacked the cliff effectively moves from ~400 to ~500 authors and CPU% drops 12-20% across the whole sweep. Flush deferral (#7774) was tried as a follow-up and closed unmerged — the tail-latency gain at 300-350 authors did not justify a new setting and ~290 lines. #7768 was not merged as a performance change. Further ceiling extension needs to attack one of two remaining surfaces:
 
 1. **Per-call worker-thread offload of `applyToText` — falsified by microbenchmark.** Initial hypothesis: `applyToText` is pure-functional (Changeset.ts:404), so dispatching it to a `node:worker_threads` worker would free the main event loop for the duration of the call. Per-call benchmark (branch `experiment/worker-thread-applytotext`, file `src/scaling-bench/applyToText-bench.ts`) on the same Ryzen 5 3600 box, Node 25.9.0:
 
@@ -383,7 +423,7 @@ The dive's cliff at 350-400 authors is **single-event-loop saturation on one cor
 
 4. **Better measurement methodology.** Single-run lever comparisons sit inside the noise envelope below the cliff. Future dive scoring should default to N≥3 trials and report min/median/max. The triple-run pattern this doc adopted is the template; N=5+ would tighten conclusions further.
 
-The application-level surface has been explored end-to-end. Most non-trivial code levers that were thought to be wins turned out to be either inside the noise envelope (#7766 closed, #7770 closed, #7768 perf claim wrong) or net-negative (#7769 closed). The CPU-profile-identified levers are the exception: #7775 + #7776 stacked deliver -12% to -20% CPU% with the cliff effectively shifting from ~400 to ~500 authors — the biggest single-direction perf improvement in this program, and the first set of changes that move the cliff position itself rather than just thinning the tail. #7774 layers a modest additional tail-latency improvement on top. **Past this point the cliff is no longer hardware-bound; it's single-event-loop-bound** — verified by the local taskset experiment showing the cliff doesn't move when you give Etherpad more cores. Per-call worker-thread offload of `applyToText` was prototyped and falsified (postMessage overhead exceeds the work; see "Where to take this next" below). The remaining architectural lever for *one pad with N authors* is per-pad worker isolation; for *N pads across many cores* it's a sticky-session cluster — both substantially larger changes.
+The application-level surface has been explored end-to-end. Most non-trivial code levers that were thought to be wins turned out to be either inside the noise envelope (#7766 closed, #7770 closed, #7768 perf claim wrong) or net-negative (#7769 closed). The CPU-profile-identified levers are the exception: #7775 + #7776 stacked deliver -12% to -20% CPU% with the cliff effectively shifting from ~400 to ~500 authors — the biggest single-direction perf improvement in this program, and the first set of changes that move the cliff position itself rather than just thinning the tail. #7774 (flush deferral) was closed unmerged: its tail-latency gain did not justify a new setting. **Past this point the cliff is no longer hardware-bound; it's single-event-loop-bound** — verified by the local taskset experiment showing the cliff doesn't move when you give Etherpad more cores. Per-call worker-thread offload of `applyToText` was prototyped and falsified (postMessage overhead exceeds the work; see "Where to take this next" below). The remaining architectural lever for *one pad with N authors* is per-pad worker isolation; for *N pads across many cores* it's a sticky-session cluster — both substantially larger changes.
 
 ## Roadmap for future effort
 
@@ -391,7 +431,7 @@ Concrete options for whoever picks this up next, ordered roughly by impact-per-t
 
 ### Tier 1 — small, mostly mechanical
 
-1. **Merge the 3 ready perf PRs** (#7775 + #7776 + #7774). *Cost: review + merge time only, no dev.* Locks in the −12-20% already measured by this dive. The blocker is a maintainer call, not engineering work.
+1. **Merge the 3 ready perf PRs** (#7775 + #7776 + #7774) — *done.* #7775 and #7776 are merged, locking in the −12-20% measured by this dive; #7774 was closed unmerged in December 2026.
 
 2. **Implement [#7780](https://github.com/ether/etherpad/issues/7780)** (room-broadcast fan-out in `updatePadClients`). Shape A from the issue: split steady-state from catch-up. *Cost: ~1 day code + N=3 dive verification.* Predicted **+5-7% CPU headroom**; cliff likely from ~500 → ~550 authors.
 
@@ -423,7 +463,25 @@ Concrete options for whoever picks this up next, ordered roughly by impact-per-t
 
 ### Recommended next move
 
-**Option 2 (implement #7780).** It's the only Tier 1 item that needs code; it's bounded; it has a clear measurement plan from the issue; and it moves the cliff a measurable extra ~10%. After that lands, **Tier 2 option 4 (selective fan-out)** is the biggest user-visible win for 1000+ authors per pad and is the natural next program of work.
+**Option 2 (implement #7780).** It's the only remaining Tier 1 item that needs code; it's bounded; it has a clear measurement plan from the issue; and it moves the cliff a measurable extra ~10%. After that lands, **Tier 2 option 4 (selective fan-out)** is the biggest user-visible win for 1000+ authors per pad and is the natural next program of work.
+
+## Not tried yet
+
+Nothing in this list has been implemented or measured. Cost estimates are the ones given in the roadmap and "Out of scope" sections above; they were written during the dive and have not been re-checked.
+
+- **`perMessageDeflate`** (lever 1) — expose it through `settings.socketIo` and measure. *Cost: a small core PR, sequenced after a candidate that benefits from compressed wire bytes.*
+- **[#7780](https://github.com/ether/etherpad/issues/7780) room-broadcast fan-out** (`io.in(padId).emit(msg)` instead of a per-recipient loop in `updatePadClients`). Open, not implemented. *Cost: ~1 day code + N=3 dive verification; predicted +5-7% CPU headroom.*
+- **One more pass through the post-fix profile** looking for per-message work that shouldn't be per-message (the shape of #7776). *Cost: ~half a day.*
+- **Selective / viewport-based fan-out** — full edits to authors near each cursor, digests every 1-2s to the rest. *Cost: ~2 weeks for a feature-flagged version + dive verification.*
+- **Per-pad worker isolation PoC** — one worker thread per pad, main thread as a router. *Cost: ~1-2 weeks PoC, 1-2 months production-ready.*
+- **Reverse-proxy pad sharding** — hash `padId` to a backend behind nginx/HAProxy/Caddy. *Cost: deployment work, no core changes.*
+- **In-process cluster mode** — Node `cluster` with sticky `padId` routing. *Cost: ~2-4 weeks PoC.* Pick this or per-pad worker isolation, not both.
+- **CRDT migration (Yjs / Automerge)** — replaces the changeset wire format for every consumer. *Cost: months. Strongly anti-recommended.*
+- **Production telemetry dashboard** built on the `scalingDiveMetrics` surface added by #7762. *Cost: ~3-5 days.*
+- **Nightly dive in CI** — N=3 sweep against `develop`, flagging regressions vs the previous week's median. *Cost: ~1 day.*
+- **A real p99 from `etherpad_changeset_apply_duration_seconds_bucket{le=...}`** — needs the harness Scraper to parse histogram buckets.
+- **A second run to confirm the websocket-only step-40 spike** in run 25934713423 (271 ms max) isn't a flake.
+- **Longer dwell (30s+)** to tighten the sub-1s latency tail at step boundaries.
 
 ## Reproducing
 
