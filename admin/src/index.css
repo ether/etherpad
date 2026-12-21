@@ -530,34 +530,10 @@ pre {
   outline: none;
 }
 
-.loading-screen-spinner {
-  width: 64px;
-  height: 64px;
-  border: 2px solid transparent;
-  border-top-color: var(--ep-accent-h);
-  border-bottom-color: var(--ep-accent-h);
-  border-radius: 50%;
-  animation: loading-screen-spin 1s linear infinite;
-}
-
-@keyframes loading-screen-spin {
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .loading-screen-spinner {
-    animation: none;
-  }
-}
-
+/* The animated Etherpad logo (SMIL inside brand.svg) is the loading animation.
+   No width rule: render at the SVG's natural size. */
 .loading-screen-logo {
-  margin-top: 16px;
-}
-
-.loading-screen-logo img {
   display: block;
-  width: 120px;
-  height: auto;
 }
 
 .dialog-title {

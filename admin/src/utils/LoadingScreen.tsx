@@ -13,12 +13,8 @@ export const LoadingScreen = ()=>{
     <Dialog.Content  className="loading-screen-content">
       <VisuallyHidden asChild><Dialog.Title>{t('admin.loading')}</Dialog.Title></VisuallyHidden>
       <VisuallyHidden asChild><Dialog.Description>{t('admin.loading_description')}</Dialog.Description></VisuallyHidden>
-      <div className="loading-screen-body">
-        <div className="loading-screen-spinner"></div>
-        <div className="loading-screen-logo">
-          <img src={brand} alt=""/>
-        </div>
-      </div>
+      {/* brand.svg contains SMIL animations (lines draw in, cursor blinks); it is the loading animation */}
+      <img className="loading-screen-logo" src={brand} alt=""/>
     </Dialog.Content>
   </Dialog.Portal>
   </Dialog.Root>
