@@ -500,6 +500,42 @@ pre {
   z-index: 101;
 }
 
+
+/* Loading screen (Radix dialog shown while a page loads) */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  z-index: 50;
+}
+
+.loading-screen-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  /* Radix moves focus to Dialog.Content; never draw a ring/box around the logo */
+  outline: none;
+}
+
+.loading-screen-content:focus,
+.loading-screen-content:focus-visible {
+  outline: none;
+}
+
+/* The animated Etherpad logo (SMIL inside brand.svg) is the loading animation.
+   No width rule: render at the SVG's natural size. */
+.loading-screen-logo {
+  display: block;
+}
+
 .dialog-title {
   color: var(--etherpad-color);
   font-size: 2em;
