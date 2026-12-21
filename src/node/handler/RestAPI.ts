@@ -1,6 +1,5 @@
 import {ArgsExpressType} from "../types/ArgsExpressType";
 import {MapArrayType} from "../types/MapType";
-import {IncomingForm} from "formidable";
 import {ErrorCaused} from "../types/ErrorCaused";
 import createHTTPError from "http-errors";
 
@@ -9,6 +8,7 @@ import express from "express";
 import path from "path";
 
 import settings from '../utils/Settings';
+import {parseFieldsOnly, parseFailureStatus} from "../utils/multipartForm";
 
 
 type RestAPIMapping = {
@@ -1457,12 +1457,25 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
     // read form data if method was POST
     let formData: MapArrayType<any> = {};
     if (method.toLowerCase() === 'post' || method.toLowerCase() === "delete") {
-      if (!req.headers['content-type'] || req.headers['content-type']!.startsWith('application/json')) {
+      // Media types are case-insensitive (RFC 9110 section 8.3.1) and express.json()
+      // matches them that way, so compare lowercased. Otherwise a body sent as
+      // e.g. "Application/JSON" is already consumed by express.json() and
+      // formidable below waits forever for a stream that never ends.
+      const contentType = (req.headers['content-type'] || '').toLowerCase();
+      if (!contentType || contentType.startsWith('application/json')) {
         // parse json
         formData = req.body;
       } else {
-        const form = new IncomingForm();
-        formData = (await form.parse(req))[0];
+        // No file uploads are accepted here; parseFieldsOnly rejects a file
+        // part and cleans up anything it created. The body cap is read at
+        // request time so a changed setting takes effect immediately.
+        try {
+          formData = await parseFieldsOnly(req, {maxBodyBytes: settings.apiMaxBodySize});
+        } catch (err) {
+          res.statusCode = parseFailureStatus(err);
+          res.json({code: 1, message: 'could not read request body', data: null});
+          return;
+        }
         for (const k of Object.keys(formData)) {
           if (formData[k] instanceof Array) {
             formData[k] = formData[k][0];

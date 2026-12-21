@@ -28,7 +28,7 @@ import {Http2ServerRequest} from "node:http2";
 import {publicKeyExported} from "../security/OAuth2Provider";
 import {isApiTokenAuthorized} from "../security/OidcProviderSecurity";
 import {jwtVerify} from "jose";
-import {APIFields, apikey} from './APIKeyHandler'
+import {APIFields, getApiKey} from './APIKeyHandler'
 import crypto from 'node:crypto';
 // a list of all functions
 const version:MapArrayType<any> = {};
@@ -178,11 +178,21 @@ exports.handle = async function (apiVersion: string, functionName: string, field
 
 
 
-  if (apikey !== null && apikey.trim().length > 0) {
+  // Branch on the live setting rather than on a key captured at import time:
+  // an admin can switch authenticationMethod or rotate the key and apply it
+  // with the in-process restart, which reloads settings but keeps modules
+  // cached. A retired key must not keep authenticating.
+  if (settings.authenticationMethod === 'apikey') {
+    const expected = getApiKey();
+    // Fail closed: apikey mode without a usable key is an error, never a
+    // reason to fall through to the OAuth branch (or to skip auth entirely).
+    if (!expected || expected.trim().length === 0) {
+      throw new createHTTPError.Unauthorized('no or wrong API Key');
+    }
     fields.apikey = fields.apikey || fields.api_key || fields.authorization;
     // Constant-time compare — see crypto.timingSafeEqual docs.
     const provided = Buffer.from(String(fields.apikey ?? ''), 'utf8');
-    const want = Buffer.from(apikey!.trim(), 'utf8');
+    const want = Buffer.from(expected.trim(), 'utf8');
     const ok = provided.length === want.length &&
         crypto.timingSafeEqual(provided, want);
     if (!ok) {

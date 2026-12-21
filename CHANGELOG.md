@@ -1,3 +1,340 @@
+# 3.3.30
+
+3.3.30 fixes one problem in session transfer that let anyone who can reach the server fill its database and disk without bound. Upgrading is strongly recommended.
+
+### Security
+
+- **Session transfer — transfers require a known author cookie, are size-capped and rate limited (#8716).** The "transfer session to another device" feature (`POST /tokenTransfer`) accepted any value in the author token cookie without checking it, stored up to about 100 KB of preferences per request, had no rate limit, and never deleted records that were not redeemed (they only stopped being redeemable after 5 minutes). Anyone able to reach the server, without logging in, could grow the database and disk without bound by repeating the request; this affects 2.6.0 through 3.3.29. A transfer is now created only when the author token cookie holds a valid token already known to the server — otherwise you get the existing "No author cookie to transfer" error — stored preferences are capped at 4 KB (larger ones are dropped and the transfer still works), expired transfers that were never redeemed are removed by a background cleanup that runs shortly after start and every 15 minutes, and the route is rate limited per IP by the new `tokenTransferRateLimiting` setting (default 60 requests per 5 minutes, Docker variables `TOKEN_TRANSFER_RATE_LIMIT_WINDOW` and `TOKEN_TRANSFER_MAX_REQ_PER_IP`). Reported by Xuetao Cai (@JeffreyCN282).
+
+### Notes
+
+- **Plugins — "transfer session" reports "No author cookie to transfer" for logged-in users on sites running ep_stable_authorid.** On sites running ep_stable_authorid (or another plugin with a `getAuthorId` hook that maps logged-in users by username), the option now shows the "No author cookie to transfer" error for logged-in users; they can simply log in on the other device to get the same author. Guests are unaffected. A plugin update hiding the option for logged-in users will follow (ether/ep_stable_authorid#106).
+
+# 3.3.29
+
+3.3.29 fixes two problems in how the server handles form uploads that let anyone who can reach it fill its disk or stop it with one request. Upgrading is strongly recommended.
+
+### Security
+
+- **HTTP API — these routes read form fields only, never store uploaded files, and cap body size (#8713).** The HTTP API, the OAuth2 interaction route (`/interaction/:uid`) and `/jserror` parsed `multipart/form-data` before looking at the API key, using formidable's defaults — up to 200 MiB per file — and never deleted the uploaded files from the temporary directory, while `/jserror` also stored bodies of `application/octet-stream` of any size. Anyone able to reach the server, without an API key, could fill its disk; form-encoded bodies were unbounded as well, so large requests could use a lot of memory, and pad import left the extra uploaded file parts behind. These routes now read form fields only and never write file parts to disk, answering 413 when they receive one; any other content type gets 415; and bodies are capped by the new `apiMaxBodySize` setting (default 10 MB, Docker variable `API_MAX_BODY_SIZE`). Pad import accepts only the first file part and removes every temporary upload. API requests sent as forms larger than 10 MB now fail with 413 — raise `apiMaxBodySize` if you post larger `setText`/`setHTML` content — `/jserror` without `errorInfo` returns 400 instead of 500, and an oversized pad import returns the proper "file too large" error instead of a 500. Reported by Zimam Lutfi.
+- **Form parsing — an unusual content transfer encoding no longer stops the server (follow-up to #8713).** A multipart field part carrying a `Content-Transfer-Encoding: 7bit` or `8bit` header made the form parser throw outside any error handler, and the server process exited: one unauthenticated request to the API, `/jserror`, the OAuth2 interaction route or pad import was enough. Part handling is guarded now — `7bit` and `8bit` are read as UTF-8, unknown encodings get a 400, and an error while reading a part fails only the request it belongs to. Found by the Etherpad maintainers while reviewing the fix for the previous report.
+
+### Notable fixes
+
+- **Import — ordered lists restart their numbering (#8693, thanks @PedroFlores199).** Importing HTML or a document containing several separate numbered lists continued the numbering from the previous list instead of starting again at 1. Each list is numbered on its own now.
+- **TXT export — nested list numbering matches the editor (#8640, thanks @farisbasha).** Ordered list numbering in TXT exports followed a different scheme than the editor used for nested lists; both agree now.
+- **Mobile — the toolbar stays fixed while the keyboard is open (#8672).** On iPhone the editing toolbar jumped out of place when the on-screen keyboard opened. It stays fixed now.
+- **Export — the sanitizer closes further edge cases (#8702).** More ways of slipping past the default-deny rules applied to export HTML are handled.
+- **README and site — a Sponsors section (#8683).** The project's sponsors are listed in the README and on the website.
+
+### Dependencies
+
+`cross-spawn` 8.0.0, `mysql2` 3.27.0, `mssql` 12.8.9 and `rate-limiter-flexible` 11.8.0 updated, together with the admin UI and other development dependencies. Etherpad now boots on MySQL on every pull request (#8703), and the LibreOffice export tests run on Linux (#8704).
+
+# 3.3.28
+
+3.3.28 closes two problems in code paths that handle untrusted input: one that let anyone able to open a pad crash the server with a single message, and one where an export could pull local files into the exported document. It also fixes two long-standing export bugs. Upgrading is recommended.
+
+### Security
+
+- **Timeslider — `CHANGESET_REQ` rejects invalid granularities (#8688).** The socket message `CHANGESET_REQ`, which the timeslider and history use to fetch revisions, accepted any integer `granularity`, including `0` and negative values. With a start revision above the pad's head revision and a negative granularity, the server's changeset loop never ended: it blocked Node's event loop and grew memory until the process crashed, so anyone able to open a pad — read-only pads included, with no login required under default settings — could take the server down with one message. `granularity` must now be a positive integer, the start revision is clamped before the end revision is computed, and requests that fail these checks are rejected without the pad being read. Reported by Madhava (Qohere).
+- **Export — the HTML sanitizer refuses everything except inline images and fragments (#8690).** The sanitizer that runs over export HTML, before LibreOffice (`soffice`) and html-to-docx conversion, only blocked URLs carrying a scheme or a `..` segment, so absolute paths such as `/etc/passwd` and bare relative paths in subresource attributes (`img src` and the like) reached the converter. When a plugin put user-controlled tags into the export HTML, those paths let the converter read local files into the exported document. The sanitizer now works default-deny: only inline `data:image/(png|jpeg|gif|webp|bmp);base64` URLs and `#fragment` references survive, and `srcset` candidates, CSS `url()` in style blocks and in attributes, `meta` refresh, raw-text elements, CDATA sections and control characters are handled as well. Reported by DQuang (@dquangpt), and independently by Madhava (Qohere).
+
+### Notable fixes
+
+- **Export — links keep their query strings (#8690).** Links in exports were escaped twice, turning `&amp;` into `&amp;amp;`, which broke URLs with query strings in every export format built on the HTML. They are escaped once now.
+- **Export — font size, colour and family survive the sanitizer (#8690).** Text styled through `ep_font_size`, `ep_font_color` and `ep_font_family` lost its formatting in exports, because the sanitizer stripped the class attributes carrying that styling. Those classes are kept again.
+
+### Dependencies
+
+`mssql` 12.8.5, `mongodb` 7.10.1, `nodemailer` 10.6.7, `jsdom` 31.3.0 and `mysql2` 3.26.7 updated, together with `oxc-minify` and other development dependencies.
+
+# 3.3.27
+
+3.3.27 tightens how session transfer codes are redeemed and fixes several problems with pads, history and pad retention. Upgrading is recommended.
+
+### Security
+
+- **Session transfer — codes are redeemed only by the welcome page (#8684).** `GET /tokenTransfer/:id` redeemed a code, so merely opening a link was enough to replace a visitor's author identity with the one the code was made for. Redeeming is now a `POST` that must carry the `x-etherpad-session-transfer` header; requests the browser reports as coming from another site, and requests without the header, get a 403 before the code is read, so the code stays valid, and `GET` returns 404. Creating a code is unchanged. A welcome page that was open during the upgrade has to be reloaded before it can redeem a code, and scripts that redeemed codes with `GET` must switch. Reported by F1Security Team HLML (@HLMLSAMDO).
+
+### Notable fixes
+
+- **Pad — pending edits are saved before History opens (#8656).** Opening History hid the live editor while an edit was still waiting to be sent, and closing the tab at that point could lose the edit. The live editor now stays visible until ACE has incorporated the pending edits and the server has acknowledged the changesets, using the existing collaboration queue and commit throttling; if the connection drops or does not acknowledge the changes in time, it stays visible too.
+- **Retention — visitors are told when the sweep has deleted a pad (#8666).** When pad retention deleted a pad, people who opened it later were only told if their own open deleted it; a pad deleted by the hourly sweep simply opened as a new pad. Each real deletion now leaves a small record of the pad ID, the time and `deleteAfterDays`, and every visitor sees the existing "Pad deleted" notice for `padRetention.expiredNoticeDays` days (default 7; `0` turns the notice off and keeps no record). Nothing is recorded in dry run, private group pads leave no record, deleting a pad by hand or through the API removes its record, and the sweep removes old records. Docker variable: `PAD_RETENTION_EXPIRED_NOTICE_DAYS`. Thanks to @asinaiwa for reproducing this and finding the cause.
+- **History — the text keeps its side padding in history mode (#8668).** In history mode the pad text touched the edge of the screen on phones and sat 15px further left than in the live editor on desktop, because the colibris skin's `#outerdocbody > #innerdocbody` rule overrode the 15px that core's `timeslider.css` adds. Core's rule now has `.timeslider` in front, so history text lines up with the live editor.
+- **Import/export — requests over the rate limit get an answer (#8670).** Requests over `importExportRateLimiting` were never answered: Etherpad's custom rate limit handler logged a warning but sent nothing, replacing express-rate-limit's default reply, so those requests stayed open until the client gave up. They now get 429, "Too many requests, please try again later."
+- **Plugins — the installed plugin list works with a read-only `var/` (#8681).** Startup and plugin installs wrote `var/installed_plugins.json`, and that write failed when `var/` was read-only, so the server could not start and installing a plugin failed. With a read-only `var/` and the database stored elsewhere, the list of installed plugins is now kept in `src/plugin_packages` instead. `var/js` still has to exist already; startup fails without it.
+
+# 3.3.26
+
+3.3.26 tightens the validation of chat messages and fixes several problems with compacting pads. Upgrading is recommended.
+
+### Security
+
+- **Chat — chat messages are validated before they are stored (#8658).** The server copied a browser's chat message as sent. It now requires the text to be a string, truncates text over 10,000 characters (the chat box itself stops at 999), keeps `customMetadata` up to 4 KB of JSON, and drops other fields sent by the browser. Chat history sent to browsers follows the same text rules; stored messages, HTTP API history and pad exports are unchanged. Plugins that add data to chat messages in the `chatSendMessage` hook should put it in `message.customMetadata`; see `doc/api/hooks_client-side.md`. Reported by @AzhariRamadhan and @Fuma2514.
+
+### Notable fixes
+
+- **Compaction — removing all of a pad's revisions keeps the rest of the pad (#8643).** Full compaction (`compactPad` without `keepRevisions`) dropped the pad's chat, settings, public status, read-only ID, deletion token and creator. These are now kept. Saved revisions are still cleared, as documented.
+- **Compaction — pads with longer names can be compacted (#8643).** Full compaction failed with `destinationID is not a valid padId` for pad names longer than about 23 characters. The temporary pad it uses is now also named with cryptographically secure randomness.
+
+# 3.3.25
+
+3.3.25 is a security hardening release. Pad imports are now accepted only from this server's own pages, and API key changes take effect when settings are reloaded from the admin page. Upgrading is recommended.
+
+### Security
+
+- **Import — pad imports are accepted only from this server's pages (#8651).** `POST /p/:pad/import` was authorised by the session cookie alone. It now applies the same origin rules as the pad's socket.io connection: a browser request whose `Sec-Fetch-Site` or `Origin` header shows it came from another site gets a 403. Browsers that send neither header are accepted when the request carries the pad's socket token, which the pad UI now sends with its import. Requests without browser headers (curl, scripts, API tooling) and imports from the pad UI are unchanged. Rejected requests are logged. Reported by @a1barad1.
+- **API — the API key is reloaded when settings are reloaded (#8650).** The API key was read once at startup, so after switching `authenticationMethod` away from `apikey`, or replacing `APIKEY.txt`, the old key kept working until a full process restart. The restart from the admin settings page and the restart after a plugin install now reload the key, and in `apikey` mode the API returns 401 when no usable key is loaded. `APIKEY.txt` is now created when the server starts rather than when the handler is first loaded, so the plugin command line no longer creates one. Reported by @a1barad1.
+
+# 3.3.24
+
+3.3.24 fixes Etherpad failing to start on MySQL 8 after upgrading to 3.3.23. If you use MySQL, upgrade straight to this version.
+
+### Notable fixes
+
+- **MySQL — Etherpad connects to MySQL 8 without TLS again (#8632).** 3.3.23 updated the `mysql2` driver to a version that no longer fetches the server's public key over an unencrypted connection. `caching_sha2_password`, the MySQL 8 default login method, needs that key, so Etherpad could exit at startup or fail after MySQL was restarted. Etherpad now sets `allowPublicKeyRetrieval` to `true` by default, which restores the behaviour of 3.3.22, and logs a warning when MySQL is on another host and TLS is not configured. If the network between Etherpad and MySQL is not trusted, use TLS with certificate verification. See `doc/database.md`.
+- **Command line — the database import and migration scripts start again (#8632).** `importSqlFile`, `migrateDB` and `migrateDirtyDBtoRealDB` exited with `ERR_PACKAGE_PATH_NOT_EXPORTED` because of how they loaded `ueberdb2`.
+
+# 3.3.23
+
+3.3.23 is a security hardening release. The socket.io message router now checks what clients send before using it, and the basic auth password is compared in constant time. Upgrading is recommended.
+
+### Security
+
+- **Socket.io — the message router checks client input before using it (#8631).** The `message` event handler now handles a missing or non-object message, a non-string component name and a non-function ack without an unhandled error, and only routes to registered components. Well-formed messages and their replies are unchanged. Reported by @fizzbeom.
+- **Basic auth — the password is compared in constant time (#8572).** The HTTP basic auth fallback compared the submitted password with `!==`, which stops at the first differing character, so response timing could hint at how much of a guess was right. It now uses `crypto.timingSafeEqual`, like the API key check. Which passwords are accepted is unchanged. Contributed by @ofri-peretz.
+
+### Notable fixes
+
+- **Updates — pads no longer call `/api/version-status` when `updates.tier` is `"off"` (#8573).** The server does not register that endpoint when the tier is off, but the pad still requested it on every load, leaving a 404 in the browser's network tab. The server now sends `clientVars.updateCheck: false` and the pad skips the request. Other tiers are unchanged. Reported by @n-goncalves.
+- **Admin UI — no more `/admin/update/status` request when `updates.tier` is `"off"` (#8573).** The server does not register that route when the tier is off, but the admin banner and update page still requested it. The admin UI now reads the tier from its settings socket and skips the request. Instead it shows a notice that update notifications are turned off, so you may not hear about security updates, with how to turn them back on (`updates.tier` in `settings.json` or the `UPDATES_TIER` environment variable) and a link to the update docs. The notice can be dismissed for the browser session. The troubleshooting page also stops showing "Update available: undefined" when `privacy.updateCheck` is `false`. Other tiers are unchanged.
+
+# 3.3.22
+
+3.3.22 is a security hardening release. It tightens several admin, OIDC, updater and static-file code paths, and fixes the OIDC login page hanging, plugin uninstall breaking core, and an almost empty admin plugin catalog. Upgrading is recommended.
+
+### Security
+
+- **Diagnostics — the client error-reporting endpoints now bound what they accept (#8524).** `/jserror` limits form fields to 100KB (the same limit as `express.json()`) and logs reports with a finite depth. The connection-diagnostic log formatter caps nesting depth and output length. Normal client reports are a few KB and are unaffected. Reported by @gosusnkr.
+- **Updater — the state file is written without following symlinks (#8525).** The updater's temporary state file is now created fresh instead of written through whatever already sits at that path. Reported by @msaadraj.
+- **OIDC and admin — stricter request checks (#8526).** The OIDC login and consent pages only accept a well-formed interaction id before posting. `POST /admin/update/{apply,cancel,acknowledge}` from a browser now needs an `X-Requested-With` header, which the admin update page sends. Scripts using curl or basic auth work as before. Reported by @msaadraj.
+- **Admin — the admin UI can only be framed by Etherpad's own origin (#8527).** `/admin` and `/admin-auth` now send `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`. Pads, the timeslider, exports and other routes are unchanged and stay embeddable. Reported by @AzhariRamadhan.
+- **Static files — stricter path checks on Windows (#8534).** `/static/*` now rejects colons on Windows (drive designators and stream names), and on every platform rejects NUL bytes and `..` components and checks the resolved file stays inside its base directory. Reported by @superbot-helper.
+
+### Upgrade notes
+
+- New setting `adminFrameAncestors` (default `[]`) lists extra CSP `frame-ancestors` sources for deployments that embed the admin UI on purpose. When it is set, `X-Frame-Options` is not sent. Invalid entries are ignored with a warning.
+- Custom clients that call `POST /admin/update/*` from a browser must send an `X-Requested-With` header. See `doc/admin/updates.md`.
+
+### Notable fixes
+
+- **OIDC — the login and consent pages no longer hang (#8529, #8528).** The JSON body they post to `/interaction/:uid` had already been read by the global JSON parser, so the request never got a response. The handler now uses the parsed body.
+- **Plugins — uninstalling a plugin no longer breaks core's dependency links (#8533, #8532).** Uninstalling a plugin such as `ep_set_title_on_pad` could unlink core's own `log4js` link, after which Etherpad would not start. Core dependencies are now never unlinked, and only links that point into `plugin_packages` are removed.
+- **Admin — the plugin catalog ignores implausible compatibility verdicts (#8530).** When the plugin feed marks more than half of its entries as `failed`, core treats it as a broken registry run and ignores the compatibility verdict for that refresh, logging a warning. The superseded list and npm deprecation still apply.
+
+# 3.3.21
+
+3.3.21 is a security hardening release. Pad socket.io connections now only use the visitor's cookies when they come from Etherpad's own pages. It also fixes pads embedded cross-site over plain http and an intermittent 404 on LibreOffice exports. Upgrading is recommended.
+
+### Security
+
+- **Collaboration — pad socket.io connections only use the visitor's cookies when they come from Etherpad's own pages (#8514).** A pad socket identifies the visitor from the cookies the browser sends with the handshake: the author token, an HTTP API group session and, with `requireAuthentication`, the login session. Browsers send those cookies with handshakes from any page on the same site, for example another subdomain of your domain. The pad page now fetches a short token from `GET /pad-socket-token` and sends it with the handshake, and same-origin connections are recognised from `Sec-Fetch-Site`. A pad socket opened by a page on another origin still connects, but its cookies are ignored, so it gets a fresh anonymous author with no group session and no login. Plugin hooks don't see those cookies or the login on such a socket either. Clients that send no `Origin` header, such as the `pad` CLI, bots and load tests, are not affected. Reported by @brx-zyy.
+
+### Upgrade notes
+
+- No configuration change is needed, including behind a reverse proxy that rewrites the `Host` header and for pads embedded in an iframe on another site: an embedded pad is an Etherpad page, so its socket comes from Etherpad's own origin. The check the pad page relies on does not depend on `Host`, `trustProxy` or `publicURL`.
+- New setting `socketIo.crossOriginPadSockets` decides what happens to a pad socket opened by another origin: `"anonymous"` (default) ignores its cookies, `"reject"` refuses the connection and `"allow"` keeps the old behaviour. An unknown value logs an error and falls back to `"reject"`.
+- New setting `socketIo.padAllowedOrigins` lists extra `scheme://host[:port]` origins whose pages may open pad sockets with the visitor's cookies. Origins in `socketIo.allowedOrigins` are trusted for pads too.
+- If your integration sets the `sessionID` cookie itself, give it a `Path` that also covers `/pad-socket-token` (normally `Path=/`).
+
+### Notable fixes
+
+- **Embedding — a pad embedded cross-site over plain http loads again (#8515, #8513).** The browser rejects the prefs cookie in that case (`SameSite=None` needs `Secure`), and the pad then failed to finish loading. The pad now keeps its prefs in memory when the cookie can't be read or written. It loads with default prefs, and settings changed during the visit apply until reload.
+- **Export — LibreOffice exports no longer intermittently fail with a 404 (#8517).** The converted file could be deleted while it was still being sent. The temp files are now removed only after the response has been sent, and also when sending fails.
+
+### Other changes
+
+- Dependency updates, including mssql 12.7.16, express-rate-limit 8.7.5, jose 6.2.18 and @tanstack/react-query 5.108.0.
+
+# 3.3.20
+
+3.3.20 hardens the admin sockets. The admin settings and plugin pages now only accept socket connections opened by Etherpad's own admin page. It also fixes the pad counter on the admin pads page. Upgrading is recommended.
+
+### Security
+
+- **Admin — the admin socket.io namespaces now check where a connection comes from (#8511).** The `/settings` and `/pluginfw/installer` namespaces used to accept any handshake that carried an admin session cookie. Browsers send that cookie with WebSocket handshakes from any page on the same site, for example another subdomain of your domain. Connections are now accepted only when the browser reports them as same-origin (`Sec-Fetch-Site`), or when they carry a per-session token that the admin page fetches from Etherpad. Clients that send no `Origin` header, such as scripts, are not affected. Plugins with their own privileged namespaces can reuse the check as `originCheckMiddleware`. Reported by @brx-zyy.
+
+### Upgrade notes
+
+- No configuration change is needed, including behind a reverse proxy that rewrites the `Host` header: the check does not depend on `Host`, `trustProxy` or `publicURL`. A new `socketIo.allowedOrigins` setting (`SOCKETIO_ALLOWED_ORIGINS` in Docker) lets you allow additional origins, if a page on another origin needs to use the admin namespaces. If the admin page shows "The server refused this admin connection", check the server log for the rejected origin.
+
+### Notable fixes
+
+- **Admin — the pads page no longer piles up socket listeners (#8497, #8457).** Every update of the pad list added another set of listeners without removing the old ones. Deleting pads then made "Total pads" drop by 2, 3, 4 and go negative, and creating a pad reloaded the list more and more times. The listeners are now removed when the list changes.
+
+### Other changes
+
+- The snap's stable channel is now promoted from the tested edge revision instead of a fresh upload (#8450).
+- Fixed dead links to the Easysync PDFs in the docs (#8503).
+- Localisation updates from translatewiki.net.
+- Dependency updates, including oidc-provider 9.15.0, rate-limiter-flexible 11.5.0, nodemailer 10.6.0 and @tanstack/react-query 5.107.2.
+
+# 3.3.19
+
+3.3.19 is a bug-fix release. Users who share an IP, for example several tabs or people behind one proxy or the Home Assistant add-on, are no longer disconnected by the message rate limiter. Plugin icon fonts load again in production mode.
+
+### Notable fixes
+
+- **Collaboration — the pad message rate limit now applies per connection, with a burst allowance (#8498).** `commitRateLimiting` counted messages per IP. Every tab and every user behind the same proxy shared one budget of 10 messages a second. When a tab joined a pad, plugins such as ep_webrtc sent a burst of signalling messages. That pushed the shared IP over the limit, so tabs kept getting disconnected ("Reconnecting…") and chat messages were dropped. The limit is now counted per socket connection. On top of the steady rate, a new burst budget (`commitRateLimiting.burstPoints`, default 50, over `burstDuration`, default 10 seconds) absorbs join spikes. A connection that keeps flooding is still disconnected. Other `commitRateLimiting` options such as `blockDuration` now pass through. If you need a per-IP connection cap, set it at your reverse proxy. ep_webrtc 2.5.56 also batches its ICE candidates into fewer messages.
+- **Plugins — icon fonts load again in production mode (#8501).** Since 3.3.17 (#8373), the CSS minifier rewrote relative font URLs against the symlinked plugin path instead of the real one. Plugin fonts then 404'd, which left icons such as ep_webrtc's screen-share button blank. Font URLs are now rebased against the real stylesheet path.
+
+# 3.3.18
+
+3.3.18 is a bug-fix release. Text typed from clients that send multi-line keep or delete ops, such as the `pad` terminal client, no longer appears scrambled in watching browsers. A socket that sends overlapping joins can no longer end up in two pad rooms. The Colibris home page also follows dark mode.
+
+### Notable fixes
+
+- **Collaboration — multi-line keep and delete ops are split at line boundaries (#8495, #8487).** A client could send a keep or delete that spans several lines but ends mid-line, for example `|5=1t` instead of `|5=1s=1`. The server applied it correctly, so export and reload looked right. But browsers apply incoming changes line by line, so watching users saw the typed text out of order or reversed. The server now re-splits such ops before storing and broadcasting them, so existing clients render correctly without an update. A resent edit is still recognised as a retry and isn't applied twice. The `pad` client has also been fixed (ether/pad#4). Reported by @zzkt.
+- **Collaboration — superseded `CLIENT_READY` joins are discarded (#8461, #8460).** When one socket sent overlapping `CLIENT_READY` messages, a slower, older join could finish after a newer one and leave the socket in two pad rooms. Only the latest join now takes effect. A failing leave notification during a pad switch no longer aborts the new join. Thanks @Aschenbath.
+
+### Other changes
+
+- The Colibris home page follows the browser's dark mode when `enableDarkMode` is on, and respects a light-mode choice saved in a pad (#8486). Thanks @rittmeier.
+- Localisation updates from translatewiki.net.
+- Dependency updates, including jsdom 31.0.1, oidc-provider 9.14.0, mongodb 7.9.0, nodemailer 10.5.0 and openapi-backend 5.24.0.
+
+# 3.3.17
+
+3.3.17 is a security release. It caps the length of author display names, which any visitor could set to almost 1 MB, and fixes `.etherpad` imports into pads created through the HTTP API. Upgrade as soon as you can.
+
+### Security
+
+- **Pads — author display names are now type-checked and capped at 128 characters ([GHSA-w4w9-j4c3-hjf6](https://github.com/ether/etherpad/security/advisories/GHSA-w4w9-j4c3-hjf6), #8475).** The name sent in `CLIENT_READY` and `USERINFO_UPDATE` was stored with no type or length check, so a visitor with no account could save a name of nearly 1 MB, bounded only by the socket's message size. That name was then sent to everyone who opened the pad. A name that wasn't a string also broke the admin author search. Names must now be strings and are trimmed and cut to 128 characters, with any Unicode accepted. Names already stored are capped when read back, so oversized records are no longer rebroadcast. The pad's name fields enforce the same limit. Reported by @MAYASEVEN.
+
+### Notable fixes
+
+- **Import — `.etherpad` files import again into pads created through the HTTP API (#8470).** Since 3.3.13 (#8420), importing a `.etherpad` file from the import dialog failed with a permission error when the target pad was created by `createPad`, `createGroupPad`, admin create-pad or ep_post_data, and the file came from a pad a browser created. When the importer isn't the target pad's creator, the file's first author is now rewritten to that creator. Text keeps its original authorship. An importer still can't make themselves the creator, and pad settings still come from the target pad.
+
+### Other changes
+
+- Localisation updates from translatewiki.net.
+- Dependency updates.
+
+# 3.3.16
+
+3.3.16 is a security release. It fixes a race in the collaboration socket that could expose and write to pads the user was not allowed to open, and picks up the ueberDB MSSQL fix. Upgrade as soon as you can.
+
+### Security
+
+- **Collaboration — every socket message now stays bound to the pad it was authorized for ([GHSA-c36r-65p6-q3m9](https://github.com/ether/etherpad/security/advisories/GHSA-c36r-65p6-q3m9), #8458).** The earlier fix for GHSA-6mcx-x5h6-rpw2 only pinned the target pad for USER_CHANGES. Chat, history (CHANGESET_REQ), saved revisions, pad options and pad deletion still read the pad from the socket's session when they ran. A second CLIENT_READY on the same socket rewrote that session before its own access check. A message authorized for one pad could then run against another, which leaked the other pad's text, history and chat and let chat messages and saved revisions be written into it, including on pads the user could only view. CLIENT_READY now changes the session only after access is granted, and each message carries the pad and access mode it was authorized with. Reported by @leograntquinn-crypto.
+- **Database — ueberdb2 6.1.19 (#8444).** Fixes SQL injection in the MSSQL driver's bulk writes ([GHSA-xmqq-59rx-x7pf](https://github.com/ether/ueberDB/security/advisories/GHSA-xmqq-59rx-x7pf)). Only installs using `"dbType": "mssql"` are affected.
+
+### Other changes
+
+- The default-content author test no longer depends on the local `defaultPadText` setting (#8445).
+- The Docker workflow now records the release version (#8456).
+- Dependency updates, including undici 8.12.4, mssql 12.7.14, entities 9.0.0, surrealdb 2.2.2 and resolve 1.22.14.
+
+# 3.3.15
+
+3.3.15 is a packaging release. It shrinks the Debian package so it can be published to the apt repository again.
+
+### Notable fixes
+
+- **Debian package — the .deb is back under GitHub's 100 MB file limit (#8442).** The 3.3.14 apt publish failed because `etherpad_3.3.14-1_amd64.deb` was 101 MiB. The package build copied the whole workspace `node_modules`, devDependencies included. It now does a fresh production-only install, which brings the amd64 .deb down to about 46 MiB. The built admin UI still ships, and the build now fails if a .deb goes over 95 MiB.
+
+### Other changes
+
+- CI now runs ep_ai_core and ep_ai_mcp in the with-plugins backend jobs (#8431).
+- Dependency updates, including nano 11.0.8, surrealdb 2.2.1, express-rate-limit 8.7.3, rate-limiter-flexible 11.2.4, semver 7.8.6 and @tanstack/react-query 5.105.3.
+
+# 3.3.14
+
+3.3.14 is a bug-fix release. It fixes a SIGTERM that could be lost during startup, two updater bugs, a join race that disconnected editors under load, and the overlapping controls in history mode.
+
+### Notable fixes
+
+- **Server — a SIGTERM sent during startup is no longer lost (#8421, #8423).** Startup removed the existing SIGINT/SIGTERM listeners before adding its own, so for a moment there were none and Node dropped a signal that had arrived while startup was busy. Etherpad then kept running until systemd sent SIGKILL. The new listener is now added before the old ones are removed. Reported by @ManUtopiK.
+- **Updater — Apply no longer fails on its own lock file, and a finished update shows as verified (#8411, #8412, #8425).** Apply took `var/update.lock` before checking for a clean git tree, so the check always saw the lock file and failed with `dirty-working-tree`. The check now ignores the files the updater writes itself. The first version check after boot also wrote the old `pending-verification` state back over `verified`, so the status stayed on "Pending verification". The state is now always read from disk, and a stale `pending-verification` resolves itself once Etherpad is running the target version. Reported by @damianbulira.
+- **Pads — a user joining no longer disconnects someone who is typing (#8387, #8409).** The catch-up sent to a newly joined client advanced the revision of every client on the pad. If another client's change was being saved at that moment, its revision check failed and it was disconnected with `badChangeset`, which caused reconnect cascades under collaboration load. The catch-up now only goes to the client that joined. Thanks to @Raj85446696, and to @MaBeFHDW for finding the cause.
+- **History mode — the follow (eye) icon no longer overlaps the playback speed control (#8382, #8410).** A generic colibris checkbox style also matched the follow toggle, adding padding and a switch that pushed the eye icon under the speed control and left it sitting too high. Those styles are now reset for the toggle. Reported by @meaz, thanks to @Jbansal2.
+
+### Thanks to our security reporters
+
+Thanks to everyone whose privately reported security issues were fixed and published since mid-October. The fixes shipped in 3.3.3 to 3.3.13:
+
+- @barnessomer ([GHSA-qq7c-m9pc-7q7v](https://github.com/ether/etherpad/security/advisories/GHSA-qq7c-m9pc-7q7v))
+- @sun1024 ([GHSA-35rj-7vrx-29wq](https://github.com/ether/etherpad/security/advisories/GHSA-35rj-7vrx-29wq))
+- @sonicnew ([GHSA-x4mj-5635-3fq9](https://github.com/ether/etherpad/security/advisories/GHSA-x4mj-5635-3fq9))
+- @CyberKareem ([GHSA-73h9-c5xp-gfg4](https://github.com/ether/etherpad/security/advisories/GHSA-73h9-c5xp-gfg4), [GHSA-wg58-mhwv-35pq](https://github.com/ether/etherpad/security/advisories/GHSA-wg58-mhwv-35pq), [GHSA-6mcx-x5h6-rpw2](https://github.com/ether/etherpad/security/advisories/GHSA-6mcx-x5h6-rpw2))
+- @meifukun ([GHSA-pp5v-mvwg-76mp](https://github.com/ether/etherpad/security/advisories/GHSA-pp5v-mvwg-76mp))
+- @gcm-explo1t and @neodymelabs ([GHSA-mc8w-wjhw-45x5](https://github.com/ether/etherpad/security/advisories/GHSA-mc8w-wjhw-45x5))
+- @MaBeFHDW ([GHSA-746x-9w89-7xv6](https://github.com/ether/etherpad/security/advisories/GHSA-746x-9w89-7xv6))
+- @baeseungwon1010 ([GHSA-g9xm-3pqr-wcph](https://github.com/ether/etherpad/security/advisories/GHSA-g9xm-3pqr-wcph))
+
+### Other changes
+
+- Dependency updates, including mongodb 7.8.0, jose 6.2.15 and @tanstack/react-query 5.105.2.
+
+# 3.3.13
+
+3.3.13 is a security release. It stops `.etherpad` imports from setting a pad's ownership, privacy or deletion token (GHSA-qq7c-m9pc-7q7v).
+
+### Security
+
+- **Import — `.etherpad` files can no longer change who owns a pad, make it public or plant a deletion token (GHSA-qq7c-m9pc-7q7v).** Importing a `.etherpad` file into a pad with fewer than 10 revisions wrote every `pad:<id>:*` record in the file and every field of the pad record. Anyone who could edit a new pad could replace the creator's deletion token with their own, make a private group pad public, or name themselves as the pad's creator. Imports now only take the pad text, revisions and chat. The pad keeps its public status, pad-wide settings come from the file only when the creator imports it, and a file that names a different creator can only be imported by the pad's creator. Reported by @barnessomer.
+
+# 3.3.12
+
+3.3.12 is a security release. It closes an open redirect in the timeslider's "Return to pad" button (GHSA-35rj-7vrx-29wq) and stops revision-bound `.etherpad` exports from leaking later chat.
+
+### Security
+
+- **Timeslider — "Return to pad" no longer follows a cross-origin referrer (GHSA-35rj-7vrx-29wq).** The button navigated to `document.referrer` whenever the character before its last `/` was `p`, so a link from `https://attacker/p/login` to `/p/<pad>/timeslider?embed=1` sent the user back to the attacker's site when they clicked it. The referrer is now only followed when it is a pad page on the same origin; otherwise the button returns to the pad. Reported by @sun1024.
+- **Export — revision-bound `.etherpad` exports only include chat up to that revision.** Exporting `/p/<pad>/<rev>/export/etherpad` shipped the pad's entire chat history, including messages posted after that revision. Reported by @temantih.
+
+# 3.3.11
+
+3.3.11 is a security release. It stops clients that connect without an author token from all sharing one author (GHSA-746x-9w89-7xv6).
+
+### Security
+
+- **Pads — clients without an author token no longer share one author (GHSA-746x-9w89-7xv6).** Since the author token moved to an HttpOnly cookie, a pad connection that carried neither the cookie nor a legacy token resolved its token to `null`, and every such client was mapped to the same `token2author:null` author. Unrelated users (for example behind cookie blockers or in cross-site embeds) then appeared as one author and kicked each other off, and any of them counted as the creator of a pad another one had created, so they could delete it or change its pad-wide settings. A connection without a token now gets a fresh one for that session, and the access check does the same for HTTP callers such as import. Reported by @MaBeFHDW.
+
+# 3.3.10
+
+### Security
+
+- This is a security release to mitigate some CVEs recently discovered in Node (https://nodejs.org/en/blog/vulnerability/october-2026-security-releases). The recommended version is Node 24.22.1 and above
+
+# 3.3.9
+
+3.3.9 is a security and feature release. It closes a path traversal in plugin uninstall (GHSA-g9xm-3pqr-wcph), adds built-in pad retention, and ships a batch of fixes.
+
+### Security
+
+- **Plugins — dependency names are validated on uninstall as well as install (GHSA-g9xm-3pqr-wcph).** GHSA-92hr-gmr6-h8cp made the plugin installer validate dependency names on install, but the uninstall path still passed the raw `package.json` dependency key to `rmSync`/`unlinkSync`. A plugin declaring a dependency named like `zzz/../../..` could therefore delete a directory outside the plugin folder when an admin uninstalled it. Every install and uninstall path now resolves dependency paths through one helper that refuses names that escape the plugin directory. Exploiting it needs an admin to install and then uninstall the malicious plugin. Reported by @baeseungwon1010.
+
+### New features
+
+- **Pad retention — delete pads nobody has edited for N days (#8340).** A new `padRetention` setting replaces the unmaintained `ep_delete_after_delay` plugin without its HTML archive copies or tombstone pads. It is off by default and, once enabled, only logs `would delete pad <id>` until `dryRun` is set to `false`. A periodic sweep reads each pad's last-edit time straight from the database without loading pads into the cache, and an overdue pad is also deleted when someone opens it instead of showing stale content. Deletion uses the same path as the `deletePad` API. Options: `deleteAfterDays`, `warnBeforeDays`, `sweepIntervalHours`, `excludeGroupPads` and `excludePattern`.
+- **Settings — hide the deletion-token modal without widening deletion rights (#7996, #8319).** The new `suppressPadDeletionTokenModal` setting (`SUPPRESS_PAD_DELETION_TOKEN_MODAL` in the container image) stops the one-time "Save your pad deletion token" modal from appearing. Until now the only way to hide it was `allowPadDeletionByAllUsers: true`, which also let any editor delete the pad. The token is still issued and still works, and non-creators still can't delete. Thanks to @sirsqm.
+
+### Notable fixes
+
+- **Performance — fonts are no longer inlined into the minified CSS (#8268, #8314).** The pad stylesheet embedded every editor and icon font as base64, so `pad.css` was about 1.7 MB and every visitor downloaded all of it before the pad rendered. Fonts are now fetched separately and only when used, and `pad.css` is about 61 KB. Thanks to @sirsqm.
+- **Toolbar — a popup opened from the toolbar keeps focus (#8345).** The editor grabbed focus back after every toolbar command, so in current Firefox Escape didn't close the settings or users popup and typing a name didn't reach the name field.
+- **Colibris — dark mode colours apply everywhere (#8271).** The light `--text-color` and `--bg-color` values could override the dark ones on elements outside the editor, such as the history banner. Thanks to @bobmullut.
+- **Session transfer — failed requests are reported as failures (#8172, #8273).** Errors from the session transfer endpoint were treated as success. They now show a localized error, and a retry clears it. Thanks to @toashu123.
+- **Share dialog — "Read only" is now "Use read-only link" (#8181, #8326).** The checkbox switches which link and embed code you copy; it never locked the pad. The new label and an accessible description say so. Thanks to @jum-apzn.
+- **Docker — `--build-arg PnpmVersion` is honoured again (#8210, #8320).** Thanks to @sirsqm.
+
+### Other changes
+
+- Localisation updates from translatewiki.net.
+- Dependency updates, including express 5.3.0, ejs 7.0.1, nodemailer 10.1.1, surrealdb 2.1.1, mssql 12.7.9 and ueberdb2 6.1.18.
+
 # 3.3.8
 
 3.3.8 is a security release. It closes an HTTP API privilege escalation for instances using the built-in OIDC provider with API clients (GHSA-38vj-95q4-gwvx).

@@ -707,7 +707,7 @@ Context properties:
     * `padId`: The real (not read-only) ID of the pad.
     * `readOnly`: Whether the client has read-only access (true) or read/write
       access (false).
-* `socket`: The socket.io Socket object.
+* `socket`: The socket.io Socket object. If the pad socket was opened by a page on another origin and `socketIo.crossOriginPadSockets` is `"anonymous"`, `socket.request` carries no `Cookie` header and an empty `session` (no `user`), so a plugin cannot act on the visitor's cookies or login for it.
 * `client`: (**Deprecated**; use `socket` instead.) Synonym of `socket`.
 
 Example:
@@ -751,7 +751,7 @@ Context properties:
     * `padId`: The real (not read-only) ID of the pad.
     * `readOnly`: Whether the client has read-only access (true) or read/write
       access (false).
-* `socket`: The socket.io Socket object.
+* `socket`: The socket.io Socket object. If the pad socket was opened by a page on another origin and `socketIo.crossOriginPadSockets` is `"anonymous"`, `socket.request` carries no `Cookie` header and an empty `session` (no `user`), so a plugin cannot act on the visitor's cookies or login for it.
 * `client`: (**Deprecated**; use `socket` instead.) Synonym of `socket`.
 
 Example:
@@ -777,6 +777,13 @@ This hook is called after a client connects but before the initial configuration
 is sent to the client. Plugins can use this hook to manipulate the
 configuration. (Example: Add a tracking ID for an external analytics tool that
 is used client-side.)
+
+A socket can send another `CLIENT_READY` while an asynchronous hook is running.
+If that later request is authorized, the earlier join is superseded: its hook
+results are discarded, and it does not send `CLIENT_VARS` or join the old room.
+The socket leaves its previous room when the new join is authorized. A denied
+request does not supersede a pending authorized join. Use `userJoin` for work
+that requires the join to have completed.
 
 You can manipulate `clientVars` in two different ways:
 * Return an object. The object will be merged into `clientVars` via
@@ -1111,6 +1118,10 @@ Called from: `src/node/handler/PadMessageHandler.js`
 
 Called when a user disconnects from a pad. This is useful if you want to perform
 certain actions after a pad has been edited.
+
+This also runs when an authorized `CLIENT_READY` moves the socket to a different
+pad. In either case, the hook runs only when the author's last socket leaves the
+previous pad; other sockets for that author keep their presence.
 
 Context properties:
 

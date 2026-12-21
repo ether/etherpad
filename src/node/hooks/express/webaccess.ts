@@ -1,6 +1,7 @@
 'use strict';
 
 import {strict as assert} from "assert";
+import crypto from 'node:crypto';
 import log4js from 'log4js';
 import {SocketClientRequest} from "../../types/SocketClientRequest";
 import {WebAccessTypes} from "../../types/WebAccessTypes";
@@ -8,8 +9,19 @@ import {SettingsUser} from "../../types/SettingsUser";
 const httpLogger = log4js.getLogger('http');
 import settings from '../../utils/Settings';
 import {anonymizeIp} from '../../utils/anonymizeIp';
+import {adminSocketToken, padCredentialBinding, padSocketToken} from '../../utils/socketOrigin';
 const hooks = require('../../../static/js/pluginfw/hooks');
 import readOnlyManager from '../../db/ReadOnlyManager';
+
+// Constant-time compare, same as the API key check in APIHandler.ts, so the
+// response time doesn't reveal how much of the password was right. UTF-16LE keeps
+// every code unit as-is; UTF-8 would turn a lone surrogate into U+FFFD, so a
+// configured "\ud800" would also accept "\ufffd".
+const passwordMatches = (expected: string, provided: string | null | undefined) => {
+  const want = Buffer.from(expected, 'utf16le');
+  const got = Buffer.from(String(provided ?? ''), 'utf16le');
+  return want.length === got.length && crypto.timingSafeEqual(want, got);
+};
 
 hooks.deprecationNotices.authFailure = 'use the authnFailure and authzFailure hooks instead';
 
@@ -72,7 +84,34 @@ const staticResources = [
   /^\/manifest.json$/
 ]
 
+// Response for an authorized admin on /admin-auth/*. GET /admin-auth/socket-token
+// returns the token the admin UI passes in the socket.io handshake `auth` payload
+// (see utils/socketOrigin.ts). This response carries no CORS headers, so only a
+// page on Etherpad's own origin can read it, however a reverse proxy rewrites
+// the Host header.
+const sendAdminAuthorized = (req: any, res: any) => {
+  if (req.method === 'GET' && req.path.toLowerCase() === '/admin-auth/socket-token') {
+    res.set('Cache-Control', 'no-store');
+    res.json({token: adminSocketToken(req.sessionID)});
+    return;
+  }
+  res.status(200).send('Authorized');
+};
+
+// GET /pad-socket-token returns the token the pad client passes in the
+// socket.io handshake `auth` payload (see utils/socketOrigin.ts). The token is
+// bound to the cookies this request carries, so it grants nothing those
+// cookies do not already grant, and is served without an access check: a
+// plugin's authorize hook that only knows pad paths must not break the pad
+// socket. The response carries no CORS headers, so only a page on Etherpad's
+// own origin can read it, however a reverse proxy rewrites the Host header.
+const sendPadSocketToken = (req: any, res: any) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({token: padSocketToken(padCredentialBinding(req, settings.cookie?.prefix || ''))});
+};
+
 const checkAccess = async (req:any, res:any, next: Function) => {
+  if (req.method === 'GET' && req.path === '/pad-socket-token') return sendPadSocketToken(req, res);
   const requireAdmin = req.path.toLowerCase().startsWith('/admin-auth');
   for (const staticResource of staticResources) {
     if (req.path.match(staticResource)) {
@@ -157,10 +196,7 @@ const checkAccess = async (req:any, res:any, next: Function) => {
   // ///////////////////////////////////////////////////////////////////////////////////////////////
 
   if (await authorize()) {
-    if(requireAdmin) {
-        res.status(200).send('Authorized')
-        return
-    }
+    if (requireAdmin) return sendAdminAuthorized(req, res);
     return next();
   }
 
@@ -203,7 +239,7 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     if (!httpBasicAuth ||
         !ctx.username ||
         password == null || password.toString() === '' ||
-        password.toString() !== ctx.password) {
+        !passwordMatches(password.toString(), ctx.password)) {
       httpLogger.info(
           `Failed authentication from IP ${anonymizeIp(req.ip, settings.ipLogging)}`);
       if (await aCallFirst0('authnFailure', {req, res})) return;
@@ -264,10 +300,7 @@ const checkAccess = async (req:any, res:any, next: Function) => {
 
   const auth = await authorize()
   if (auth && !requireAdmin) return next();
-  if(auth && requireAdmin) {
-    res.status(200).send('Authorized')
-    return
-  }
+  if (auth && requireAdmin) return sendAdminAuthorized(req, res);
 
   if (await aCallFirst0('authzFailure', {req, res})) return;
   if (await aCallFirst0('authFailure', {req, res, next})) return;

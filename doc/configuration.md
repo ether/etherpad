@@ -49,6 +49,32 @@ This makes Etherpad trust the standard `X-Forwarded-*` headers, so it:
 Leave it at the default `false` when Etherpad is reachable directly on a public
 IP — otherwise any client could forge these headers.
 
+## Pad message rate limiting
+
+In production mode, `commitRateLimiting` caps how many socket.io messages
+(edits, chat, plugin messages) each connection can send. The budget is per
+connection (browser tab), not per IP, so users behind one NAT or TCP proxy do
+not share it.
+
+```json
+"commitRateLimiting": {
+  "duration": 1,
+  "points": 10,
+  "burstDuration": 10,
+  "burstPoints": 50
+}
+```
+
+* `points` per `duration` seconds is the steady rate.
+* `burstPoints` per `burstDuration` seconds is extra headroom for short
+  spikes, such as a WebRTC plugin negotiating with every peer when a tab
+  joins. Because the burst budget refills too, the highest rate a connection
+  can sustain is `points/duration + burstPoints/burstDuration` (15 messages
+  per second with the defaults).
+
+A connection that uses up both is sent `{disconnect: 'rateLimited'}` and has
+to reconnect.
+
 ## Running under a subpath / ingress
 
 Etherpad can be served under a URL-path prefix (for example
@@ -128,6 +154,80 @@ location /etherpad/ {
 Here `X-Proxy-Path` is used, which works regardless of `trustProxy`. Use
 `X-Forwarded-Prefix` instead if you prefer the standard header (and set
 `trustProxy: true`).
+
+## Embedding pads and the admin UI
+
+Pads, the timeslider and the other public pages can be embedded in an
+`<iframe>` on any site. Etherpad sends no framing restriction for them.
+
+The admin UI (`/admin` and `/admin-auth`) is different. It can install plugins,
+which runs code on the server, so it only allows Etherpad's own origin to frame
+it:
+
+```
+Content-Security-Policy: frame-ancestors 'self'
+X-Frame-Options: SAMEORIGIN
+```
+
+This keeps other sites from showing the admin UI inside their own pages.
+
+If you deliberately show the admin UI inside another site, list that site's
+origin in `adminFrameAncestors`:
+
+```json
+"adminFrameAncestors": ["https://portal.example.com"]
+```
+
+Entries are CSP `frame-ancestors` sources. When the list is not empty,
+`X-Frame-Options` is left out, because it cannot name other origins. The page
+that frames the admin UI still needs to be allowed to open the admin sockets;
+see `socketIo.allowedOrigins`.
+
+If that page is on a different site (not just a different subdomain), the
+browser will not send Etherpad's session cookie into the frame with the
+default `cookie.sameSite: "Lax"`, so the admin cannot stay signed in. Set
+`cookie.sameSite` to `"None"`, serve Etherpad over HTTPS (browsers reject
+`SameSite=None` cookies without `Secure`), and set `trustProxy: true` if TLS
+ends at a reverse proxy. See the `cookie` section of `settings.json.template`.
+
+## security.txt (RFC 9116)
+
+Etherpad can publish a [security.txt](https://www.rfc-editor.org/rfc/rfc9116)
+so that people who find a problem can reach whoever runs the instance. Set
+`securityContact`:
+
+```json
+"securityContact": ["admin@example.org", "https://example.com/.well-known/contact"]
+```
+
+* Each entry is either a plain email address (`admin@example.org`, served as
+  `mailto:admin@example.org`) or a URI starting with `mailto:`, `https://` or
+  `tel:`. An array keeps the order you list the entries in.
+* Entries containing control characters or spaces, anything that is not a plain
+  email address or one of those three schemes (`http://` URLs are not allowed by
+  RFC 9116), and malformed values such as `admin..ops@example.org` or
+  `https://example.org:abc` are skipped, with a single warning logged when
+  settings load.
+* The default is `null`, which means no contact is configured: both paths answer
+  `404`. Etherpad never invents a contact for you.
+
+The file is served at `/.well-known/security.txt` and, for scanners that only
+probe the root, at `/security.txt`. It is public even when
+`requireAuthentication` is `true`, contains one `Contact:` line per configured
+entry plus an `Expires:` line about 180 days out (recomputed on every request),
+and nothing else. In Docker, `SECURITY_CONTACT` sets a single contact.
+
+### Before you set it
+
+* **It is public.** The address is served at `/.well-known/security.txt`, so
+  anyone who asks can read it. Use a role address such as
+  `security@your-domain` rather than a personal one.
+* **The Etherpad project only uses it to tell you about a security problem with
+  your instance** — for example running a version with known vulnerabilities for
+  more than 7 days after a security release. It is never used for anything else:
+  no newsletters, no marketing.
+* **Other people use it too.** Security researchers and scanners may use the
+  address to report security issues to you.
 
 ## Self-update, email, database, and metrics
 

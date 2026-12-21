@@ -231,10 +231,35 @@
   },
 
   /*
+   * Admin OpenAPI document at /admin/openapi.json.
+   *
+   * Disabled by default. Enable it for third-party tooling such as Postman or
+   * swagger-ui; the admin SPA at /admin/ works regardless of this setting.
+   */
+  "adminOpenAPI": {
+    "enabled": "${ADMIN_OPENAPI_ENABLED:false}"
+  },
+
+  /*
    * Contact address for admin notifications (updates, security advisories, future features).
    * Set to null to disable outbound mail from the updater.
    */
   "adminEmail": null,
+
+  /*
+   * Security contacts served at /.well-known/security.txt (RFC 9116), also at
+   * the legacy /security.txt. Null (the default) answers 404 on both paths.
+   * Each entry is an email address or a mailto:, https:// or tel: URI; invalid
+   * entries are skipped with a warning. This variable carries a single
+   * contact, e.g. SECURITY_CONTACT="admin@example.org"; use settings.json for
+   * an ordered list of several.
+   *
+   * The address is published publicly at /.well-known/security.txt, so use a
+   * role address (security@your-domain), not a personal one. The Etherpad
+   * project only uses it to warn you about security problems with your
+   * instance; other people may use it to report security issues to you.
+   */
+  "securityContact": "${SECURITY_CONTACT:null}",
 
   /*
    * SMTP transport. host=null keeps log-only behaviour; set host+from to send
@@ -255,6 +280,29 @@
   "cleanup": {
     "enabled": false,
     "keepRevisions": 5
+  },
+
+  /*
+   * Pad retention: delete pads nobody has edited for `deleteAfterDays` days.
+   * Deletion is permanent: revisions, chat and read-only links are removed.
+   * Export anything you need first.
+   *
+   * `dryRun` logs pads that would be deleted without deleting them.
+   * `warnBeforeDays` controls the notice shown in pads nearing deletion.
+   * `expiredNoticeDays` is how long visitors are told that a pad was deleted;
+   * 0 turns every deletion notice off and writes no record.
+   * `excludeGroupPads` protects integration pads (g.xxx$name), and
+   * `excludePattern` can protect pad IDs with a regular expression.
+   */
+  "padRetention": {
+    "enabled": "${PAD_RETENTION_ENABLED:false}",
+    "dryRun": "${PAD_RETENTION_DRY_RUN:true}",
+    "deleteAfterDays": "${PAD_RETENTION_DELETE_AFTER_DAYS:365}",
+    "warnBeforeDays": "${PAD_RETENTION_WARN_BEFORE_DAYS:7}",
+    "expiredNoticeDays": "${PAD_RETENTION_EXPIRED_NOTICE_DAYS:7}",
+    "sweepIntervalHours": "${PAD_RETENTION_SWEEP_INTERVAL_HOURS:1}",
+    "excludeGroupPads": "${PAD_RETENTION_EXCLUDE_GROUP_PADS:true}",
+    "excludePattern": "${PAD_RETENTION_EXCLUDE_PATTERN:null}"
   },
 
   /*
@@ -288,6 +336,7 @@
   * Set to false to revert to the legacy single-settings behavior.
   **/
   "enablePadWideSettings": "${ENABLE_PAD_WIDE_SETTINGS:true}",
+  "enablePluginPadOptions": "${ENABLE_PLUGIN_PAD_OPTIONS:true}",
 
   /*
    * Optional privacy banner. See settings.json.template for full field docs.
@@ -336,6 +385,8 @@
     "updateCheck": "${PRIVACY_UPDATE_CHECK:true}",
     "pluginCatalog": "${PRIVACY_PLUGIN_CATALOG:true}"
   },
+
+  "pluginCatalogThirdParty": "${PLUGIN_CATALOG_THIRD_PARTY:label}",
 
   /*
    * The type of the database.
@@ -476,6 +527,8 @@
    */
   "docxExport": "${DOCX_EXPORT:true}",
 
+  "exportPdfFonts": {},
+
   /*
    * txt, doc, docx, rtf, odt, html & htm
    */
@@ -582,7 +635,8 @@
      * this to null.
      */
     // 86400000 = 1d * 24h/d * 60m/h * 60s/m * 1000ms/s
-    "sessionRefreshInterval": "${COOKIE_SESSION_REFRESH_INTERVAL:86400000}"
+    "sessionRefreshInterval": "${COOKIE_SESSION_REFRESH_INTERVAL:86400000}",
+    "sessionCleanup": "${COOKIE_SESSION_CLEANUP:true}"
   },
 
   /*
@@ -604,6 +658,16 @@
    * deletion token can delete the pad.
    */
   "allowPadDeletionByAllUsers": "${ALLOW_PAD_DELETION_BY_ALL_USERS:false}",
+
+  /*
+   * Do not show the one-time "Save your pad deletion token" modal to the pad
+   * creator. Unlike allowPadDeletionByAllUsers this does NOT let other users
+   * delete the pad: the token is still issued and can still be used to delete
+   * the pad from another device, it is simply not displayed on arrival. Useful
+   * when the modal confuses users who will never need the token (issue #7996).
+   */
+  "suppressPadDeletionTokenModal":
+      "${SUPPRESS_PAD_DELETION_TOKEN_MODAL:false}",
 
   /*
    * Time (in seconds) to automatically reconnect pad when a "Force reconnect"
@@ -709,7 +773,26 @@
      *
      * 1MB accommodates large pastes while still preventing abuse.
      */
-    "maxHttpBufferSize": "${SOCKETIO_MAX_HTTP_BUFFER_SIZE:1000000}"
+    "maxHttpBufferSize": "${SOCKETIO_MAX_HTTP_BUFFER_SIZE:1000000}",
+
+    /*
+     * Extra browser origins allowed to open the admin socket.io namespaces
+     * (/settings and /pluginfw/installer), as exact "scheme://host[:port]"
+     * strings. SOCKETIO_ALLOWED_ORIGINS takes a comma-separated list,
+     * e.g. "https://admin.example.com,https://pad.example.org".
+     *
+     * Etherpad rejects admin socket connections opened by a page on another
+     * origin, including a sibling subdomain (SameSite=Lax cookies are still
+     * sent there), so such a page cannot use a logged-in administrator's
+     * session. The admin UI on Etherpad's own origin always works, also
+     * behind a reverse proxy that rewrites the Host header: the check uses
+     * the browser's Sec-Fetch-Site header and a per-session token, not Host.
+     * You only need this to let a page on a different origin use the admin
+     * namespaces.
+     */
+    "allowedOrigins": "${SOCKETIO_ALLOWED_ORIGINS:}",
+    "padAllowedOrigins": "${SOCKETIO_PAD_ALLOWED_ORIGINS:}",
+    "crossOriginPadSockets": "${SOCKETIO_CROSS_ORIGIN_PAD_SOCKETS:anonymous}"
   },
 
   /*
@@ -750,6 +833,20 @@
     "max": "${IMPORT_EXPORT_MAX_REQ_PER_IP:10}"
   },
 
+
+  /*
+   * Creating a session transfer code (POST /tokenTransfer) is rate limited per
+   * IP. The default is generous for normal use and only bounds how fast
+   * records can be created.
+   */
+  "tokenTransferRateLimiting": {
+    // duration of the rate limit window (milliseconds)
+    "windowMs": "${TOKEN_TRANSFER_RATE_LIMIT_WINDOW:300000}",
+
+    // maximum number of requests per IP to allow during the rate limit window
+    "max": "${TOKEN_TRANSFER_MAX_REQ_PER_IP:60}"
+  },
+
   /*
    * From Etherpad 1.8.3 onwards, the maximum allowed size for a single imported
    * file is always bounded.
@@ -757,6 +854,15 @@
    * File size is specified in bytes. Default is 50 MB.
    */
   "importMaxFileSize": "${IMPORT_MAX_FILE_SIZE:52428800}", // 50 * 1024 * 1024
+
+  /*
+   * The maximum allowed size for a single form-encoded or multipart HTTP API
+   * request body. These requests carry form fields only and never an upload,
+   * so their size is bounded.
+   *
+   * Size is specified in bytes. Default is 10 MB.
+   */
+  "apiMaxBodySize": "${API_MAX_BODY_SIZE:10485760}", // 10 * 1024 * 1024
 
   /*
    * From Etherpad 1.8.5 onwards, when Etherpad is in production mode commits from individual users are rate limited
@@ -771,7 +877,9 @@
     "duration": "${COMMIT_RATE_LIMIT_DURATION:1}",
 
     // maximum number of changes per IP to allow during the rate limit window
-    "points": "${COMMIT_RATE_LIMIT_POINTS:10}"
+    "points": "${COMMIT_RATE_LIMIT_POINTS:10}",
+    "burstDuration": "${COMMIT_RATE_LIMIT_BURST_DURATION:10}",
+    "burstPoints": "${COMMIT_RATE_LIMIT_BURST_POINTS:50}"
   },
 
   /*
@@ -806,12 +914,15 @@
    */
   "exposeVersion": "${EXPOSE_VERSION:false}",
 
+  "adminFrameAncestors": [],
+
   /*
    * The log level we are using.
    *
    * Valid values: DEBUG, INFO, WARN, ERROR
    */
   "loglevel": "${LOGLEVEL:INFO}",
+  "logLayoutType": "${LOG_LAYOUT_TYPE:colored}",
 
   /* Override any strings found in locale directories */
   "customLocaleStrings": {},
@@ -825,6 +936,7 @@
   "lowerCasePadIds": "${LOWER_CASE_PAD_IDS:false}",
   "sso": {
     "issuer": "${SSO_ISSUER:http://localhost:9001}",
+      "cookieKeys": ["${OIDC_COOKIE_KEY:}"],
       "clients": [
         {
           "client_id": "${ADMIN_CLIENT:admin_client}",

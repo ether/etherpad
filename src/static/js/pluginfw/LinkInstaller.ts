@@ -1,10 +1,22 @@
 import {IPluginInfo, PluginManager} from "live-plugin-manager";
 import path from "path";
 import {node_modules, pluginInstallPath} from "./installer";
-import {accessSync, constants, rmSync, symlinkSync, unlinkSync} from "node:fs";
+import {
+  accessSync, constants, lstatSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync,
+} from "node:fs";
 import {dependencies, name} from '../../../package.json'
 import settings from '../../../node/utils/Settings';
 import {readFileSync} from "fs";
+import {isValidDependencyName, resolveDependencyPath} from "./dependencyPath";
+
+// Core's own dependencies. Uninstalling a plugin must never unlink or delete
+// these, whatever the dependency map says (#8532).
+const coreDependencies = new Set(Object.keys(dependencies));
+
+const isInside = (parent: string, child: string) => {
+  const rel = path.relative(parent, child);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
 
 export class LinkInstaller {
   private livePluginManager: PluginManager;
@@ -92,14 +104,19 @@ export class LinkInstaller {
   }
 
   private async removeSubDependency(_name: string, dependency:string) {
-    if (this.dependenciesMap.has(dependency)) {
-      console.debug(`Dependency ${dependency} is still being used by other plugins`)
+    const dependencyPath = resolveDependencyPath(pluginInstallPath, dependency)
+    if (dependencyPath == null) {
+      console.error(`Skipping plugin dependency with invalid name: ${dependency}`)
+      return
+    }
+    if (coreDependencies.has(dependency) || this.dependenciesMap.has(dependency)) {
+      console.debug(`Dependency ${dependency} is still being used by core or other plugins`)
       return
     }
     // Read sub dependencies
     try {
       const json:IPluginInfo = JSON.parse(
-        readFileSync(path.join(pluginInstallPath, dependency, 'package.json'), 'utf-8'));
+        readFileSync(path.join(dependencyPath, 'package.json'), 'utf-8'));
       if(json.dependencies){
         for (let [subDependency] of Object.entries(json.dependencies)) {
           await this.removeSubDependency(dependency, subDependency)
@@ -110,11 +127,16 @@ export class LinkInstaller {
   }
 
   private uninstallDependency(dependency: string) {
+    const dependencyPath = resolveDependencyPath(pluginInstallPath, dependency)
+    if (dependencyPath == null) {
+      console.error(`Skipping plugin dependency with invalid name: ${dependency}`)
+      return
+    }
     try {
       console.debug(`Uninstalling dependency ${dependency}`)
       // Check if the dependency is already installed
-      accessSync(path.join(pluginInstallPath, dependency), constants.F_OK)
-      rmSync(path.join(pluginInstallPath, dependency), {
+      accessSync(dependencyPath, constants.F_OK)
+      rmSync(dependencyPath, {
         force: true,
         recursive: true
       })
@@ -146,6 +168,16 @@ export class LinkInstaller {
   }
 
   private async unlinkSubDependency(plugin: string, dependency: string) {
+    const dependencyPath = resolveDependencyPath(pluginInstallPath, dependency)
+    if (dependencyPath == null) {
+      console.error(`Skipping plugin dependency with invalid name: ${dependency}`)
+      return
+    }
+    if (coreDependencies.has(dependency)) {
+      // Core needs it, so neither it nor its own dependencies may go.
+      this.dependenciesMap.get(dependency)?.delete(plugin)
+      return
+    }
     if (this.dependenciesMap.has(dependency)) {
       this.dependenciesMap.get(dependency)?.delete(plugin)
       if (this.dependenciesMap.get(dependency)!.size > 0) {
@@ -157,7 +189,7 @@ export class LinkInstaller {
     // Read sub dependencies
     try {
       const json:IPluginInfo = JSON.parse(
-        readFileSync(path.join(pluginInstallPath, dependency, 'package.json'), 'utf-8'));
+        readFileSync(path.join(dependencyPath, 'package.json'), 'utf-8'));
       if(json.dependencies){
         for (let [subDependency] of Object.entries(json.dependencies)) {
           await this.unlinkSubDependency(dependency, subDependency)
@@ -177,17 +209,8 @@ export class LinkInstaller {
     }
   }
 
-  // A dependency name comes from a plugin's package.json and is used to build
-  // filesystem paths (readFileSync / symlinkSync), so validate it is a plain npm
-  // package name (optional scope, no path separators or "..") before use.
-  private isValidDependencyName(dependency: string): boolean {
-    return typeof dependency === 'string' &&
-      !dependency.includes('..') &&
-      /^(@[a-z0-9-._~]+\/)?[a-z0-9-._~]+$/i.test(dependency);
-  }
-
   private async addSubDependency(plugin: string, dependency: string) {
-    if (!this.isValidDependencyName(dependency)) {
+    if (!isValidDependencyName(dependency)) {
       console.error(`Skipping plugin dependency with invalid name: ${dependency}`)
       return
     }
@@ -214,7 +237,7 @@ export class LinkInstaller {
   }
 
   private linkDependency(dependency: string) {
-    if (!this.isValidDependencyName(dependency)) {
+    if (!isValidDependencyName(dependency)) {
       console.error(`Skipping plugin dependency with invalid name: ${dependency}`)
       return
     }
@@ -236,16 +259,40 @@ export class LinkInstaller {
   }
 
   private unlinkDependency(dependency: string) {
+    const linkPath = resolveDependencyPath(node_modules, dependency)
+    if (linkPath == null) {
+      console.error(`Skipping plugin dependency with invalid name: ${dependency}`)
+      return
+    }
     try {
       // Check if the dependency is already installed
-      accessSync(path.join(node_modules, dependency), constants.F_OK)
-      unlinkSync(path.join(node_modules, dependency))
+      accessSync(linkPath, constants.F_OK)
+      if (!this.isPluginLink(linkPath)) {
+        console.debug(`Not unlinking ${dependency}: ${linkPath} is not a plugin link`)
+        return
+      }
+      unlinkSync(linkPath)
     } catch (err) {
       // Symlink does not exist
       // So nothing to do
     }
   }
 
+
+  // True only for a symlink in node_modules that points into
+  // pluginInstallPath, i.e. one that linkDependency() or checkForMigration()
+  // made. Everything else in node_modules (pnpm's links for core's own
+  // dependencies, real directories) belongs to core and is left alone.
+  private isPluginLink(linkPath: string) {
+    try {
+      if (!lstatSync(linkPath).isSymbolicLink()) return false
+      const target = path.resolve(path.dirname(linkPath), readlinkSync(linkPath))
+      if (isInside(path.resolve(pluginInstallPath), target)) return true
+      return isInside(realpathSync(pluginInstallPath), realpathSync(linkPath))
+    } catch (err) {
+      return false
+    }
+  }
 
   private async checkLinkedDependencies(plugin: IPluginInfo) {
     // Check if the plugin really exists at source
@@ -257,6 +304,11 @@ export class LinkInstaller {
       console.debug(`Plugin ${plugin.name} is not installed`)
     }
     await this.addSubDependencies(plugin)
-    this.dependenciesMap.set(plugin.name, new Set())
+    // live-plugin-manager lists every package in pluginInstallPath, sub
+    // dependencies included, so this also runs for packages like log4js that
+    // core and other plugins depend on. Don't wipe their dependents (#8532).
+    if (!this.dependenciesMap.has(plugin.name)) {
+      this.dependenciesMap.set(plugin.name, new Set())
+    }
   }
 }

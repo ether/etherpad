@@ -19,13 +19,13 @@ import {ErrorCaused} from "../../types/ErrorCaused";
  */
 
 const OpenAPIBackend = require('openapi-backend').default;
-const IncomingForm = require('formidable').IncomingForm;
 const cloneDeep = require('lodash.clonedeep');
 const createHTTPError = require('http-errors');
 
 const apiHandler = require('../../handler/APIHandler');
 import settings from '../../utils/Settings';
 import {sanitizeHost, sanitizePublicURL} from '../../utils/sanitizeOrigin';
+import {parseFieldsOnly, parseFailureStatus} from '../../utils/multipartForm';
 
 import log4js from 'log4js';
 const logger = log4js.getLogger('API');
@@ -742,8 +742,17 @@ exports.expressPreSession = async (hookName:string, {app}:any) => {
             if (req.body && typeof req.body === 'object') {
               formData = req.body;
             } else {
-              const form = new IncomingForm();
-              formData = (await form.parse(req))[0];
+              // No file uploads are accepted here; parseFieldsOnly rejects a
+              // file part and cleans up anything it created. The body cap is
+              // read at request time so a changed setting takes effect
+              // immediately.
+              try {
+                formData = await parseFieldsOnly(req, {maxBodyBytes: settings.apiMaxBodySize});
+              } catch (err) {
+                const status = parseFailureStatus(err);
+                throw createHTTPError[status === 413 ? 'PayloadTooLarge'
+                  : status === 415 ? 'UnsupportedMediaType' : 'BadRequest']('could not read request body');
+              }
               for (const k of Object.keys(formData)) {
                 if (formData[k] instanceof Array) {
                   formData[k] = formData[k][0];

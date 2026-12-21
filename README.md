@@ -64,7 +64,7 @@ For more than a decade, Etherpad has quietly underpinned the documents that matt
 
 ### Quick install (one-liner)
 
-The fastest way to get Etherpad running. Requires `git` and Node.js >= 24.
+The fastest way to get Etherpad running. Requires `git` and Node.js >= 24 (26 LTS recommended).
 
 **macOS / Linux / WSL:**
 
@@ -158,14 +158,14 @@ volumes:
 
 ### Requirements
 
-[Node.js](https://nodejs.org/) >= 24.
+[Node.js](https://nodejs.org/) >= 24 and [pnpm](https://pnpm.io/) >= 12. Node.js 26 (current LTS) is recommended. CI tests 24 and 26.
 
 ### Windows, macOS, Linux
 
-1. Download the latest Node.js runtime from [nodejs.org](https://nodejs.org/).
+1. Download the latest Node.js LTS runtime (26) from [nodejs.org](https://nodejs.org/).
 2. Install pnpm: `npm install -g pnpm` (Administrator privileges may be required).
-3. Clone the repository: `git clone -b master`
-4. Run `pnpm i`
+3. Clone the repository: `git clone -b master https://github.com/ether/etherpad.git`
+4. Enter the repository (`cd etherpad`), then run `pnpm i`
 5. Run `pnpm run build:etherpad`
 6. Run `pnpm run prod`
 7. Visit `http://localhost:9001` in your browser.
@@ -239,6 +239,7 @@ Run the following command in your Etherpad folder to upgrade
 1. Stop any running Etherpad (manual, systemd ...)
 2. Get present version
 ```sh
+git pull
 git -P tag --contains
 ```
 3. List versions available
@@ -315,7 +316,7 @@ dependency or upgrading version.
 
 If you want to find out how Etherpad's `Easysync` works (the library that makes
 it really realtime), start with this
-[PDF](https://github.com/ether/etherpad/raw/master/doc/easysync/easysync-full-description.pdf)
+[PDF](https://github.com/ether/etherpad/blob/develop/doc/public/easysync/easysync-full-description.pdf)
 (complex, but worth reading).
 
 ### Contributing
@@ -358,6 +359,26 @@ send pull request to each plugin individually.
 ## FAQ
 
 Visit the **[FAQ](https://github.com/ether/etherpad/wiki/FAQ)**.
+
+## Sponsors
+
+This section lists paid adverts. A company appears here only if it donates to
+the Etherpad Foundation through [GitHub Sponsors](https://github.com/sponsors/ether),
+and every listing is an advert for a third party that the maintainers have
+agreed to. A listing is a commercial relationship, and being listed here is
+effectively an endorsement of the company; it does not make the company a
+partner of the project.
+
+To become a sponsor: [sponsor the Etherpad Foundation](https://github.com/sponsors/ether).
+Listings start at $5 a month and must be agreed with the maintainers first. Your
+sponsorship has to be public on GitHub, because a scheduled check reads it from
+there. If a listed company stops sponsoring, its listing is removed within
+30 days.
+
+There are no listings yet.
+
+<!-- sponsors:start -->
+<!-- sponsors:end -->
 
 ## Get in touch
 

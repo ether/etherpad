@@ -61,7 +61,8 @@
     {
       "name": "transferToken",
       "hooks": {
-        "expressCreateServer": "ep_etherpad-lite/node/hooks/express/tokenTransfer"
+        "expressCreateServer": "ep_etherpad-lite/node/hooks/express/tokenTransfer",
+        "shutdown": "ep_etherpad-lite/node/hooks/express/tokenTransfer"
       }
     },
     {
@@ -107,6 +108,13 @@
       "hooks": {
         "expressCreateServer": "ep_etherpad-lite/node/updater/index",
         "shutdown": "ep_etherpad-lite/node/updater/index"
+      }
+    },
+    {
+      "name": "padRetention",
+      "hooks": {
+        "expressCreateServer": "ep_etherpad-lite/node/utils/PadRetention",
+        "shutdown": "ep_etherpad-lite/node/utils/PadRetention"
       }
     },
     {

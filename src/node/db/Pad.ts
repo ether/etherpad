@@ -645,6 +645,9 @@ class Pad {
     const entry = await this.db.get(`pad:${this.id}:chat:${entryNum}`);
     if (entry == null) return null;
     const message = ChatMessage.fromObject(entry as ChatMessage);
+    // The stored text is returned verbatim: HTTP history and native pad exports read through this
+    // getter and write the result back on import, so nothing here may rewrite saved data. Bounds are
+    // applied where a record is prepared for a client (see handleGetChatMessages()).
     message.displayName = await authorManager.getAuthorName(message.authorId);
     return message;
   }
@@ -957,6 +960,11 @@ class Pad {
       await db.remove(`readonly2pad:${readonlyID}`);
     }));
     p.push(db.remove(`pad2readonly:${padID}`));
+
+    // Drop any pad retention deletion record for this pad, so an explicit
+    // deletion doesn't leave one behind. (The key is written by
+    // src/node/utils/PadRetention.ts after the pad is removed.)
+    p.push(db.remove(`padRetentionDeleted:${padID}`));
 
     // delete all chat messages
     // @ts-ignore

@@ -21,6 +21,35 @@ import childProcess from 'node:child_process';
 import log4js from 'log4js';
 import path from 'node:path';
 import semver from "semver";
+import {dropPnpmPin, flatConfigDevDepBumps, syncEslintConfig} from './pluginLint';
+
+// Template files that some plugins deliberately customise. checkPlugin leaves
+// these alone instead of overwriting them with the copy in bin/plugins/lib/.
+// Plugins whose ep.json declares `disables` also keep their frontend-tests.yml
+// automatically (they run bin/run-frontend-tests-with-disables.sh), so they
+// are listed here only for documentation.
+const KEEP_FILES: {[plugin: string]: string[]} = {
+  // Run the declared-disables helper (doc/PLUGIN_FEATURE_DISABLES.md).
+  ep_author_neat2: ['.github/workflows/frontend-tests.yml'],
+  ep_disable_change_author_name: ['.github/workflows/frontend-tests.yml'],
+  ep_disable_chat: ['.github/workflows/frontend-tests.yml'],
+  ep_disable_error_messages: ['.github/workflows/frontend-tests.yml'],
+  ep_disable_reset_authorship_colours: ['.github/workflows/frontend-tests.yml'],
+  ep_helmet: ['.github/workflows/frontend-tests.yml'],
+  ep_hide_line_numbers: ['.github/workflows/frontend-tests.yml'],
+  ep_right_to_left: ['.github/workflows/frontend-tests.yml'],
+  // Tests need features that core v2.7.3 lacks, so no Node 22 cell.
+  ep_author_hover: ['.github/workflows/frontend-tests.yml', '.github/workflows/backend-tests.yml'],
+  ep_post_data: ['.github/workflows/frontend-tests.yml', '.github/workflows/backend-tests.yml'],
+  ep_webrtc: ['.github/workflows/frontend-tests.yml', '.github/workflows/backend-tests.yml'],
+  ep_who_did_what: ['.github/workflows/frontend-tests.yml', '.github/workflows/backend-tests.yml'],
+  // Installs ep_file_menu_toolbar, whose Edit menu this plugin extends.
+  ep_copy_paste_select_all: ['.github/workflows/frontend-tests.yml'],
+  // Runs core from the workspace root.
+  ep_dynamic_default_content: ['.github/workflows/frontend-tests.yml'],
+  // Builds the admin SPA for the /admin access specs.
+  ep_openid_connect: ['.github/workflows/backend-tests.yml'],
+};
 
 const logger = log4js.getLogger('checkPlugin');
 log4js.configure({
@@ -143,7 +172,19 @@ log4js.configure({
     }
   };
 
+  const keepFiles = new Set(KEEP_FILES[pluginName] || []);
+  try {
+    const epJson = JSON.parse(await fsp.readFile(`${pluginPath}/ep.json`, 'utf8'));
+    if (Array.isArray(epJson.disables) && epJson.disables.length > 0) {
+      keepFiles.add('.github/workflows/frontend-tests.yml');
+    }
+  } catch (err) { /* no ep.json or not valid JSON; nothing to keep */ }
+
   const checkFile = async (srcFn: string, dstFn:string, overwrite = true) => {
+    if (keepFiles.has(dstFn)) {
+      logger.info(`Keeping the plugin's own ${dstFn}`);
+      return;
+    }
     const outFn = path.join(pluginPath, dstFn);
     const wantContents = await fsp.readFile(srcFn, {encoding: 'utf8'});
     let gotContents = null;
@@ -178,7 +219,21 @@ log4js.configure({
   if (!files.includes('.git')) throw new Error('No .git folder, aborting');
   prepareRepo();
 
-  const workflows = ['backend-tests.yml', 'frontend-tests.yml', 'npmpublish.yml', 'test-and-release.yml'];
+  // The release that a pushed commit triggers can only bump a valid semver
+  // version, so stop before changing anything if the version is missing or
+  // invalid.
+  if (files.includes('package.json')) {
+    const {version} =
+        JSON.parse(await fsp.readFile(`${pluginPath}/package.json`, {encoding: 'utf8'}));
+    if (typeof version !== 'string' || semver.valid(version) == null) {
+      throw new Error(`package.json version '${version}' is not valid semver; fix it by hand`);
+    }
+  }
+
+  // test-and-release.yml calls lint.yml, so the two must be synced together.
+  const workflows = [
+    'backend-tests.yml', 'frontend-tests.yml', 'lint.yml', 'npmpublish.yml', 'test-and-release.yml',
+  ];
   await Promise.all(workflows.map(async (fn) => {
     await checkFile(`bin/plugins/lib/${fn}`, `.github/workflows/${fn}`);
   }));
@@ -192,10 +247,10 @@ log4js.configure({
     const parsedPackageJSON = JSON.parse(packageJSON);
 
     await updateDeps(parsedPackageJSON, 'devDependencies', {
-      'eslint': '^8.57.0',
-      'eslint-config-etherpad': '^4.0.4',
-      // Changing the TypeScript version can break plugin code, so leave it alone if present.
-      'typescript': {ver: '^5.4.2', overwrite: true},
+      // Never rewrite an existing pin: changing the TypeScript version can
+      // break plugin code. eslint and eslint-config-etherpad are handled with
+      // the ESLint config below.
+      'typescript': {ver: '~6.0.3', overwrite: false},
       // These were moved to eslint-config-etherpad's dependencies so they can be removed:
       '@typescript-eslint/eslint-plugin': null,
       '@typescript-eslint/parser': null,
@@ -210,11 +265,9 @@ log4js.configure({
       'eslint-plugin-you-dont-need-lodash-underscore': null,
     });
 
-    const currentVersion = semver.parse(parsedPackageJSON.version)!;
-    const newVersion = currentVersion.inc('patch');
-
-    await updateDeps(parsedPackageJSON, 'version', newVersion.version)
-
+    // The version is not bumped here: the plugin's npmpublish workflow bumps
+    // and tags it on every push to the default branch. Its validity is checked
+    // before anything is changed, near the top.
 
     await updateDeps(parsedPackageJSON, 'peerDependencies', {
       // These were moved to eslint-config-etherpad's dependencies so they can be removed:
@@ -228,27 +281,31 @@ log4js.configure({
 
     delete parsedPackageJSON.peerDependencies;
 
+    // Plugin floor. Core itself needs a newer Node, but plugins keep >=22 so
+    // they still install on older cores (CI tests Node 22 against core v2.7.3).
     await updateDeps(parsedPackageJSON, 'engines', {
-      node: '>=18.0.0',
+      node: '>=22.0.0',
     });
 
     if (parsedPackageJSON.eslintConfig != null && autoFix) {
       delete parsedPackageJSON.eslintConfig;
       await writePackageJson(parsedPackageJSON);
     }
-    if (files.includes('.eslintrc.js')) {
-      const [from, to] = [`${pluginPath}/.eslintrc.js`, `${pluginPath}/.eslintrc.cjs`];
-      if (!files.includes('.eslintrc.cjs')) {
-        if (autoFix) {
-          await fsp.rename(from, to);
-        } else {
-          logger.warn(`please rename ${from} to ${to}`);
-        }
-      } else {
-        logger.error(`both ${from} and ${to} exist; delete ${from}`);
-      }
-    } else {
-      await checkFile('bin/plugins/lib/eslintrc.cjs', '.eslintrc.cjs', false);
+    // ESLint 9 only reads flat configs (eslint.config.*). Never write a legacy
+    // .eslintrc.cjs: ESLint 9 ignores it, and it confuses anyone reading the
+    // plugin.
+    const {usesFlatConfig} = syncEslintConfig(
+        pluginPath, await fsp.readFile('bin/plugins/lib/eslint.config.mjs', 'utf8'), autoFix, logger);
+    if (usesFlatConfig) {
+      // A flat config needs ESLint 9 and eslint-config-etherpad 5.0.4. Newer
+      // pins (e.g. eslint 10) are kept.
+      await updateDeps(parsedPackageJSON, 'devDependencies',
+          flatConfigDevDepBumps(parsedPackageJSON.devDependencies));
+    }
+
+    // Plugin CI installs core's pnpm (see lib/*.yml), so drop a plugin's own pin.
+    if (dropPnpmPin(parsedPackageJSON, autoFix, logger) && autoFix) {
+      await writePackageJson(parsedPackageJSON);
     }
 
     if (checkEntries(parsedPackageJSON, {
@@ -461,7 +518,9 @@ log4js.configure({
 
   // Install dependencies so we can run ESLint. This should also create or update package-lock.json
   // if autoFix is enabled.
-  const npmInstall = `pnpm install`;
+  // pnpm defaults to --frozen-lockfile under CI, which would fail after the
+  // autofixes above changed package.json, so let autofix update the lockfile.
+  const npmInstall = autoFix ? 'pnpm install --no-frozen-lockfile' : 'pnpm install';
   execSync(npmInstall, {stdio: 'inherit'});
   // Create the ep_etherpad-lite symlink if necessary. This must be done after running `npm install`
   // because that command nukes the symlink.
@@ -483,11 +542,11 @@ log4js.configure({
   // linting ends.
 
   if (autoFix) {
-    /*const unchanged = JSON.parse(execSync(
-        'untracked=$(git ls-files -o --exclude-standard) || exit 1; ' +
-        'git diff-files --quiet && [ -z "$untracked" ] && echo true || echo false'));*/
+    // `git commit` exits non-zero when there is nothing to commit, so only
+    // commit and push when the fixes above actually changed something.
+    const changed = execSync('git status --porcelain') !== '';
 
-    if (true) {
+    if (changed) {
       // Display a diff of changes. Git doesn't diff untracked files, so they must be added to the
       // index. Use a temporary index file to avoid modifying Git's default index file.
       execSync('git read-tree HEAD', {

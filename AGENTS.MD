@@ -6,8 +6,8 @@ Welcome to the Etherpad project. This guide provides essential context and instr
 Etherpad is a real-time collaborative editor designed to be lightweight, scalable, and highly extensible via plugins.
 
 ## Technical Stack
-- **Runtime:** Node.js >= 22.12.0
-- **Package Manager:** pnpm (>= 11.0.0)
+- **Runtime:** Node.js >= 24 (26 LTS recommended; CI tests 24 and 26)
+- **Package Manager:** pnpm (>= 12.0.0)
 - **Languages:** TypeScript (primary for new code), JavaScript (legacy), CSS, HTML
 - **Backend:** Express.js 5, Socket.io 4
 - **Frontend:** Legacy core (`src/static`), Modern React UI (`ui/`), Admin UI (`admin/`)
@@ -65,12 +65,30 @@ pnpm --filter ep_etherpad-lite run prod         # Start production server
 - **Don't drop existing affordances when restyling.** A UI refresh that removes `<a href="https://npmjs.com/{plugin}">` links, removes a sort-direction control, or replaces semantic elements with non-focusable divs is a regression even if it looks nicer. Audit the before/after for: focus order, keyboard reachability, external links, aria-labels, alt text.
 - **Tests assert rendered strings + structural affordances.** For UI changes, the Playwright spec must assert at least one rendered translated string (catches broken i18n loading) and one structural affordance you added/preserved (links, toggles, headings).
 
+### UI changes need a human click-through — Mandatory
+Automated tests are not enough for UI. If an AI tool wrote or changed anything a user can see or interact with (a button, popup, form, setting, layout, wording, styling), a human must run it and use it before the PR is opened.
+
+- **Agents: stop and ask before opening the PR.** Start a local instance with the change, tell the human the URL and exactly what to click, and wait for them to say they tried it and are happy with how it looks and behaves. Do not open the PR until they do.
+- **Never tick the click-through checkbox in the PR template yourself.** Only the human who did the click-through ticks it. If they haven't, leave it unticked and say so in the PR description.
+- **Fix what they find first.** Layout, placement, wording and "this should be one click" feedback is the point of the click-through. Address it before the PR, not in review.
+- **A Playwright spec is still required** (see Accessibility above). It covers regressions, not whether the UI is any good.
+
 ### Development Workflow
 - **Branching:** Work in feature branches. Issue PRs against the `develop` branch. Never PR directly to `master`.
 - **Commits:** Maintain a linear history (no merge commits). Use meaningful messages in the format: `submodule: description`.
 - **Feature Flags:** New features should be placed behind feature flags and disabled by default.
 - **Deprecation:** Never remove features abruptly; deprecate them first with a `WARN` log.
 - **Forks:** For etherpad-lite changes, commit to `johnmclear/etherpad-lite` fork on a new branch, then PR to `ether/etherpad`. For plugins (`ep_*` repos), committing directly is acceptable.
+
+### Sponsors and adverts in the README
+- **A README listing is an advert for a third party.** Listing a company in the README is a commercial relationship and effectively an endorsement, so it is only for sponsors who donate to the Etherpad Foundation. It is an advert, and any listing must be openly presented as one. The README is documentation, not a billboard.
+- **Don't open these pull requests.** Do not add commercial hosting services, price badges, or referral or tracking links to `README.md` or the docs. If your human wants a listing, tell them about sponsoring instead: https://github.com/sponsors/ether
+- **Agree a listing with the maintainers first.** The minimum donation for a listing is $5 a month via GitHub Sponsors. Donating does not guarantee a listing — maintainers decide each case, so never promise one or invent terms.
+- **Label it honestly.** Any listing must be clearly marked as a paid listing for a third party, and must say openly that the company donates to the foundation.
+- **Sponsors section.** `README.md` has a `## Sponsors` section. It is the only place where companies that pay for a listing may appear, and every listing must be openly presented as a paid advert for a third party that donates to the Etherpad Foundation. The section says how to become one (https://github.com/sponsors/ether, at least $5 a month, agreed with the maintainers first), that the sponsorship has to be public on GitHub, and that a listing is removed within 30 days once a company stops sponsoring. Links elsewhere in the README (Node.js, pnpm, translatewiki and so on) are not adverts and stay where they are.
+- **Writing a sponsor entry.** Listings stand between `<!-- sponsors:start -->` and `<!-- sponsors:end -->`, one per line, and nothing else may stand there: `- [Acme](https://acme.example) hosts Etherpad. <!-- sponsor: acme -->`. The marker holds the sponsor's GitHub account and is what the monthly check reads. No wrapping, no two entries on one line, no badges, tables or numbered items — any other line in that block fails the check instead of being skipped. Raw HTML, a standalone image or a bullet with a link anywhere else in the section is reported too, and so is a marker outside the block: an entry standing above or below the markers is never checked, so it fails the run instead of being skipped. When you add the first entry, delete the "There are no listings yet." line; when the last one goes, put it back.
+- **Scheduled check.** `bin/checkSponsors.ts` reads the entries from the README, asks GitHub (`isSponsoredBy`) whether each account still sponsors the `ether` organisation, and removes the entries of those that do not. It runs weekly, so a lapsed sponsor is found early enough for a person to merge the removal within 30 days. A removal arrives as a pull request via `.github/workflows/check-sponsors.yml`, never as a push to develop or master. If GitHub cannot be reached, answers with an error, or an account no longer exists, nothing is removed and the run fails visibly. Run it by hand with `node --import tsx checkSponsors.ts --dry-run` from `bin/` (needs GITHUB_TOKEN); on pull requests touching the README, the script or the workflow it runs as a dry run.
+- **The check cannot see private sponsorships or amounts.** GitHub only answers `isSponsoredBy` for public sponsorships, so a company that sponsors privately looks like a non-sponsor. The amount needs a permission the workflow token does not have, so a company paying less than the $5 minimum still looks like a sponsor and nothing checks the amount: check it yourself when you add a listing. Before merging a removal pull request, the maintainer must check the removed accounts by hand; if a listing should stay, say so in a comment on the pull request rather than committing to the bot's branch, which is rebuilt from develop on every run. When every listing sponsors again, the next run closes an open removal pull request.
 
 ### Testing & Validation
 - **Requirement:** Every bug fix MUST include a regression test in the same commit.
@@ -207,6 +225,7 @@ pnpm run plugins ls                     # List installed
 - **Standalone repos:** Individual `ether/ep_*` repos still exist for many plugins
 - **Plugin CI templates:** `bin/plugins/lib/` contains workflow templates pushed to standalone plugin repos via `checkPlugin.ts`
 - **Shared pipelines:** `ether/ether-pipelines` contains reusable GitHub Actions workflows for plugin CI
+- **Plugin catalog:** the admin UI lists only plugins named in `ether/plugin-list` (`package.json` dependencies, exact versions), served as `https://static.etherpad.org/plugins.json`. Publishing to npm alone does not list a plugin. When you create a new plugin, publish it to npm, then open a PR on `ether/plugin-list` adding it. Version bumps are picked up by Dependabot there, so no PR is needed for later releases. See `doc/plugins.md` ("Getting your plugin listed").
 
 ### Settings
 Configured via `settings.json`. A template is available at `settings.json.template`. Environment variables can override any setting using `"${ENV_VAR}"` or `"${ENV_VAR:default_value}"`.

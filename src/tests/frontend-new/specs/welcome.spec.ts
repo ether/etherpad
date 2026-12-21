@@ -1,4 +1,5 @@
 import {type Page, type Route, test, expect} from '@playwright/test';
+import {goToNewPad} from '../helper/padHelper';
 
 // English text of index.sessionTransferError. The error elements are
 // localized via data-l10n-id; server-supplied error strings must never be
@@ -351,6 +352,62 @@ test.describe('Session Transfer Functionality', () => {
       // Once the request settles, the button reflects the current (valid) input.
       await expect(transferButton).not.toBeDisabled();
       expect(requests).toBe(1);
+    });
+  });
+
+  // End-to-end against the running server: the code is created and redeemed
+  // for real, so the request the welcome page sends is checked as well.
+  test.describe('against the running server', () => {
+    test('should create a code and redeem it through the welcome page', async ({page, context}) => {
+      const setAuthorCookie = async (value: string) => {
+        await context.addCookies([
+          {name: 'token', value, domain: 'localhost', path: '/'},
+        ]);
+      };
+      // POST /tokenTransfer only transfers an author token the server knows
+      // about, so the source device opens a pad first: that mints its author
+      // token cookie and registers it with the author database.
+      await goToNewPad(page);
+      const sourceToken = (await context.cookies())
+          .find((c) => c.name === 'token' && c.domain.includes('localhost'))?.value;
+      expect(sourceToken).toBeTruthy();
+      await page.goto('http://localhost:9001/');
+
+      await openSettingsDialog(page);
+      const createdResponse = page.waitForResponse(
+          (r) => /\/tokenTransfer$/.test(new URL(r.url()).pathname));
+      await transferNow(page).click();
+      const created = await createdResponse;
+      expect(created.status()).toBe(200);
+      const {id} = await created.json() as {id: string};
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+      // Until the code is redeemed this device keeps its own author. Any
+      // token in the canonical format works here; it need not be known yet.
+      await setAuthorCookie('t.cmVjZWl2aW5nRGV2aWNlQXV0aG9y');
+
+      // The dialog is still open, so switch straight to the receive tab.
+      await page.locator('#button-bar button[data-l10n-id="index.receiveSessionTitle"]').click();
+      const isRedeemUrl = (r: {url(): string}) =>
+          new URL(r.url()).pathname.endsWith(`/tokenTransfer/${id}`);
+      const redemptionRequest = page.waitForRequest(isRedeemUrl);
+      const redemptionResponse = page.waitForResponse(isRedeemUrl);
+      // A successful redemption reloads the page.
+      const navigation = page.waitForNavigation();
+
+      await page.locator('#codeInput').fill(id);
+      await page.locator('#transferSessionButton').click();
+
+      const request = await redemptionRequest;
+      expect(request.method()).toBe('POST');
+      expect(request.headers()['x-etherpad-session-transfer']).toBe('1');
+      expect((await redemptionResponse).status()).toBe(200);
+      await navigation;
+
+      // The redeemed author is the one the code was created from.
+      const token = (await context.cookies())
+          .find((c) => c.name === 'token' && c.domain.includes('localhost'));
+      expect(token?.value).toBe(sourceToken);
     });
   });
 

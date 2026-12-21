@@ -31,6 +31,7 @@ const knownAttribs: Attribute[] = [
   ['lmkr', '1'],
   ['start', '1'],
   ['start', '2'],
+  ['start', '3'],
 ];
 
 const testCases = [
@@ -51,7 +52,7 @@ const testCases = [
     html: '<!doctype html><html><body><ol><li>one</li><li><ol><li>1.1</li></ol></li><li>two</li></ol></body></html>',
     wantAlines: [
       '*0*4*6*7+1+3',
-      '*0*5*6*8+1+3',
+      '*0*5*6*7+1+3',
       '*0*4*6*8+1+3',
     ],
     wantText: [
@@ -70,7 +71,7 @@ const testCases = [
       '*0*3*6+1+1',
       '*0*3*6+1+1',
       '*0*4*6*7+1+4',
-      '*0*5*6*8+1+5',
+      '*0*5*6*7+1+5',
       '*0*5*6*8+1+5',
     ],
     wantText: [
@@ -113,8 +114,8 @@ const testCases = [
     html: '<html><body><ol><li>a</li><li>b</li><li>c</li></ol><p>test</p></body></html>',
     wantAlines: [
       '*0*4*6*7+1+1',
-      '*0*4*6*7+1+1',
-      '*0*4*6*7+1+1',
+      '*0*4*6*8+1+1',
+      '*0*4*6*9+1+1',
       '+4',
     ],
     wantText: ['*a', '*b', '*c', 'test'],
@@ -126,12 +127,26 @@ const testCases = [
     wantAlines: [
       '*0*4*6*7+1+b',
       '+5',
-      '*0*4*6*8+1+b',
+      '*0*4*6*7+1+b',
       '*0*4*6*8+1+b',
       '',
     ],
     wantText: ['*should be 1', 'hello', '*should be 1', '*should be 2', ''],
     noteToSelf: "Shouldn't include attribute marker in the <p> line",
+  },
+  {
+    description: 'Numbering restarts after a non-list line and per nested list',
+    html: '<html><body><ol><li>a<ol><li>a1</li><li>a2</li></ol></li><li>b<ol><li>b1</li></ol></li></ol><p>x</p><ol><li>c</li></ol></body></html>',
+    wantAlines: [
+      '*0*4*6*7+1+1',
+      '*0*5*6*7+1+2',
+      '*0*5*6*8+1+2',
+      '*0*4*6*8+1+1',
+      '*0*5*6*7+1+2',
+      '+1',
+      '*0*4*6*7+1+1',
+    ],
+    wantText: ['*a', '*a1', '*a2', '*b', '*b1', 'x', '*c'],
   },
   {
     description: 'A single <p></p> should create a new line',
@@ -146,7 +161,7 @@ const testCases = [
     wantAlines: [
       '+1',
       '*0*4*6*7+1+1',
-      '*0*5*6*8+1+1',
+      '*0*5*6*7+1+1',
       '+7',
       '+3',
     ],
@@ -427,4 +442,47 @@ describe(__filename, function () {
       });
     });
   }
+
+  // Regression test: the list level parsed from an HTML class attribute is attacker controlled and
+  // must not be used as an array length (see _setListStart() in contentcollector.ts).
+  describe('out-of-range list level does not crash collection', function () {
+    const collect = (html:string) => {
+      const {window: {document}} = new jsdom.JSDOM(html);
+      const apool = new AttributePool();
+      const cc = contentcollector.makeContentCollector(true, null, apool);
+      cc.collectContent(document.body);
+      return {result: cc.finish(), apool};
+    };
+
+    it('collects a numbered line for a huge list level instead of throwing', async function () {
+      let result;
+      let apool;
+      ({result, apool} = collect(
+          '<html><body><ol class="list-number4294967295"><li>one</li><li>two</li></ol></body></html>'));
+      assert.deepEqual(result.lines, ['*one', '*two']);
+      const attribsOf = (aline:string):string[][] => {
+        const out:string[][] = [];
+        for (const op of Changeset.deserializeOps(aline)) {
+          for (const a of attributes.attribsFromString(op.attribs, apool)) {
+            out.push([a[0], String(a[1])]);
+          }
+        }
+        return out;
+      };
+      const firstLineAttribs = attribsOf(result.lineAttribs[0]);
+      const secondLineAttribs = attribsOf(result.lineAttribs[1]);
+      assert(firstLineAttribs.some(([k, v]) => k === 'list' && v.startsWith('number')),
+          `expected a numbered list attribute, got ${JSON.stringify(firstLineAttribs)}`);
+      assert(firstLineAttribs.some(([k, v]) => k === 'start' && v === '1'),
+          `expected start=1 on the first line, got ${JSON.stringify(firstLineAttribs)}`);
+      assert(secondLineAttribs.some(([k, v]) => k === 'start' && v === '2'),
+          `expected start=2 on the second line, got ${JSON.stringify(secondLineAttribs)}`);
+    });
+
+    it('still numbers levels within range normally', async function () {
+      const {result} = collect(
+          '<html><body><ol class="list-number16"><li>a</li><li>b</li></ol></body></html>');
+      assert.deepEqual(result.lines, ['*a', '*b']);
+    });
+  });
 });

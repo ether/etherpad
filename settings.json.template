@@ -273,6 +273,33 @@
   "adminEmail": null,
 
   /*
+   * Security contacts served at /.well-known/security.txt (RFC 9116), also at
+   * the legacy /security.txt. Null (the default) means no contact is configured
+   * and both paths answer 404 — Etherpad never invents one.
+   *
+   * Each entry is either a plain email address ("admin@example.org", served as
+   * "mailto:admin@example.org") or a URI starting with "mailto:", "https://" or
+   * "tel:". Entries containing control characters or spaces, and anything else
+   * (including http:// URLs, which RFC 9116 does not allow), are skipped with a
+   * warning at startup. An array keeps the order you list them in:
+   *
+   *   "securityContact": ["admin@example.org", "https://example.com/.well-known/contact"]
+   *
+   * Before you set this, know how the address will be used:
+   *
+   *  - It is public. The value is served at /.well-known/security.txt, so
+   *    anyone who asks can read it. Use a role address such as
+   *    security@your-domain rather than a personal one.
+   *  - The Etherpad project only uses it to tell you about a security problem
+   *    with your instance -- for example running a version with known
+   *    vulnerabilities for more than 7 days after a security release. It is
+   *    never used for anything else: no newsletters, no marketing.
+   *  - Other people use it too. Security researchers and scanners may use the
+   *    address to report security issues to you.
+   */
+  "securityContact": null,
+
+  /*
    * SMTP transport for outbound admin notifications. host=null keeps the
    * legacy log-only behaviour (Notifier still dedupes; nothing leaves the
    * box). Set host+from (and optionally auth) to deliver via nodemailer.
@@ -301,6 +328,42 @@
   "cleanup": {
     "enabled": false,
     "keepRevisions": 5
+  },
+
+  /*
+   * Pad retention: delete pads nobody has edited for `deleteAfterDays` days.
+   *
+   * Deletion is permanent: revisions, chat and the read-only link all go, and
+   * no copy is kept. Export anything you need first.
+   *
+   * enabled            - off by default.
+   * dryRun             - while true, only log the pads that would be deleted.
+   *                      Check the log, then set it to false.
+   * deleteAfterDays    - days without an edit before a pad is deleted. A pad
+   *                      that was never edited counts from when it was created.
+   * warnBeforeDays     - show a notice in pads this close to deletion
+   *                      (0 = never).
+   * expiredNoticeDays  - days a deleted pad keeps telling visitors it was
+   *                      deleted. 0 turns every deletion notice off and no
+   *                      record is written; private group pads get none.
+   *                      Set it to 0 for one sweep to clear records left
+   *                      behind by an earlier run.
+   * sweepIntervalHours - how often to check every pad. Pads are also checked
+   *                      when someone opens them.
+   * excludeGroupPads   - leave group pads (g.xxx$name) alone. Integrations such
+   *                      as Nextcloud and Moodle create these and keep their own
+   *                      links to them.
+   * excludePattern     - regex of pad IDs to keep, e.g. "^(welcome|rules)$".
+   */
+  "padRetention": {
+    "enabled": false,
+    "dryRun": true,
+    "deleteAfterDays": 365,
+    "warnBeforeDays": 7,
+    "expiredNoticeDays": 7,
+    "sweepIntervalHours": 1,
+    "excludeGroupPads": true,
+    "excludePattern": null
   },
 
   /*
@@ -457,6 +520,23 @@
     "updateCheck": "${PRIVACY_UPDATE_CHECK:true}",
     "pluginCatalog": "${PRIVACY_PLUGIN_CATALOG:true}"
   },
+
+  /*
+   * Plugins in the admin catalog that are not published by the Etherpad
+   * project are labelled "Third-party": they are not reviewed by the project
+   * and run code on your server. "Official" means npm provenance shows the
+   * package was built from a repository in the ether GitHub org.
+   *  - "label" (default): list third-party plugins with a badge and ask for
+   *                       confirmation before installing them. Placeholder
+   *                       packages (0.0.0-* versions, no repository) are only
+   *                       listed when searched for by their exact name.
+   *  - "hide"           : list official plugins only. Official status needs
+   *                       registry.npmjs.org; if it cannot be reached, nothing
+   *                       can be verified and the list is empty.
+   *  - "all"            : list everything, placeholders included.
+   * `pnpm run plugins i ep_<name>` on the server is never affected.
+   */
+  "pluginCatalogThirdParty": "${PLUGIN_CATALOG_THIRD_PARTY:label}",
 
   /*
    * Should we suppress errors from being visible in the default Pad Text?
@@ -706,6 +786,15 @@
   "allowPadDeletionByAllUsers": false,
 
   /*
+   * Do not show the one-time "Save your pad deletion token" modal to the pad
+   * creator. Unlike allowPadDeletionByAllUsers this does NOT let other users
+   * delete the pad: the token is still issued and can still be used to delete
+   * the pad from another device, it is simply not displayed on arrival. Useful
+   * when the modal confuses users who will never need the token (issue #7996).
+   */
+  "suppressPadDeletionTokenModal": false,
+
+  /*
    * Time (in seconds) to automatically reconnect pad when a "Force reconnect"
    * message is shown to user.
    *
@@ -811,7 +900,61 @@
      *
      * 1MB accommodates large pastes while still preventing abuse.
      */
-    "maxHttpBufferSize": 1000000
+    "maxHttpBufferSize": 1000000,
+
+    /*
+     * Extra browser origins allowed to open the admin socket.io namespaces
+     * (/settings and /pluginfw/installer), as exact "scheme://host[:port]"
+     * strings, e.g. ["https://admin.example.com"].
+     *
+     * Etherpad rejects admin socket connections opened by a page on another
+     * origin, including a sibling subdomain (SameSite=Lax cookies are still
+     * sent there), so such a page cannot use a logged-in administrator's
+     * session. The admin UI on Etherpad's own origin always works, also
+     * behind a reverse proxy that rewrites the Host header: the check uses
+     * the browser's Sec-Fetch-Site header and a per-session token, not Host.
+     * You only need this to let a page on a different origin use the admin
+     * namespaces.
+     */
+    "allowedOrigins": [],
+
+    /*
+     * Pad sockets (the default namespace) identify the visitor from the
+     * cookies the browser sends: the author token, an HTTP API group session
+     * and, with requireAuthentication, the login. A page that is not
+     * Etherpad (a sibling subdomain, or any site when cookies are
+     * SameSite=None) can open a pad socket too, and its browser sends those
+     * cookies along.
+     *
+     * Etherpad's own pages prove where they come from, so these settings do
+     * not affect them. That includes embedded pads (also cross-site
+     * iframes), the timeslider, read-only pads, the desktop and mobile apps,
+     * and deployments behind a reverse proxy that rewrites the Host header.
+     * Non-browser clients (CLI tools, bots, load tests) send no Origin and
+     * are not affected either.
+     *
+     * crossOriginPadSockets decides what happens to a socket opened by a
+     * page on another origin:
+     *   "anonymous" (default): connect, but ignore the browser's cookies.
+     *                The page gets a fresh anonymous author, never the
+     *                visitor's identity, group sessions or login.
+     *   "reject":    refuse the connection. Recommended when you do not
+     *                integrate Etherpad by opening its sockets from other
+     *                origins.
+     *   "allow":     trust the cookies whatever the origin (the behaviour
+     *                before 3.3.21). Not recommended.
+     *
+     * Etherpad's pages prove their origin with a token from
+     * /pad-socket-token that is bound to the cookies sent with that request.
+     * If you set the group sessionID cookie yourself, use a Path that also
+     * covers /pad-socket-token (normally "/").
+     *
+     * padAllowedOrigins lists exact "scheme://host[:port]" origins whose
+     * pages may open pad sockets with the visitor's cookies. Origins in
+     * allowedOrigins are trusted for pads too.
+     */
+    "padAllowedOrigins": [],
+    "crossOriginPadSockets": "anonymous"
   },
 
   /*
@@ -853,12 +996,34 @@
   },
 
   /*
+   * Creating a session transfer code (POST /tokenTransfer) is rate limited per
+   * IP. The default is generous for normal use and only bounds how fast
+   * records can be created.
+   */
+  "tokenTransferRateLimiting": {
+    // duration of the rate limit window (milliseconds)
+    "windowMs": 300000,
+
+    // maximum number of requests per IP to allow during the rate limit window
+    "max": 60
+  },
+
+  /*
    * From Etherpad 1.8.3 onwards, the maximum allowed size for a single imported
    * file is always bounded.
    *
    * File size is specified in bytes. Default is 50 MB.
    */
   "importMaxFileSize": 52428800, // 50 * 1024 * 1024
+
+  /*
+   * The maximum allowed size for a single form-encoded or multipart HTTP API
+   * request body. These requests carry form fields only and never an upload,
+   * so their size is bounded.
+   *
+   * Size is specified in bytes. Default is 10 MB.
+   */
+  "apiMaxBodySize": 10485760, // 10 * 1024 * 1024
 
   /*
     The authentication method used by the server.
@@ -914,8 +1079,12 @@
   /*
    * From Etherpad 1.8.5 onwards, when Etherpad is in production mode commits from individual users are rate limited
    *
-   * The default is to allow at most 10 changes per IP in a 1 second window.
-   * After that the change is rejected.
+   * Limits apply per connection (browser tab), not per IP, so clients that
+   * share an IP (NAT, a TCP proxy) do not share a budget. The default is a
+   * steady 10 messages per second per connection, plus a burst allowance of 50
+   * extra messages per 10 seconds for short spikes such as a WebRTC plugin
+   * negotiating with peers on join. A connection that exceeds both is
+   * disconnected.
    *
    * See https://github.com/animir/node-rate-limiter-flexible/wiki/Overall-example#websocket-single-connection-prevent-flooding for more options
    */
@@ -923,8 +1092,14 @@
     // duration of the rate limit window (seconds)
     "duration": 1,
 
-    // maximum number of changes per IP to allow during the rate limit window
-    "points": 10
+    // maximum number of messages per connection to allow during the rate limit window
+    "points": 10,
+
+    // duration of the burst window (seconds)
+    "burstDuration": 10,
+
+    // extra messages per connection allowed in the burst window once "points" is used up
+    "burstPoints": 50
   },
 
   /*
@@ -958,6 +1133,23 @@
    * Do not enable on production machines.
    */
   "exposeVersion": false,
+
+  /*
+   * Extra origins allowed to show the admin UI (/admin) inside an iframe.
+   *
+   * By default the admin UI sends "Content-Security-Policy: frame-ancestors
+   * 'self'" and "X-Frame-Options: SAMEORIGIN", so only Etherpad's own pages
+   * can frame it.
+   *
+   * Entries are CSP frame-ancestors sources, e.g.
+   * ["https://portal.example.com"]. When the list is not empty,
+   * X-Frame-Options is not sent. Only set this if you deliberately embed the
+   * admin UI in another site.
+   *
+   * Pads, the timeslider and every other page are not affected and can
+   * always be embedded.
+   */
+  "adminFrameAncestors": [],
 
   /*
    * The log level we are using.

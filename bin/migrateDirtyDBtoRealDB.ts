@@ -1,9 +1,10 @@
 'use strict';
 
 import process from 'node:process';
-import {Database, DatabaseType} from "ueberdb2";
+import type {DatabaseType} from "ueberdb2";
 import log4js from 'log4js';
 import settings from 'ep_etherpad-lite/node/utils/Settings';
+import {withDbSettingsDefaults} from 'ep_etherpad-lite/node/db/dbSettingsDefaults';
 
 // As of v14, Node.js does not exit when there is an unhandled Promise rejection. Convert an
 // unhandled rejection into an uncaught exception, which does cause Node.js to exit.
@@ -22,9 +23,11 @@ process.on('unhandledRejection', (err) => { throw err; });
     cache: '0', // The cache slows things down when you're mostly writing.
     writeInterval: 0, // Write directly to the database, don't buffer
   };
+  // ueberdb2 is ESM-only; load it via dynamic import.
+  const {Database} = await import('ueberdb2');
   const db = new Database( // eslint-disable-line new-cap
       settings.dbType as DatabaseType,
-      settings.dbSettings,
+      withDbSettingsDefaults(settings.dbType, settings.dbSettings, console),
       dbWrapperSettings,
       log4js.getLogger('ueberDB'));
   await db.init();

@@ -51,6 +51,25 @@ const BYPASS_PAYLOADS: [string, string][] = [
     `<p style="background-image:url(http://127.0.0.1:39111/${MARKER})">x</p>`],
 ];
 
+// Blocking schemes and `..` traversal still let plain local filesystem
+// references through, so soffice resolved an absolute path, a bare relative
+// name or a UNC share against the server's own filesystem. These must be
+// stripped before the HTML reaches the converter.
+// Each payload carries a harmless sibling text node as well: `alt` disappears
+// together with the image it belongs to, so the marker is what proves the hook
+// still injected something into the export HTML for this case.
+const PROBE_TEXT = '<p>probe-ok</p>';
+const LOCAL_PATH_PAYLOADS: [string, string][] = [
+  ['absolute POSIX path',
+    `<img src="/lab-secret/marker-big.png" alt="probe">${PROBE_TEXT}`],
+  ['bare relative path',
+    `<img src="relmarker2.png" alt="probe">${PROBE_TEXT}`],
+  ['UNC share',
+    `<img src="\\\\fileserver\\share\\marker.png" alt="probe">${PROBE_TEXT}`],
+  ['CSS url() with an absolute path',
+    `<style>body{background:url(/lab-secret/marker.svg)}</style>${PROBE_TEXT}`],
+];
+
 // What the injecting hook returns; mutated per-case by the tests below.
 let injectedHtml = REMOTE_IMG;
 
@@ -149,4 +168,55 @@ describe(__filename, function () {
           `soffice temp file still contains the remote URL:\n${capturedHtml}`);
     });
   }
+
+  for (const [name, payload] of LOCAL_PATH_PAYLOADS) {
+    it(`strips a local filesystem path smuggled via ${name}`, async function () {
+      injectedHtml = payload;
+      await agent.get('/p/sofficeSsrfPad/export/odt').expect(200);
+      assert.ok(capturedHtml.length > 0, 'exportConvert hook did not capture any HTML');
+      // Positive control: the injected markup reached the converter's input at
+      // all, so the assertion below is about the reference and not about the
+      // injection having silently stopped happening.
+      assert.ok(
+          capturedHtml.includes('probe-ok'),
+          `the injected payload did not reach the soffice temp file:\n${capturedHtml}`);
+      assert.ok(
+          !/lab-secret|relmarker2|fileserver/i.test(capturedHtml),
+          `soffice temp file still contains a local path:\n${capturedHtml}`);
+    });
+  }
+
+  // The converted file used to be deleted as soon as res.sendFile() was
+  // called, not when it finished, so on a slow file system the response
+  // sometimes found the file gone and turned into a 404.
+  it('sends the converted file before deleting the temp files', async function () {
+    const dests: string[] = [];
+    plugins.hooks.exportConvert = [
+      makeHook('exportConvert', async (hookName: string, {srcFile, destFile, res}: any) => {
+        dests.push(srcFile, destFile);
+        await fsp.writeFile(destFile, 'dummy-converted-output');
+        // Make sendFile start late, like a slow disk would.
+        const sendFile = res.sendFile.bind(res);
+        res.sendFile = (...args: any[]) => { setTimeout(() => sendFile(...args), 50); };
+        return 'handled';
+      }),
+    ];
+    for (let i = 0; i < 3; i++) {
+      const res = await agent.get('/p/sofficeSsrfPad/export/odt').buffer(true)
+          .parse((r: any, cb: Function) => {
+            let data = '';
+            r.on('data', (c: Buffer) => { data += c.toString(); });
+            r.on('end', () => cb(null, data));
+          })
+          .expect(200);
+      assert.equal(res.body, 'dummy-converted-output');
+    }
+    // Cleanup runs after the response is sent (with an extra delay on
+    // Windows), so give it a moment.
+    const deadline = Date.now() + 5000;
+    while (dests.some((f) => fs.existsSync(f)) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    for (const f of dests) assert.equal(fs.existsSync(f), false, `${f} was not removed`);
+  });
 });

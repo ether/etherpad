@@ -21,12 +21,24 @@ jobs:
   releases:
     runs-on: ubuntu-latest
     steps:
+      # Short-lived token from the "etherpad-release-bot" GitHub App; app
+      # credentials don't expire like a PAT does. The built-in GITHUB_TOKEN
+      # won't do: tags pushed with it don't trigger the Docker, .deb, snap and
+      # GitHub Release workflows.
+      - name: Get release token from GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ether
+          repositories: etherpad,ether.github.com
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-            repository: ether/etherpad-lite
+            repository: ether/etherpad
             path: etherpad
-            token: '${{ secrets.ETHER_RELEASE_TOKEN }}'
+            token: ${{ steps.app-token.outputs.token }}
             fetch-depth: '0'
             fetch-tags: 'true'
       - name: Checkout master
@@ -46,7 +58,7 @@ jobs:
         with:
           repository: ether/ether.github.com
           path: ether.github.com
-          token: '${{ secrets.ETHER_RELEASE_TOKEN }}'
+          token: ${{ steps.app-token.outputs.token }}
       - uses: actions/cache@v6
         name: Cache pnpm store
         with:
@@ -54,7 +66,7 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
@@ -64,7 +76,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: '26'
           cache: pnpm
           cache-dependency-path: etherpad/pnpm-lock.yaml
       - name: Install dependencies ether.github.com

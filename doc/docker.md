@@ -99,6 +99,64 @@ docker run --detach --publish <DESIRED_PORT>:9001 <YOUR_USERNAME>/etherpad
 
 And point your browser to `http://<YOUR_IP>:<DESIRED_PORT>`
 
+### Read-only root filesystem (core-only deployment)
+
+The image can run as UID 5001 with a read-only root filesystem. Etherpad still
+needs writable runtime directories: `/tmp`, `/opt/etherpad-lite/var` (including
+the SQLite database and plugin migration state), and
+`/opt/etherpad-lite/src/plugin_packages`. If only `var/` is read-only (with the
+database stored elsewhere), the list of installed plugins is written to
+`src/plugin_packages/.installed_plugins.json` instead. In that case `var/js` must
+already exist on the volume, because Etherpad cannot create it at startup.
+
+The following core-only deployment keeps `var/` writable:
+
+```bash
+docker run --detach --name etherpad --read-only --user 5001:0 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,size=96m,mode=1777 \
+  --mount type=volume,source=etherpad-var,target=/opt/etherpad-lite/var \
+  --tmpfs /opt/etherpad-lite/src/plugin_packages:rw,nosuid,nodev,size=48m,uid=5001,gid=0 \
+  --env DB_TYPE=sqlite --env DB_FILENAME=var/etherpad.sq3 \
+  --env PRIVACY_PLUGIN_CATALOG=false --env PRIVACY_UPDATE_CHECK=false \
+  --env UPDATES_TIER=off \
+  --publish 127.0.0.1:9001:9001 etherpad/etherpad:3.3.7
+```
+
+This example disables online update/catalog checks and exposes the service only
+on the host loopback interface. Keep the `etherpad-var` volume to preserve data.
+Existing bind mounts must be writable by UID 5001; Docker initializes a new named
+volume from the image's directory ownership.
+
+This is not a guarantee for third-party plugins, legacy plugin migrations, or
+runtime plugin installation: those can require additional writable paths. The
+plugin directory above is temporary and intentionally empty; use a separate
+tested deployment plan if plugins are needed. Read-only settings also cannot be
+saved through the admin settings editor.
+
+For issue [#8084](https://github.com/ether/etherpad/issues/8084), the official
+3.3.3 image fails on first boot while `pnpm ls` opens its package-store SQLite
+index for writing. The same core-only layout boots and restarts with the official
+3.3.7 image. Do not make the entire root filesystem writable just to work around
+the older startup failure; first test an updated image against your own data and
+plugins. These two versions do not establish the first fixed release.
+
+To test an already-built image (requires Node.js and Docker, no dependency install):
+
+```bash
+ETHERPAD_TEST_IMAGE=etherpad/etherpad:3.3.7 node --test src/tests/container/readonly-root.mjs
+```
+
+The test creates an isolated core-only instance without external networking or
+published ports, verifies HTTP health and the home page, then restarts it using
+the same data volume and checks that migration state is retained. It removes only
+its own container and temporary volume. It does not test collaborative editing
+or third-party plugin behavior.
+It reports the shutdown exit code separately: the tested 3.3.7 image's cleanup
+watchdog exits with code 1 on both writable and read-only roots, even though HTTP
+and database shutdown complete. A passing restart test is not a clean-shutdown
+guarantee.
+
 ## Options available by default
 
 The `settings.json.docker` available by default allows to control almost every setting via environment variables.
@@ -116,6 +174,7 @@ The `settings.json.docker` available by default allows to control almost every s
 | `ENABLE_DARK_MODE` | Respect the end user's browser dark-mode preference. When enabled this overrides the admin-configured skin variants and skin name for that user.                                              | `true`                                                                                                                                                                                                          |
 | `ADMIN_PASSWORD`   | the password for the `admin` user (leave unspecified if you do not want to create it)      |                                                                                                                                                                                                                                     |
 | `USER_PASSWORD`    | the password for the first user `user` (leave unspecified if you do not want to create it) |                                                                                                                                                                                                                                     |
+| `SECURITY_CONTACT` | Contact published in `/.well-known/security.txt` (RFC 9116): an email address or a `mailto:`, `https://` or `tel:` URI. Invalid values are skipped; when unset the endpoint answers 404. See [Configuration](/configuration.md). | `null` |
 
 
 ### Updates & privacy (offline / air-gapped)
@@ -290,6 +349,7 @@ Optional privacy banner shown to users. See `settings.json.template` for full fi
 | `FOCUS_LINE_DURATION`             | Time (in milliseconds) used to animate the scroll transition. Set to 0 to disable animation                                                                                                            | `0`                   |
 | `FOCUS_LINE_CARET_SCROLL`         | Flag to control if it should scroll when user places the caret in the last line of the viewport                                                                                                        | `false`               |
 | `SOCKETIO_MAX_HTTP_BUFFER_SIZE`   | The maximum size (in bytes) of a single message accepted via Socket.IO. If a client sends a larger message, its connection gets closed to prevent DoS (memory exhaustion) attacks. Larger values allow bigger pastes.                     | `1000000` (1 MB)      |
+| `SOCKETIO_ALLOWED_ORIGINS`        | Comma-separated extra origins (`scheme://host[:port]`) allowed to open the admin socket.io namespaces. The admin UI on Etherpad's own origin always works, also behind a proxy that rewrites Host; set this only to let a page on a different origin use the admin namespaces. | `""` (none)           |
 | `LOAD_TEST`                       | Allow Load Testing tools to hit the Etherpad Instance. WARNING: this will disable security on the instance.                                                                                            | `false`               |
 | `DUMP_ON_UNCLEAN_EXIT`            | Enable dumping objects preventing a clean exit of Node.js. WARNING: this has a significant performance impact.                                                                                         | `false`               |
 | `EXPOSE_VERSION`                  | Expose Etherpad version in the web interface and in the Server http header. Do not enable on production machines.                                                                                      | `false`               |

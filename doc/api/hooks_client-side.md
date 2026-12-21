@@ -350,6 +350,17 @@ This hook runs on the client side whenever the user sends a new chat message.
 Plugins can mutate the message object to change the message text or add metadata
 to control how the message will be rendered by the `chatNewMessage` hook.
 
+Only two properties of a client-sent message reach the server: `text` and
+`customMetadata`. Put rendering metadata in `message.customMetadata`; any other
+property a plugin adds (for example `authorId`, `time`, `displayName` or a field
+of its own) is not forwarded, because those are set by the server. A `customMetadata`
+value is kept only when it serializes to no more than 4,096 bytes of UTF-8 JSON;
+a larger value is dropped silently and the message is still sent without it.
+`text` must be a string, and text longer than 10,000 characters is stored truncated.
+
+These limits apply to what a client sends. Metadata that a server-side hook
+(for example `chatNewMessage`) adds to the message is not subject to them.
+
 Context properties:
 
 * `message`: The message object that will be sent to the Etherpad server.
