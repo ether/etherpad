@@ -96,7 +96,7 @@
     "etherpad-lite": "node/server.ts"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@types/async": "^3.2.26",
     "@types/cookie-parser": "^1.4.10",
     "@types/cross-spawn": "^6.0.6",
@@ -128,7 +128,7 @@
     "mocha-froth": "^0.2.10",
     "nodeify": "^1.0.1",
     "openapi-schema-validation": "^0.4.2",
-    "set-cookie-parser": "^4.1.0",
+    "set-cookie-parser": "^4.1.1",
     "sinon": "^22.1.0",
     "split-grid": "^1.0.11",
     "supertest": "^7.3.2",
