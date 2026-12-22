@@ -1250,11 +1250,11 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
               text: {
                 type: "string"
               },
-              authorID: {
+              authorId: {
                 type: "string"
               },
             },
-            required: ["padID", "text", "authorID"]
+            required: ["padID", "text", "authorId"]
           }
         }
       }
@@ -1280,11 +1280,11 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
               force: {
                 type: "string"
               },
-              authorID: {
+              authorId: {
                 type: "string"
               }
             },
-            required: ["sourceID", "destinationID", "force", "authorID"]
+            required: ["sourceID", "destinationID", "force", "authorId"]
           }
         }
       }
@@ -1310,7 +1310,7 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
               text: {
                 type: "string"
               },
-              authorID: {
+              authorId: {
                 type: "string"
               }
             },
@@ -1342,7 +1342,7 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
                 type: "string"
               }
             },
-            required: ["padName"]
+            required: ["padID"]
           }
         }
       }
