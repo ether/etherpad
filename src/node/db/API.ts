@@ -361,10 +361,10 @@ exports.getChatHistory = async (padID: string, start?: number|string, end?: numb
   let last = Number(end);
 
   if (hasRange) {
-    if (!isInt(first)) {
+    if (!isInt(start)) {
       throw new CustomError('start is not a number', 'apierror');
     }
-    if (!isInt(last)) {
+    if (!isInt(end)) {
       throw new CustomError('end is not a number', 'apierror');
     }
     if (first < 0) {
