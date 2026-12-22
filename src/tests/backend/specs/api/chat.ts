@@ -154,7 +154,7 @@ describe(__filename, function () {
       });
 
       it('rejects a range that is reversed, out of bounds or not a number', async function () {
-        for (const [start, end] of [[10, 9], [0, 13], [-1, 3], ['x', 3]]) {
+        for (const [start, end] of [[10, 9], [0, 13], [-1, 3], ['x', 3], ['%20', 3]]) {
           const res = await getRange(start, end);
           assert.equal(res.body.code, 1, `start=${start} end=${end}`);
         }
