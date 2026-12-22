@@ -1221,6 +1221,9 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
       // A join can replace the revision baseline while this DB read is in flight, even on this pad.
       if (sessioninfos[socket.id] !== sessioninfo || sessioninfo.padId !== pad.id ||
           sessioninfo.joinGeneration !== joinGeneration) return;
+      // An overlapping updatePadClients() call may have sent this revision during the DB read.
+      // Sending it again would also move sessioninfo.rev backwards.
+      if (sessioninfo.rev !== r - 1) continue;
 
       const author = revision.meta.author;
       const revChangeset = revision.changeset;
