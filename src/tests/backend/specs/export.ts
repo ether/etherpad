@@ -31,6 +31,18 @@ describe(__filename, function () {
         .expect(500);
   });
 
+  // Every 100th revision stores a full copy of the text, so revision 100 needs a different stored
+  // copy than the head does.
+  for (const type of ['txt', 'html']) {
+    for (const rev of [1, 100]) {
+      it(`exports the head as ${type} when revision ${rev} does not exist yet`, async function () {
+        const head = await agent.get(`/p/testExportPad/export/${type}`).expect(200);
+        const res = await agent.get(`/p/testExportPad/${rev}/export/${type}`).expect(200);
+        assert.equal(res.text, head.text);
+      });
+    }
+  }
+
   // Issue #7538: in-process DOCX export via html-to-docx bypasses the
   // soffice requirement entirely. A deployment with `soffice: null`
   // should still produce a working .docx via the native path.
