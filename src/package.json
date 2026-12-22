@@ -65,7 +65,7 @@
     "mssql": "^12.8.9",
     "mysql2": "^3.27.0",
     "nano": "^11.0.8",
-    "nodemailer": "^10.6.8",
+    "nodemailer": "^10.6.10",
     "oidc-provider": "9.16.2",
     "openapi-backend": "^5.26.1",
     "pdfkit": "^0.21.0",
