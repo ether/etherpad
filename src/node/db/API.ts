@@ -353,15 +353,27 @@ Example returns:
  @param {Number} start the start point of the chat-history
  @param {Number} end the end point of the chat-history
 */
-exports.getChatHistory = async (padID: string, start:number, end:number) => {
-  if (start && end) {
-    if (start < 0) {
+exports.getChatHistory = async (padID: string, start?: number|string, end?: number|string) => {
+  // Query parameters are strings, so convert them before comparing or adding.
+  const isGiven = (value?: number|string) => value != null && value !== '';
+  const hasRange = isGiven(start) && isGiven(end);
+  let first = Number(start);
+  let last = Number(end);
+
+  if (hasRange) {
+    if (!isInt(first)) {
+      throw new CustomError('start is not a number', 'apierror');
+    }
+    if (!isInt(last)) {
+      throw new CustomError('end is not a number', 'apierror');
+    }
+    if (first < 0) {
       throw new CustomError('start is below zero', 'apierror');
     }
-    if (end < 0) {
+    if (last < 0) {
       throw new CustomError('end is below zero', 'apierror');
     }
-    if (start > end) {
+    if (first > last) {
       throw new CustomError('start is higher than end', 'apierror');
     }
   }
@@ -372,20 +384,20 @@ exports.getChatHistory = async (padID: string, start:number, end:number) => {
   const chatHead = pad.chatHead;
 
   // fall back to getting the whole chat-history if a parameter is missing
-  if (!start || !end) {
-    start = 0;
-    end = pad.chatHead;
+  if (!hasRange) {
+    first = 0;
+    last = chatHead;
   }
 
-  if (start > chatHead) {
+  if (first > chatHead) {
     throw new CustomError('start is higher than the current chatHead', 'apierror');
   }
-  if (end > chatHead) {
+  if (last > chatHead) {
     throw new CustomError('end is higher than the current chatHead', 'apierror');
   }
 
   // the whole message-log and return it to the client
-  const messages = await pad.getChatMessages(start, end);
+  const messages = await pad.getChatMessages(first, last);
 
   return {messages};
 };
