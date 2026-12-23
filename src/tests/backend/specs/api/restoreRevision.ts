@@ -47,15 +47,14 @@ describe(__filename, function () {
   });
 
   describe('v1.2.11', function () {
-    // TODO: Enable once the end-of-pad newline bugs are fixed. See:
-    // https://github.com/ether/etherpad-lite/pull/5253
-    xit('content matches', async function () {
+    it('content matches', async function () {
       const oldHead = pad.head;
       const wantAText = await pad.getInternalRevisionAText(pad.head - 1);
       assert(wantAText.text.endsWith('\nfoo\n'));
       await restoreRevision('1.2.11', padId, pad.head - 1);
       assert.equal(pad.head, oldHead + 1);
       assert.deepEqual(await pad.getInternalRevisionAText(pad.head), wantAText);
+      await (pad as any).check();
     });
 
     it('authorId ignored', async function () {

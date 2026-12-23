@@ -642,12 +642,12 @@ exports.restoreRevision = async (padID: string, rev: number, authorId = '') => {
   const atext = await pad.getInternalRevisionAText(rev);
 
   const oldText = pad.text();
-  atext.text += '\n';
 
   const eachAttribRun = (attribs: string, func:Function) => {
     let textIndex = 0;
     const newTextStart = 0;
-    const newTextEnd = atext.text.length;
+    // The pad keeps its final newline, so don't insert another one.
+    const newTextEnd = atext.text.length - 1;
     for (const op of deserializeOps(attribs)) {
       const nextIndex = textIndex + op.chars;
       if (!(nextIndex <= newTextStart || textIndex >= newTextEnd)) {
@@ -684,13 +684,12 @@ exports.restoreRevision = async (padID: string, rev: number, authorId = '') => {
     builder.insert(atext.text.substring(start, end), map.toString());
   });
 
-  const lastNewlinePos = oldText.lastIndexOf('\n');
-  if (lastNewlinePos < 0) {
-    builder.remove(oldText.length - 1, 0);
-  } else {
-    builder.remove(lastNewlinePos, oldText.match(/\n/g).length - 1);
-    builder.remove(oldText.length - lastNewlinePos - 1, 0);
-  }
+  // Remove the old text except its final newline. An op with newlines has to end with one, so the
+  // last line needs its own op.
+  const removed = oldText.slice(0, -1);
+  const lastLineStart = removed.lastIndexOf('\n') + 1;
+  if (lastLineStart > 0) builder.remove(lastLineStart, removed.match(/\n/g).length);
+  builder.remove(removed.length - lastLineStart, 0);
 
   const changeset = builder.toString();
 
