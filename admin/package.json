@@ -47,6 +47,6 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.5",
     "vite-plugin-babel": "^1.7.3",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   }
 }
