@@ -57,7 +57,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - name: Install libreoffice
-        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
+        uses: awalsh128/cache-apt-pkgs-action@v2.1.0
         with:
           packages: libreoffice
           version: 1.0
