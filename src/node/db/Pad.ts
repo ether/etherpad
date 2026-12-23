@@ -696,8 +696,9 @@ class Pad {
         const context = {pad: this, authorId, type: 'text', content: settings.defaultPadText};
         await hooks.aCallAll('padDefaultContent', context);
         if (context.type !== 'text') throw new Error(`unsupported content type: ${context.type}`);
-        text = exports.cleanText(context.content);
+        text = context.content;
       }
+      text = exports.cleanText(text);
       // The author *attribute* applied to the initial text — i.e. what colours
       // it in the editor — is the stable system author when the content is
       // auto-generated default text (#7885), or when non-empty text was
