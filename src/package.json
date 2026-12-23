@@ -87,7 +87,7 @@
     "tinycon": "0.6.8",
     "tsx": "4.23.16",
     "ueberdb2": "6.1.21",
-    "underscore": "1.13.8",
+    "underscore": "1.13.9",
     "undici": "^8.14.1",
     "wtfnode": "^0.10.1"
   },
