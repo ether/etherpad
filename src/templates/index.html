@@ -216,6 +216,11 @@
             <div style="display: none" id="copy-link-section">
               <h3 data-l10n-id="index.copyLink"></h3>
               <div data-l10n-id="index.copyLinkDescription"></div>
+              <div style="margin-top: 10px;">
+                <label for="transferCodeOutput" data-l10n-id="index.code"></label>
+                <input type="text" id="transferCodeOutput" readonly autocomplete="off" spellcheck="false"/>
+              </div>
+              <div id="transfer-code-hint" data-l10n-id="index.copyLinkManualHint" role="status" aria-live="polite" style="display: none; margin-top: 10px;"></div>
               <button type="button" class="btn-secondary" style="margin-top: 20px" data-l10n-id="index.copyLinkButton"></button>
             </div>
           </div>

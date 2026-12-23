@@ -80,6 +80,9 @@ function handleTransferOfSession() {
     const copyLinkSection = document.getElementById('copy-link-section');
     const copyButton =
         document.querySelector('#copy-link-section .btn-secondary') as HTMLButtonElement | null;
+    const codeField =
+        document.getElementById('transferCodeOutput') as HTMLInputElement | null;
+    const manualHint = document.getElementById('transfer-code-hint');
 
     if (transferId == null || !copyLinkSection || !copyButton) {
       if (copyLinkSection) copyLinkSection.style.display = 'none';
@@ -91,8 +94,37 @@ function handleTransferOfSession() {
 
     copyLinkSection.style.display = 'block';
     copyButton.disabled = false;
+    if (manualHint) manualHint.style.display = 'none';
+    if (codeField) {
+      // The value is set via .value only: the code must never end up in the
+      // markup, the URL or storage. Selecting on focus and click lets the
+      // user copy it by hand with the keyboard.
+      codeField.value = transferId;
+      codeField.onfocus = () => codeField.select();
+      codeField.onclick = () => codeField.select();
+    }
     copyButton.onclick = async () => {
-      await navigator.clipboard.writeText(transferId);
+      let copied = false;
+      try {
+        // navigator.clipboard is undefined outside a secure context, and
+        // writeText can be rejected (denied permission, some mobile
+        // browsers), so both cases fall back to showing the code.
+        const clipboard = navigator.clipboard;
+        if (clipboard && typeof clipboard.writeText === 'function') {
+          await clipboard.writeText(transferId);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+      if (!copied) {
+        if (manualHint) manualHint.style.display = 'block';
+        if (codeField) {
+          codeField.focus();
+          codeField.select();
+        }
+        return;
+      }
       copyButton.style.display = 'inline-flex';
       copyButton.style.alignItems = 'center';
       copyButton.style.justifyContent = 'center';
