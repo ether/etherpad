@@ -302,8 +302,8 @@ importers:
         specifier: ^1.7.3
         version: 1.7.3(@babel/core@8.0.1)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16))
       zustand:
-        specifier: ^5.1.0
-        version: 5.1.0(@types/react@19.3.4)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
+        specifier: ^5.1.1
+        version: 5.1.1(@types/react@19.3.4)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
 
   admin/tools/openapi-codegen:
     devDependencies:
@@ -5965,8 +5965,8 @@ packages:
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
 
-  zustand@5.1.0:
-    resolution: {integrity: sha512-ciJZlP48M1PTQbVQq81CGVFxHTLpZNrFjKqwjtCU34AWuXTZT/jrF3p9+fI84Cf1eSCMLapxqBy/SNTfwOBuqA==}
+  zustand@5.1.1:
+    resolution: {integrity: sha512-gFaQOZA92bF7cdh3zdiL66Xu3tXPqiSTzCmQBUYqGwwOaEUX+khKyJfY4mSauIOuZ2fJ7f02roWTGBFwa5a0cg==}
     engines: {node: '>=12.20.0'}
     peerDependencies:
       '@types/react': '>=18.0.0'
@@ -11500,7 +11500,7 @@ snapshots:
 
   zod@4.6.7: {}
 
-  zustand@5.1.0(@types/react@19.3.4)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)):
+  zustand@5.1.1(@types/react@19.3.4)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)):
     optionalDependencies:
       '@types/react': 19.3.4
       react: 19.3.1
