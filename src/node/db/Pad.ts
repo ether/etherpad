@@ -523,7 +523,7 @@ class Pad {
   getValidRevisionRange(startRev: any, endRev:any) {
     startRev = parseInt(startRev, 10);
     const head = this.getHeadRevisionNumber();
-    endRev = endRev ? parseInt(endRev, 10) : head;
+    endRev = endRev || endRev === 0 ? parseInt(endRev, 10) : head;
 
     if (isNaN(startRev) || startRev < 0 || startRev > head) {
       startRev = null;
