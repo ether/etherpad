@@ -74,6 +74,33 @@ describe(__filename, function () {
     assert(res.body.data.html);
   });
 
+  const getDiff = async (query: object) =>
+    (await agent.get(endPoint('createDiffHTML'))
+        .query({padID: testPadId, ...query})
+        .set('Authorization', await common.generateJWTToken())
+        .expect(200)).body;
+
+  it('createDiffHTML with endRev=0 stops at revision 0', async function () {
+    const res = await getDiff({startRev: '0', endRev: '0'});
+    assert.equal(res.code, 0, JSON.stringify(res));
+    assert(!res.data.html.includes('revision'), res.data.html);
+    assert.deepEqual(res.data.authors, []);
+  });
+
+  it('createDiffHTML without endRev goes to the latest revision', async function () {
+    const res = await getDiff({startRev: '0'});
+    assert.equal(res.code, 0, JSON.stringify(res));
+    assert(res.data.html.includes('second revision'), res.data.html);
+  });
+
+  for (const query of [{startRev: '2', endRev: '1'}, {startRev: '1', endRev: '0'}, {endRev: '1'}]) {
+    it(`createDiffHTML rejects the range ${JSON.stringify(query)}`, async function () {
+      const res = await getDiff(query);
+      assert.equal(res.code, 1, JSON.stringify(res));
+      assert.match(res.message, /^Invalid revision range/);
+    });
+  }
+
   after(async function () {
     await agent.get(`${endPoint('deletePad')}?padID=${testPadId}`)
         .set('Authorization', await common.generateJWTToken())
