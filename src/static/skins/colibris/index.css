@@ -249,8 +249,7 @@ a, a:visited, a:hover, a:active {
   padding: 1.5rem;
 }
 
-#codeInput,
-#transferCodeOutput {
+#codeInput {
   height: auto;
   position: static;
   border: 1px solid var(--muted-border);
@@ -260,20 +259,13 @@ a, a:visited, a:hover, a:active {
   transition: border 0.2s;
 }
 
-/* The transfer code is shown read-only so it can be copied by hand when the
-   clipboard is unavailable, so the whole value has to stay readable. The
-   page-level `button, input` rule makes inputs bold with a wide horizontal
-   padding, which would push a 36 character code out of the dialog on phones,
-   so this field uses a normal weight, small padding and a fluid font size
-   that shrinks down to 11px instead of overflowing or scrolling. */
+/* Colibris colours for the read-only transfer code field. Its layout (which
+   keeps the whole code readable) is skin independent and lives in the inline
+   style block of src/templates/index.html. */
 #transferCodeOutput {
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
-  font-family: monospace;
-  font-weight: 400;
-  font-size: clamp(11px, 3.4vw, 1rem);
-  padding: 0.25rem 0.375rem;
+  border: 1px solid var(--muted-border);
+  border-radius: 0.375rem;
+  transition: border 0.2s;
 }
 
 @media (max-width: 640px) {

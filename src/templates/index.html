@@ -158,6 +158,27 @@
               padding: 20px;
             }
 
+            /* The read-only transfer code field has to stay readable under every
+               skin, so its layout lives here rather than in a skin stylesheet.
+               These declarations undo the page-level `button, input` and
+               `input[type="text"]` rules above (bold 15px text, wide horizontal
+               padding, absolute positioning), which would push a 36 character
+               code out of the dialog on phones. */
+            #transferCodeOutput {
+              display: block;
+              position: static;
+              width: 100%;
+              max-width: 100%;
+              height: auto;
+              box-sizing: border-box;
+              margin: 0;
+              font-family: monospace;
+              font-weight: 400;
+              font-size: clamp(11px, 3.4vw, 1rem);
+              line-height: normal;
+              padding: 0.25rem 0.375rem;
+            }
+
             @media (min-device-width: 320px) and (min-device-width: 800px) {
               body {
                 background: #bbb;
