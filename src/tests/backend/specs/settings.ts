@@ -90,6 +90,23 @@ describe(__filename, function () {
       let settings = exportedForTestingOnly.parseSettings(path.join(__dirname, 'settings.json'), true);
       assert.deepEqual(settings!.ep_webrtc, {"enabled": true});
     })
+
+    it('keeps the settings next to an overridden one', async function () {
+      const parse = () => exportedForTestingOnly.parseSettings(
+          path.join(__dirname, '../../../../settings.json.docker'), true)!;
+      const want = parse();
+      assert.equal(want.users.admin.is_admin, true);
+      want.users.admin.password = 'from-env';
+      want.padOptions.showChat = false;
+      try {
+        process.env.EP__users__admin__password = 'from-env';
+        process.env.EP__padOptions__showChat = 'false';
+        assert.deepEqual(parse(), want);
+      } finally {
+        delete process.env.EP__users__admin__password;
+        delete process.env.EP__padOptions__showChat;
+      }
+    });
   })
 
   // Regression test for https://github.com/ether/etherpad/issues/7543.
