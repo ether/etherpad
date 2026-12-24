@@ -39,16 +39,20 @@ export class SettingsNode {
   }
 
   public addChild(path: string[], value: string) {
-    let currentNode:SettingsNode = this;
-    for (let i = 0; i < path.length; i++) {
-      const key = path[i];
-      // `key in Object.prototype` covers `__proto__`, `constructor`,
-      // `toString`, ... ; `prototype` is an own property of functions only.
+    // Validate the whole path first, so that a rejected variable never leaves
+    // partially built nodes behind.
+    // `key in Object.prototype` covers `__proto__`, `constructor`,
+    // `toString`, ... ; `prototype` is an own property of functions only.
+    for (const key of path) {
       if (key === 'prototype' || key in Object.prototype) {
         logger.warn(`Ignoring environment variable "${path.join('__')}" ` +
             `(invalid settings key "${key}")`);
         return;
       }
+    }
+    let currentNode:SettingsNode = this;
+    for (let i = 0; i < path.length; i++) {
+      const key = path[i];
       /*
         Skip the current node if the key is the same as the current node's key
       */

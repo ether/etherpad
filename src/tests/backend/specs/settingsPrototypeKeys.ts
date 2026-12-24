@@ -72,4 +72,34 @@ describe(__filename, function () {
       });
     }
   });
+
+  describe('invalid segment does not modify the tree', function () {
+    it('SettingsNode ignores a path with an invalid segment entirely', async function () {
+      const root = new SettingsNode('EP');
+      root.addChild(['EP', 'padOptions', 'constructor', 'x'], '1');
+      assert.deepEqual(root.collectFromLeafsUpwards(), {});
+    });
+
+    it('reloadSettings with only EP__padOptions__constructor__x keeps padOptions intact', async function () {
+      const saved: Record<string, string | undefined> = {};
+      for (const name of ['EP__padOptions__constructor__x', 'EP__padOptions__showChat']) {
+        saved[name] = process.env[name];
+        delete process.env[name];
+      }
+      process.env['EP__padOptions__constructor__x'] = '1';
+      try {
+        reloadSettings();
+        const padOptions = (settingsDefault as any).padOptions;
+        assert.equal(typeof padOptions, 'object');
+        assert.ok(padOptions !== null);
+        assert.ok('showChat' in padOptions);
+      } finally {
+        for (const name of Object.keys(saved)) {
+          if (saved[name] === undefined) delete process.env[name];
+          else process.env[name] = saved[name];
+        }
+        reloadSettings();
+      }
+    });
+  });
 });
