@@ -1,6 +1,5 @@
 'use strict';
 
-import {strict as assert} from "assert";
 import crypto from 'node:crypto';
 import log4js from 'log4js';
 import {SocketClientRequest} from "../../types/SocketClientRequest";
@@ -70,8 +69,12 @@ exports.userCanModify = (padId: string, req: SocketClientRequest) => {
   if (!settings.requireAuthentication) return true;
   const {session: {user} = {}} = req;
   if (!user || user.readOnly) return false;
-  assert(user.padAuthorizations); // This is populated even if !settings.requireAuthorization.
-  const level = exports.normalizeAuthzLevel(user.padAuthorizations[padId]);
+  // padAuthorizations is normally populated by checkAccess, but it can be missing (e.g. a session
+  // whose user object was replaced during authentication). Treat that as no access instead of
+  // throwing.
+  const padAuthorizations = user.padAuthorizations;
+  if (padAuthorizations == null) return false;
+  const level = exports.normalizeAuthzLevel(padAuthorizations[padId]);
   return level && level !== 'readOnly';
 };
 
@@ -161,9 +164,38 @@ const checkAccess = async (req:any, res:any, next: Function) => {
   // This helper is used in steps 2 and 4 below, so it may be called twice per access: once before
   // authentication is checked and once after (if settings.requireAuthorization is true).
   const authorize = async () => {
+    // Drop the grant stored in the session for the pad this request is about, if there is one.
+    // Called when authorization is denied, so that a grant stored by an earlier request does not
+    // outlive the denial (socket.io CLIENT_READY reads the stored grants).
+    const clearGrant = async () => {
+      const user = req.session.user;
+      if (user == null) return;
+      const encodedPadId = (req.path.match(/^\/p\/([^/]*)/) || [])[1];
+      if (encodedPadId == null) return;
+      let padId:string;
+      try {
+        padId = decodeURIComponent(encodedPadId);
+      } catch (err) {
+        // Malformed percent-encoding: no pad ID can be derived, so there is nothing to clear.
+        return;
+      }
+      if (readOnlyManager.isReadOnlyId(padId)) {
+        // Grants are stored under the real pad ID. A read-only ID that resolves to nothing has
+        // nothing to clear.
+        padId = await readOnlyManager.getPadId(padId);
+        if (padId == null) return;
+      }
+      if (user.padAuthorizations != null && user.padAuthorizations[padId] != null) {
+        delete user.padAuthorizations[padId];
+        httpLogger.debug(`Cleared stale authorization for pad ${padId}`);
+      }
+    };
     const grant = async (level: string|false) => {
       level = exports.normalizeAuthzLevel(level);
-      if (!level) return false;
+      if (!level) {
+        await clearGrant();
+        return false;
+      }
       const user = req.session.user;
       if (user == null) return true; // This will happen if authentication is not required.
       const encodedPadId = (req.path.match(/^\/p\/([^/]*)/) || [])[1];
