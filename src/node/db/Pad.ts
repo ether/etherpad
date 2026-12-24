@@ -746,6 +746,11 @@ class Pad {
     // if it's a group pad, let's make sure the group exists.
     const destGroupID = await this.checkIfGroupExistAndReturnIt(destinationID);
 
+    // A pad can't replace itself: forcing would remove its records before they are copied.
+    if (destinationID === this.id) {
+      throw new CustomError('destinationID is the same as sourceID', 'apierror');
+    }
+
     // if force is true and already exists a Pad with the same id, remove that Pad
     await this.removePadIfForceIsTrueAndAlreadyExist(destinationID, force);
 

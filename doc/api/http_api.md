@@ -629,6 +629,7 @@ copies a pad with full history and chat. If force is true and the destination pa
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 #### copyPadWithoutHistory(sourceID, destinationID, [force=false], [authorId])
 * API >= 1.2.15
@@ -656,6 +657,7 @@ gets its own token.
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 #### compactPad(padID, [keepRevisions])
 * API >= 1.3.1
