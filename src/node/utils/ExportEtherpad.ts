@@ -84,7 +84,12 @@ exports.getPadRaw = async (padId:string, readOnlyId:string, revNum?: number) => 
   const serializedPad = (isRevBound || boundChat)
       ? {
         ...(pad.toJSON()),
-        ...(isRevBound ? {head: effectiveHead, atext: boundAtext} : {}),
+        ...(isRevBound ? {
+          head: effectiveHead,
+          atext: boundAtext,
+          // The import rejects saved revisions above head.
+          savedRevisions: pad.getSavedRevisions().filter((r: any) => r.revNum <= effectiveHead),
+        } : {}),
         ...(boundChat ? {chatHead: boundChat.length - 1} : {}),
       }
       : pad;
