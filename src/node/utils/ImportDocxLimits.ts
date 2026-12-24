@@ -35,3 +35,12 @@ export type DocxLimitName = keyof typeof DEFAULT_DOCX_LIMITS;
  * A real user imports one file at a time.
  */
 export const MAX_CONCURRENT_DOCX_IMPORTS = 4;
+
+/**
+ * Upper bound on the number of native .docx imports that one client address
+ * may have running or waiting at once, inside the global bound above. Users
+ * behind one proxy or one NAT share an address, so a single upload is not
+ * enough for them: they queue instead of being refused. A real user still
+ * imports one file at a time.
+ */
+export const MAX_DOCX_IMPORTS_PER_CLIENT = 3;

@@ -74,10 +74,10 @@ export const MAX_DOCX_ATTRIBUTE_LENGTH = 8192;
 
 /**
  * Upper bound on the total characters of attribute values of one conversion:
- * the hyperlink targets and anchors and the image content types. They are
- * copied into the output once per reference, so their sum is bounded apart
- * from the size of the package. A document holding thousands of links stays
- * far below it.
+ * the hyperlink targets, anchors and target frames, the alternative text of
+ * every image, the bookmark names and the note ids. They are copied into the
+ * output once per occurrence, so their sum is bounded apart from the size of
+ * the package. A document holding thousands of links stays far below it.
  */
 export const MAX_DOCX_ATTRIBUTE_CHARS = 1024 * 1024;
 
@@ -108,7 +108,7 @@ export interface DocxConversionLimits {
   documentXmlSize: number;
   // Characters of text the conversion may produce.
   textLength: number;
-  // XML element start tags across all parts of the package.
+  // Tags across all parts of the package (closing tags do not count).
   xmlTags: number;
   // Bytes of images read during one conversion.
   imageBytes: number;
@@ -136,10 +136,10 @@ const toBytes = (content: any): Uint8Array => {
 
 // '<' - the first byte of every XML tag.
 const TAG_START_BYTE = 0x3c;
-// Bytes that may follow '<' without opening an element: '/' closes a tag, '!'
-// starts a declaration or a comment and '?' a processing instruction.
-const isElementStartByte = (c: number): boolean =>
-    c !== 0x2f /* / */ && c !== 0x21 /* ! */ && c !== 0x3f /* ? */;
+// Bytes that may follow '<' without opening a tag: '/' closes one. A comment
+// or a processing instruction does build a node in the parser, so those count
+// as well and only closing tags are left out.
+const isElementStartByte = (c: number): boolean => c !== 0x2f /* / */;
 
 /**
  * Running state of one entry while it flows through: whether the previous
@@ -150,12 +150,13 @@ interface EntryScanState {
 }
 
 /**
- * Number of element start tags a chunk holds, i.e. the '<' bytes that open an
- * element (closing tags, processing instructions and comments do not count).
- * Counted per chunk while the data flows through, so nothing is kept. Every
- * entry is counted, whatever its name and whatever it starts with: a part that
- * holds no markup holds few '<' bytes, so binary data adds little to the count
- * and cannot be used to skip it.
+ * Number of tags a chunk holds, i.e. the '<' bytes that are not followed by
+ * '/'. Closing tags do not count; comments and processing instructions do,
+ * because the parser builds a node for each of them. Counted per chunk while
+ * the data flows through, so nothing is kept. Every entry is counted, whatever
+ * its name and whatever it starts with: a part that holds no markup holds few
+ * '<' bytes, so binary data adds little to the count and cannot be used to
+ * skip it.
  */
 const countElementStarts = (bytes: Uint8Array, state: EntryScanState): number => {
   let count = 0;
@@ -357,10 +358,10 @@ const findMainPartName = async (zip: any, sizes: Map<string, number>): Promise<s
  * Both the total across all entries (`limits.totalSize`) and the main document
  * part alone (`limits.documentXmlSize`) are bounded.
  *
- * The same pass also counts the XML element start tags of every entry
- * (`limits.xmlTags`): the memory mammoth needs grows with the number of
- * elements it builds a tree for, not only with the size of the file, so a
- * small document part holding many runs has to be refused as well. Every
+ * The same pass also counts the tags of every entry (`limits.xmlTags`): the
+ * memory mammoth needs grows with the number of nodes it builds a tree for,
+ * not only with the size of the file, so a small document part holding many
+ * runs, comments or processing instructions has to be refused as well. Every
  * non-directory entry is counted, whatever its name, because mammoth parses
  * more than the .xml parts.
  *
@@ -534,9 +535,25 @@ const extractAlignmentMap = async (zip: any, mainPart: string): Promise<Array<st
  * the refusal happens before the output exists. The walk is iterative because
  * the tree can be deep, and it covers the bodies of the notes as well.
  */
+/**
+ * Bounds one attribute value that ends up in the output: its own length and
+ * its share of `total.chars`. mammoth copies these values into the HTML once
+ * per occurrence, so a value repeated over many nodes costs its length each
+ * time.
+ */
+const checkAttributeValue = (value: any, label: string, total: {chars: number}): void => {
+  if (typeof value !== 'string') return;
+  if (value.length > MAX_DOCX_ATTRIBUTE_LENGTH) {
+    throw new DocxLimitError(
+        `docx has a ${label} of ${value.length} characters, ` +
+        `limit is ${MAX_DOCX_ATTRIBUTE_LENGTH}`);
+  }
+  total.chars += value.length;
+};
+
 const inspectParsedDocument = (document: any): void => {
   const seenNotes = new Set<string>();
-  let attributeChars = 0;
+  const attributeTotal = {chars: 0};
   const stack: any[] = [document];
   // The bodies of the notes are not children of the document node: mammoth
   // keeps them in `document.notes`, keyed by note type and id, and converts
@@ -558,22 +575,22 @@ const inspectParsedDocument = (document: any): void => {
             `${JSON.stringify(id.slice(0, 40))} more than once`);
       }
       seenNotes.add(key);
+      checkAttributeValue(node.noteId, 'note reference id', attributeTotal);
     } else if (node.type === 'hyperlink') {
-      for (const value of [node.href, node.anchor]) {
-        if (typeof value !== 'string') continue;
-        if (value.length > MAX_DOCX_ATTRIBUTE_LENGTH) {
-          throw new DocxLimitError(
-              `docx has a hyperlink attribute of ${value.length} characters, ` +
-              `limit is ${MAX_DOCX_ATTRIBUTE_LENGTH}`);
-        }
-        attributeChars += value.length;
+      for (const value of [node.href, node.anchor, node.targetFrame]) {
+        checkAttributeValue(value, 'hyperlink attribute', attributeTotal);
       }
+    } else if (node.type === 'bookmarkStart') {
+      checkAttributeValue(node.name, 'bookmark name', attributeTotal);
     } else if (node.type === 'image') {
-      if (typeof node.contentType === 'string') attributeChars += node.contentType.length;
+      // One image node per <a:blip>, so an alt text shared by many blips is
+      // counted once per blip, like the output holds it.
+      checkAttributeValue(node.altText, 'image alt text', attributeTotal);
+      if (typeof node.contentType === 'string') attributeTotal.chars += node.contentType.length;
     }
-    if (attributeChars > MAX_DOCX_ATTRIBUTE_CHARS) {
+    if (attributeTotal.chars > MAX_DOCX_ATTRIBUTE_CHARS) {
       throw new DocxLimitError(
-          `docx repeats ${attributeChars} characters of attribute values, ` +
+          `docx repeats ${attributeTotal.chars} characters of attribute values, ` +
           `limit is ${MAX_DOCX_ATTRIBUTE_CHARS}`);
     }
     // A note holds its content in `body`; every other node in `children`.
@@ -691,13 +708,6 @@ export const convertDocxBuffer = async (buffer: Buffer,
   // thrown from this callback, so an overrun is reported after the conversion
   // instead of from inside it.
   const imageBudget = Math.min(limits.imageBytes, totalLimit);
-  // The converted HTML is parsed on the main thread, where its cost grows with
-  // its length, so it is bounded before it is scanned character by character:
-  // twice the text limit covers the markup around the text, base64 images are
-  // four thirds of the bytes read, and the rest leaves room for attribute
-  // values and for the markup they bring.
-  const htmlLengthLimit = 2 * textLimit + Math.ceil(imageBudget * 4 / 3) +
-      MAX_DOCX_ATTRIBUTE_CHARS + 1024 * 1024;
   let imageBytes = 0;
   let imageBudgetExceeded = false;
   const result = await mammoth.convertToHtml(
@@ -734,6 +744,15 @@ export const convertDocxBuffer = async (buffer: Buffer,
         `docx reads more than ${imageBudget} bytes of images across its references`);
   }
   let html: string = result.value || '';
+  // The converted HTML is parsed on the main thread, where its cost grows with
+  // its length, so it is bounded before it is scanned character by character:
+  // twice the text limit covers the markup around the text, base64 images are
+  // four thirds of the bytes this conversion actually read, and the rest
+  // leaves room for attribute values and for the markup they bring. Derived
+  // from the bytes read rather than from the budget, so a document holding
+  // small images is not allowed as much HTML as one holding large ones.
+  const htmlLengthLimit = 2 * textLimit + Math.ceil(imageBytes * 4 / 3) +
+      MAX_DOCX_ATTRIBUTE_CHARS + 1024 * 1024;
   if (html.length > htmlLengthLimit) {
     throw new DocxLimitError(
         `docx produces ${html.length} characters of HTML, limit is ${htmlLengthLimit}`);

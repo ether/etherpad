@@ -27,7 +27,7 @@ import crypto from 'node:crypto';
 import {promises as fs} from 'fs';
 import path from 'path';
 import settings from '../utils/Settings';
-import {MAX_CONCURRENT_DOCX_IMPORTS} from '../utils/ImportDocxLimits';
+import {MAX_CONCURRENT_DOCX_IMPORTS, MAX_DOCX_IMPORTS_PER_CLIENT} from '../utils/ImportDocxLimits';
 const {Formidable, errors: formidableErrors} = require('formidable');
 import {drainRequest, guardPartHandling} from '../utils/multipartForm';
 import os from 'os';
@@ -164,17 +164,19 @@ let nativeDocxQueue: Promise<void> = Promise.resolve();
 
 let nativeDocxWaiting = 0;
 
-// Client addresses that have a native .docx import running or waiting. On top
+// Number of native .docx imports running or waiting per client address. On top
 // of the global bound below, so one client cannot fill the whole queue with its
-// own uploads.
-const nativeDocxClients = new Set<string>();
+// own uploads; up to MAX_DOCX_IMPORTS_PER_CLIENT of them are allowed, because
+// users behind one proxy or one NAT share an address.
+const nativeDocxClients = new Map<string, number>();
 
 /**
  * Runs `task` after whatever came before it, so only one runs at a time. The
  * queue moves on whatever the outcome, so one failing import cannot hold up
  * the ones behind it. An import arriving when `MAX_CONCURRENT_DOCX_IMPORTS` are
  * already running or waiting, or when the same client address (`clientKey`)
- * already has one running or waiting, is refused at once.
+ * already has `MAX_DOCX_IMPORTS_PER_CLIENT` of them running or waiting, is
+ * refused at once.
  */
 const runOneAtATime = <T>(task: () => Promise<T>, clientKey: string): Promise<T> => {
   if (nativeDocxWaiting >= MAX_CONCURRENT_DOCX_IMPORTS) {
@@ -182,15 +184,18 @@ const runOneAtATime = <T>(task: () => Promise<T>, clientKey: string): Promise<T>
         `already running or waiting, limit is ${MAX_CONCURRENT_DOCX_IMPORTS}`);
     throw new ImportError('convertFailed', 'too many docx imports at once');
   }
-  if (nativeDocxClients.has(clientKey)) {
-    logger.warn('Native DOCX import refused: this client already has one running or waiting');
-    throw new ImportError('convertFailed', 'one docx import per client at a time');
+  const running = nativeDocxClients.get(clientKey) ?? 0;
+  if (running >= MAX_DOCX_IMPORTS_PER_CLIENT) {
+    logger.warn(`Native DOCX import refused: this client already has ${running} running ` +
+        `or waiting, limit is ${MAX_DOCX_IMPORTS_PER_CLIENT}`);
+    throw new ImportError('convertFailed', 'too many docx imports from this client');
   }
   nativeDocxWaiting++;
-  nativeDocxClients.add(clientKey);
+  nativeDocxClients.set(clientKey, running + 1);
   const release = () => {
     nativeDocxWaiting--;
-    nativeDocxClients.delete(clientKey);
+    const left = (nativeDocxClients.get(clientKey) ?? 1) - 1;
+    if (left > 0) nativeDocxClients.set(clientKey, left); else nativeDocxClients.delete(clientKey);
   };
   const result = nativeDocxQueue.then(task).then(
       (value: T) => {

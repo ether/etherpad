@@ -32,6 +32,7 @@ describe(__filename, function () {
   let MAX_DOCX_ATTRIBUTE_LENGTH: number;
   let MAX_DOCX_ATTRIBUTE_CHARS: number;
   let MAX_CONCURRENT_DOCX_IMPORTS: number;
+  let MAX_DOCX_IMPORTS_PER_CLIENT: number;
   let DEFAULT_DOCX_LIMITS: Record<string, number>;
 
   // Minimal but valid package: content types, the officeDocument
@@ -160,6 +161,7 @@ describe(__filename, function () {
     MAX_DOCX_ATTRIBUTE_LENGTH = mod.MAX_DOCX_ATTRIBUTE_LENGTH;
     MAX_DOCX_ATTRIBUTE_CHARS = mod.MAX_DOCX_ATTRIBUTE_CHARS;
     MAX_CONCURRENT_DOCX_IMPORTS = limits.MAX_CONCURRENT_DOCX_IMPORTS;
+    MAX_DOCX_IMPORTS_PER_CLIENT = limits.MAX_DOCX_IMPORTS_PER_CLIENT;
     DEFAULT_DOCX_LIMITS = limits.DEFAULT_DOCX_LIMITS;
   });
 
@@ -565,6 +567,60 @@ describe(__filename, function () {
       }
     });
 
+    it('counts processing instructions towards the element limit', async function () {
+      settings.importMaxDocxXmlTags = TAG_LIMIT;
+      try {
+        // word/document.xml stays tiny; word/styles.xml holds 2500 processing
+        // instructions. The parser builds a node for each of them, so they cost
+        // as much memory as an element does, and are counted as well.
+        const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<?a?>'.repeat(2500) + '</w:styles>';
+        const buf = await buildPackage({
+          'word/document.xml': documentXml(paragraph('Tiny')),
+          'word/styles.xml': styles,
+        });
+        assert.ok(buf.length < 16 * 1024, `upload unexpectedly large: ${buf.length}`);
+        let err: any = null;
+        try {
+          await docxBufferToHtml(buf);
+        } catch (e: any) {
+          err = e;
+        }
+        assert.ok(err instanceof DocxLimitError,
+            `expected a limit error, got ${err && err.message}`);
+        assert.match(err.message, /XML elements/);
+      } finally {
+        settings.importMaxDocxXmlTags = settingsBackup.importMaxDocxXmlTags;
+      }
+    });
+
+    it('counts comments towards the element limit', async function () {
+      settings.importMaxDocxXmlTags = TAG_LIMIT;
+      try {
+        // The same for comments: 2500 of them in another part of the package.
+        const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+            '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+            '<!-- -->'.repeat(2500) + '</w:styles>';
+        const buf = await buildPackage({
+          'word/document.xml': documentXml(paragraph('Tiny')),
+          'word/styles.xml': styles,
+        });
+        assert.ok(buf.length < 16 * 1024, `upload unexpectedly large: ${buf.length}`);
+        let err: any = null;
+        try {
+          await docxBufferToHtml(buf);
+        } catch (e: any) {
+          err = e;
+        }
+        assert.ok(err instanceof DocxLimitError,
+            `expected a limit error, got ${err && err.message}`);
+        assert.match(err.message, /XML elements/);
+      } finally {
+        settings.importMaxDocxXmlTags = settingsBackup.importMaxDocxXmlTags;
+      }
+    });
+
     it('imports a document whose element count is just under the limit', async function () {
       settings.importMaxDocxXmlTags = TAG_LIMIT;
       const buf = await buildDocx(`<w:p>${RUN.repeat(20)}</w:p>`);
@@ -946,23 +1002,31 @@ describe(__filename, function () {
         () => `<w:p><w:r><w:t xml:space="preserve">${'hello world '.repeat(3)}` +
             '</w:t></w:r></w:p>').join('');
 
+    // How long one conversion of HEAVY_BODY takes on its own, as the reference
+    // for the checks below.
+    let singleMs = 0;
+    const singleConversionMs = async (b: Buffer): Promise<number> => {
+      if (singleMs > 0) return singleMs;
+      const padId = 'testDocxQueueTiming';
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(b);
+      try {
+        const started = Date.now();
+        await agent.post(`/p/${padId}/import`).attach('file', file).expect(200);
+        singleMs = Date.now() - started;
+      } finally {
+        await fs.unlink(file).catch(() => undefined);
+      }
+      return singleMs;
+    };
+
     it('refuses an import beyond the bound and lets the others through',
         async function () {
           const buf = await buildDocx(HEAVY_BODY);
           assert.ok(buf.length < 64 * 1024, `upload unexpectedly large: ${buf.length}`);
           // How long one conversion takes on its own, as the reference for the
           // check below.
-          const singlePad = 'testDocxDocxQueueSingle';
-          await seedPad(singlePad, 'KEEPME\n');
-          const singleFile = await writeTmp(buf);
-          let singleMs = 0;
-          try {
-            const started = Date.now();
-            await agent.post(`/p/${singlePad}/import`).attach('file', singleFile).expect(200);
-            singleMs = Date.now() - started;
-          } finally {
-            await fs.unlink(singleFile).catch(() => undefined);
-          }
+          const singleMs = await singleConversionMs(buf);
           assert.ok(singleMs > 200, `conversion unexpectedly fast: ${singleMs}ms`);
 
           const padIds = Array.from({length: MAX_CONCURRENT_DOCX_IMPORTS + 1},
@@ -1004,29 +1068,38 @@ describe(__filename, function () {
           }
         });
 
-    it('refuses a second import of the same client while the first runs',
+    it('queues up to the per-client bound and refuses beyond it',
         async function () {
-          // Both imports come from one address: the first one holds the queue
-          // while it converts, so the second is refused at once instead of
-          // waiting behind it.
+          // All imports come from one address: the first MAX_DOCX_IMPORTS_PER_CLIENT
+          // of them hold the queue one after another, the next one is refused at
+          // once instead of waiting behind them.
           const buf = await buildDocx(HEAVY_BODY);
-          const padIds = ['testDocxOneClientA', 'testDocxOneClientB'];
+          const padIds = Array.from({length: MAX_DOCX_IMPORTS_PER_CLIENT + 1},
+              (_unused, i) => `testDocxOneClient${i}`);
           for (const padId of padIds) await seedPad(padId, 'KEEPME\n');
           const files: string[] = [];
           let restoreClients: (() => void) | null = null;
           try {
             restoreClients = useDistinctClients();
             for (let i = 0; i < padIds.length; i++) files.push(await writeTmp(buf));
+            const singleMs = await singleConversionMs(buf);
+            const started = Date.now();
             const results = await Promise.all(padIds.map((padId, i) =>
                 agent.post(`/p/${padId}/import`)
                     .set(clientHeader('203.0.113.9')).attach('file', files[i])));
+            const elapsed = Date.now() - started;
             const bodies = results.map((res: any) => res.body);
             const accepted = bodies.filter((body: any) => body.code === 0);
             const refused = bodies.filter((body: any) => body.message === 'convertFailed');
-            assert.strictEqual(accepted.length, 1, `expected one import, got ${JSON.stringify(bodies)}`);
+            assert.strictEqual(accepted.length, MAX_DOCX_IMPORTS_PER_CLIENT,
+                `expected ${MAX_DOCX_IMPORTS_PER_CLIENT} imports, got ${JSON.stringify(bodies)}`);
             assert.strictEqual(refused.length, 1,
                 `expected one refusal, got ${JSON.stringify(bodies)}`);
-            // The refused one left its pad alone, the accepted one filled its.
+            // The accepted ones ran one after another, not together.
+            assert.ok(elapsed > 2 * singleMs,
+                `imports ran together (${elapsed}ms for ${accepted.length} of ${singleMs}ms)`);
+            // Every import that was not refused reached its pad, the refused one
+            // left its pad alone.
             for (const [i, body] of bodies.entries()) {
               const pad = await padManager.getPad(padIds[i]);
               if (body.code === 0) {
@@ -1767,6 +1840,88 @@ describe(__filename, function () {
       ]));
       assert.match(html, /href="https:\/\/example\.com\/one"/, html);
       assert.match(html, /href="https:\/\/example\.com\/two"/, html);
+    });
+  });
+
+  describe('alternative text of an image', function () {
+    // mammoth copies the alternative text of a drawing into every <img> it
+    // builds for its blips, so one long descr repeated over many blips costs
+    // that length once per blip in the HTML. Both bounds of the attribute
+    // values apply to it: the length of one value and their total.
+    const RELNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const relsFile = (items: string): string =>
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' +
+        'relationships">' + items + '</Relationships>';
+
+    /**
+     * A package holding one drawing whose `descr` is `altText`, with `blips`
+     * blips pointing at one small image.
+     */
+    const buildDrawingDocx = async (altText: string, blips: number): Promise<Buffer> => {
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', RELS);
+      zip.file('word/_rels/document.xml.rels', relsFile(
+          `<Relationship Id="rIdImg" Type="${RELNS}/image" Target="media/image1.png"/>`));
+      // One repeated byte: the image compresses to almost nothing.
+      zip.file('word/media/image1.png', Buffer.alloc(8, 0x41));
+      const blipList = '<a:blip r:embed="rIdImg"/>'.repeat(blips);
+      const shape = '<w:p><w:r><w:drawing><wp:inline>' +
+          `<wp:docPr id="1" descr="${altText}"/>` +
+          '<a:graphic><a:graphicData><pic:pic><pic:blipFill>' +
+          `${blipList}</pic:blipFill></pic:pic></a:graphicData></a:graphic>` +
+          '</wp:inline></w:drawing></w:r></w:p>';
+      zip.file('word/document.xml',
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' +
+          ` xmlns:r="${RELNS}"` +
+          ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/' +
+          'wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/' +
+          'drawingml/2006/main"' +
+          ' xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+          `<w:body>${shape}</w:body></w:document>`);
+      return zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+    };
+
+    const refusedQuickly = async (buf: Buffer, pattern: RegExp): Promise<number> => {
+      const started = Date.now();
+      let err: any = null;
+      try {
+        await docxBufferToHtml(buf);
+      } catch (e: any) {
+        err = e;
+      }
+      const elapsed = Date.now() - started;
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      assert.match(err.message, pattern);
+      return elapsed;
+    };
+
+    it('refuses an alt text over the allowed length', async function () {
+      const buf = await buildDrawingDocx('a'.repeat(MAX_DOCX_ATTRIBUTE_LENGTH + 700), 1);
+      assert.ok(buf.length < 16 * 1024, `upload unexpectedly large: ${buf.length}`);
+      const elapsed = await refusedQuickly(buf, /image alt text/);
+      // Building the HTML and parsing it would have taken far longer.
+      assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
+    });
+
+    it('refuses an alt text repeated over many blips', async function () {
+      // Two hundred blips of 6000 characters each: every value stays under the
+      // length of one value, their total does not.
+      const buf = await buildDrawingDocx('b'.repeat(6000), 200);
+      assert.ok(buf.length < 16 * 1024, `upload unexpectedly large: ${buf.length}`);
+      const elapsed = await refusedQuickly(buf, /characters of attribute values/);
+      assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
+    });
+
+    it('imports an image with a short alt text', async function () {
+      const html = await docxBufferToHtml(await buildDrawingDocx('A picture of a pad', 2));
+      assert.match(html, /data:image\/png;base64,/);
+      assert.match(html, /alt="A picture of a pad"/, html.slice(0, 400));
     });
   });
 
