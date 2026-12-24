@@ -418,8 +418,8 @@ For the editor container, you can also make it full width by adding `full-width-
 | `52428800` (50 MB)
 
 | `IMPORT_MAX_UNCOMPRESSED_SIZE`
-| maximum total size of the uncompressed contents of an imported .docx (images included), in bytes. The whole King James Bible as a .docx holds about 8.3 MB, so it imports with the default.
-| `10485760` (10 MB)
+| maximum total size of the uncompressed contents of an imported .docx (images included), in bytes. Matches `IMPORT_MAX_FILE_SIZE`, so a .docx whose images reach the upload size still imports; the whole King James Bible as a .docx holds about 8.3 MB.
+| `52428800` (50 MB)
 
 | `IMPORT_MAX_DOCUMENT_XML_SIZE`
 | maximum size of the uncompressed word/document.xml of an imported .docx, in bytes. The whole King James Bible as a .docx holds about 7.4 MB of document.xml.

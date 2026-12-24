@@ -1024,12 +1024,12 @@ const settings: SettingsType = {
   importMaxFileSize: 50 * 1024 * 1024,
   /*
  * The maximum total size, in bytes, of the uncompressed contents of an
- * imported .docx (images included). A .docx with more than about 10 MB of
- * content in total is refused unless this limit is raised. The whole King
- * James Bible as a .docx holds about 8.3 MB of content, so it imports with
- * the default. Default is 10 MB.
+ * imported .docx (images included). It matches the default of
+ * `importMaxFileSize`, so a .docx whose images alone reach the allowed upload
+ * size still imports. The whole King James Bible as a .docx holds about
+ * 8.3 MB of content, well under the default. Default is 50 MB.
  */
-  importMaxUncompressedSize: 10 * 1024 * 1024,
+  importMaxUncompressedSize: 50 * 1024 * 1024,
   /*
  * The maximum size, in bytes, of the uncompressed word/document.xml of an
  * imported .docx, i.e. the document text itself, separately from the rest of

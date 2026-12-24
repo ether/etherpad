@@ -573,7 +573,7 @@ describe(__filename, function () {
 
     it('refuses a document.xml over the default limit', async function () {
       // 9.5 MB of document.xml is over the 9 MB default; the rest of the
-      // package stays well under the 10 MB total default.
+      // package stays well under the 50 MB total default.
       const body = `<w:p><w:r><w:t xml:space="preserve">${'w'.repeat(9500000)}` +
           '</w:t></w:r></w:p>';
       const xml = documentXml(body);
@@ -585,11 +585,9 @@ describe(__filename, function () {
 
     it('refuses a package whose contents exceed the default total limit', async function () {
       // word/document.xml stays at 2 MB, under its own limit; the total goes
-      // over the 10 MB default through another part of the package.
-      const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
-          '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-          `<w:style w:type="paragraph" w:styleId="A">${'x'.repeat(8700000)}</w:style>` +
-          '</w:styles>';
+      // over the 50 MB default through a non-XML part of the package. That
+      // part is one repeated byte, so the compressed upload stays far below
+      // importMaxFileSize and the total-size check is what refuses it.
       const docXml = documentXml(
           `<w:p><w:r><w:t xml:space="preserve">${'d'.repeat(2000000)}</w:t></w:r></w:p>`);
       assert.ok(Buffer.byteLength(docXml) < settings.importMaxDocumentXmlSize,
@@ -598,10 +596,12 @@ describe(__filename, function () {
       zip.file('[Content_Types].xml', CONTENT_TYPES);
       zip.file('_rels/.rels', RELS);
       zip.file('word/document.xml', docXml);
-      zip.file('word/styles.xml', styles);
+      zip.file('word/media/blob.bin', Buffer.alloc(50 * 1024 * 1024, 0x7a));
       const buf = await zip.generateAsync({
         type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
       });
+      assert.ok(buf.length < settings.importMaxFileSize,
+          `upload unexpectedly large: ${buf.length}`);
       await importRefused(buf, 'testDocxDefaultTotalSize');
     });
 

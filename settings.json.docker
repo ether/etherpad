@@ -857,13 +857,14 @@
 
   /*
    * The maximum total size of the uncompressed contents of an imported .docx
-   * (images included). A .docx with more than about 10 MB of content in total
-   * is refused unless this limit is raised. The whole King James Bible as a
-   * .docx holds about 8.3 MB of content, so it imports with the default.
+   * (images included). It matches the default of `importMaxFileSize`, so a
+   * .docx whose images alone reach the allowed upload size still imports. The
+   * whole King James Bible as a .docx holds about 8.3 MB of content, well
+   * under the default.
    *
-   * Size is specified in bytes. Default is 10 MB.
+   * Size is specified in bytes. Default is 50 MB.
    */
-  "importMaxUncompressedSize": "${IMPORT_MAX_UNCOMPRESSED_SIZE:10485760}", // 10 * 1024 * 1024
+  "importMaxUncompressedSize": "${IMPORT_MAX_UNCOMPRESSED_SIZE:52428800}", // 50 * 1024 * 1024
 
   /*
    * The maximum size of the uncompressed word/document.xml of an imported
