@@ -418,20 +418,20 @@ For the editor container, you can also make it full width by adding `full-width-
 | `52428800` (50 MB)
 
 | `IMPORT_MAX_UNCOMPRESSED_SIZE`
-| maximum total size of the uncompressed contents of an imported .docx, in bytes. Must not be smaller than `IMPORT_MAX_FILE_SIZE`.
-| `209715200` (200 MB)
+| maximum total size of the uncompressed contents of an imported .docx (images included), in bytes. The whole King James Bible as a .docx holds about 8.3 MB, so it imports with the default.
+| `10485760` (10 MB)
 
 | `IMPORT_MAX_DOCUMENT_XML_SIZE`
-| maximum size of the uncompressed word/document.xml of an imported .docx, in bytes.
-| `33554432` (32 MB)
+| maximum size of the uncompressed word/document.xml of an imported .docx, in bytes. The whole King James Bible as a .docx holds about 7.4 MB of document.xml.
+| `9437184` (9 MB)
 
 | `IMPORT_MAX_DOCX_TEXT_LENGTH`
-| maximum number of characters of text an imported .docx may produce, counted after conversion and before the pad content is built.
-| `8388608` (8 MB)
+| maximum number of characters of text an imported .docx may produce, counted after conversion and before the pad content is built. The whole King James Bible as a .docx produces about 4.3 million characters.
+| `5500000`
 
 | `IMPORT_MAX_DOCX_XML_TAGS`
-| maximum number of XML element start tags an imported .docx may hold across all of its parts (closing tags are not counted). Bounds the memory used by the conversion, which grows with the element count. Lower it on servers with a small heap.
-| `500000`
+| maximum number of XML element start tags an imported .docx may hold across all of its parts (closing tags are not counted). Bounds the memory used by the conversion, which grows with the element count. The whole King James Bible as a .docx holds about 246 thousand. Lower it on servers with a small heap.
+| `300000`
 
 | `IMPORT_EXPORT_MAX_REQ_PER_IP`
 | maximum number of import/export calls per IP.

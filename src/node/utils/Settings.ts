@@ -1024,36 +1024,40 @@ const settings: SettingsType = {
   importMaxFileSize: 50 * 1024 * 1024,
   /*
  * The maximum total size, in bytes, of the uncompressed contents of an
- * imported .docx. A docx is a zip and its XML compresses very well, so the
- * compressed upload size (importMaxFileSize) says little about what is
- * expanded in memory. Images inside a docx barely compress, so this must not
- * be set below importMaxFileSize. Default is 200 MB.
+ * imported .docx (images included). A .docx with more than about 10 MB of
+ * content in total is refused unless this limit is raised. The whole King
+ * James Bible as a .docx holds about 8.3 MB of content, so it imports with
+ * the default. Default is 10 MB.
  */
-  importMaxUncompressedSize: 200 * 1024 * 1024,
+  importMaxUncompressedSize: 10 * 1024 * 1024,
   /*
  * The maximum size, in bytes, of the uncompressed word/document.xml of an
- * imported .docx. Bounds the document text itself, separately from the rest
- * of the package (styles, images, ...). Default is 32 MB.
+ * imported .docx, i.e. the document text itself, separately from the rest of
+ * the package (styles, images, ...). The whole King James Bible as a .docx
+ * holds about 7.4 MB of document.xml, so it imports with the default.
+ * Default is 9 MB.
  */
-  importMaxDocumentXmlSize: 32 * 1024 * 1024,
+  importMaxDocumentXmlSize: 9 * 1024 * 1024,
   /*
  * The maximum number of characters of text an imported .docx may produce,
- * counted after conversion and before the pad content is built. Most of a
- * real document.xml is markup, so this is far more text than a normal
- * document holds. Default is 8 MB of characters.
+ * counted after conversion and before the pad content is built. The whole
+ * King James Bible as a .docx produces about 4.3 million characters, so it
+ * imports with the default. Length is specified in characters. Default is
+ * 5500000 characters.
  */
-  importMaxDocxTextLength: 8 * 1024 * 1024,
+  importMaxDocxTextLength: 5500000,
   /*
  * The maximum number of XML element start tags an imported .docx may hold
  * across all of its parts (closing tags are not counted). The memory used by
  * the conversion grows with the number of elements, not only with the size of
- * the file, so a small document.xml made of many runs is bounded here as
- * well. Default is 500 thousand elements, which covers a real document.xml of
- * ~16 MB. A server started with a much smaller heap than Node's default
- * (~2 GB) needs lower values; on such a heap even a normal large document may
- * not fit.
+ * the file. The whole King James Bible as a .docx holds about 246 thousand
+ * element start tags, so it imports with the default. Count is specified in
+ * elements (start tags). Default is 300000 elements.
+ *
+ * A server started with a much smaller heap than Node's default (~2 GB) needs
+ * lower values; on such a heap even a normal large document may not fit.
  */
-  importMaxDocxXmlTags: 500000,
+  importMaxDocxXmlTags: 300000,
   /*
  * The maximum allowed size for a single form-encoded or multipart HTTP API
  * request body. Endpoints of the HTTP API read form fields only and never

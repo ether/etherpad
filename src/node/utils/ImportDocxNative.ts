@@ -45,13 +45,15 @@ export class DocxLimitError extends Error {
  * Upper bound on the number of lines an imported .docx may produce: the
  * paragraphs (`<w:p>` elements) of a single document.xml, and the lines the
  * converted HTML holds (block elements and `<br>`), which is what the pad
- * content is built from. A constant rather than a setting because there is no
- * meaningful per-instance value: real documents are orders of magnitude
- * below it, and the limit exists only to stop a pathological file from
+ * content is built from. The whole King James Bible as a .docx holds about
+ * 32 thousand paragraphs, so it imports with the default.
+ *
+ * A constant rather than a setting because there is no meaningful
+ * per-instance value: the limit exists only to stop a pathological file from
  * occupying the event loop. Raise `importMaxDocumentXmlSize`/
  * `importMaxUncompressedSize` instead if larger documents must be accepted.
  */
-export const MAX_DOCX_PARAGRAPHS = 100000;
+export const MAX_DOCX_PARAGRAPHS = 40000;
 
 // Zip compression method markers as jszip stores them.
 const DEFLATE_MAGIC = '\x08\x00';

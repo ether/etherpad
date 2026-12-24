@@ -536,4 +536,118 @@ describe(__filename, function () {
       }
     });
   });
+
+  describe('default limits', function () {
+    // The defaults are sized so that a document the length of the whole King
+    // James Bible imports (about 8.3 MB of content, 7.4 MB of document.xml,
+    // 4.3 million characters of text, 246 thousand element start tags and
+    // 32 thousand paragraphs). Each spec below passes exactly one of the
+    // defaults and checks that the others are still under it.
+
+    const RUN = '<w:r><w:t xml:space="preserve">a</w:t></w:r>';
+
+    // Imports over HTTP with the configured defaults untouched.
+    const importOk = async (buf: Buffer, padId: string): Promise<any> => {
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(buf);
+      try {
+        return await agent.post(`/p/${padId}/import`).attach('file', file).expect(200);
+      } finally {
+        await fs.unlink(file).catch(() => undefined);
+      }
+    };
+
+    const importRefused = async (buf: Buffer, padId: string): Promise<void> => {
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(buf);
+      try {
+        const res = await agent.post(`/p/${padId}/import`).attach('file', file);
+        assert.strictEqual(res.status, 400, `expected 400, got ${res.status}`);
+        assert.strictEqual(res.body.message, 'maxFileSize');
+        const pad = await padManager.getPad(padId);
+        assert.strictEqual(pad.text(), 'KEEPME\n', `pad was modified: ${pad.text()}`);
+      } finally {
+        await fs.unlink(file).catch(() => undefined);
+      }
+    };
+
+    it('refuses a document.xml over the default limit', async function () {
+      // 9.5 MB of document.xml is over the 9 MB default; the rest of the
+      // package stays well under the 10 MB total default.
+      const body = `<w:p><w:r><w:t xml:space="preserve">${'w'.repeat(9500000)}` +
+          '</w:t></w:r></w:p>';
+      const xml = documentXml(body);
+      assert.ok(Buffer.byteLength(xml) > settings.importMaxDocumentXmlSize,
+          `document.xml unexpectedly small: ${Buffer.byteLength(xml)}`);
+      const buf = await buildDocx(body);
+      await importRefused(buf, 'testDocxDefaultDocumentXml');
+    });
+
+    it('refuses a package whose contents exceed the default total limit', async function () {
+      // word/document.xml stays at 2 MB, under its own limit; the total goes
+      // over the 10 MB default through another part of the package.
+      const styles = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+          '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+          `<w:style w:type="paragraph" w:styleId="A">${'x'.repeat(8700000)}</w:style>` +
+          '</w:styles>';
+      const docXml = documentXml(
+          `<w:p><w:r><w:t xml:space="preserve">${'d'.repeat(2000000)}</w:t></w:r></w:p>`);
+      assert.ok(Buffer.byteLength(docXml) < settings.importMaxDocumentXmlSize,
+          `document.xml unexpectedly large: ${Buffer.byteLength(docXml)}`);
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', RELS);
+      zip.file('word/document.xml', docXml);
+      zip.file('word/styles.xml', styles);
+      const buf = await zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+      await importRefused(buf, 'testDocxDefaultTotalSize');
+    });
+
+    it('refuses a document with more paragraphs than the default cap', async function () {
+      const body = Array.from({length: MAX_DOCX_PARAGRAPHS + 1},
+          () => '<w:p><w:r><w:t>x</w:t></w:r></w:p>').join('');
+      const buf = await buildDocx(body);
+      await importRefused(buf, 'testDocxDefaultParagraphs');
+    });
+
+    it('imports a document just under the default paragraph cap', async function () {
+      const body = Array.from({length: MAX_DOCX_PARAGRAPHS - 1000}, (_, i) =>
+          `<w:p><w:r><w:t xml:space="preserve">Line ${i}</w:t></w:r></w:p>`).join('');
+      const buf = await buildDocx(body);
+      const padId = 'testDocxDefaultParagraphsUnder';
+      const res = await importOk(buf, padId);
+      assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
+      const pad = await padManager.getPad(padId);
+      assert.match(pad.text(), /Line 0/);
+      assert.match(pad.text(), new RegExp(`Line ${MAX_DOCX_PARAGRAPHS - 1001}`));
+    });
+
+    it('refuses a document with more XML element start tags than the default limit',
+        async function () {
+          // 1500 paragraphs of 101 runs hold about 304 thousand element start
+          // tags, over the 300 thousand default, while document.xml stays at
+          // about 6.7 MB, under both size defaults.
+          const body = Array.from({length: 1500}, () => `<w:p>${RUN.repeat(101)}</w:p>`).join('');
+          const xml = documentXml(body);
+          assert.ok(Buffer.byteLength(xml) < settings.importMaxDocumentXmlSize,
+              `document.xml unexpectedly large: ${Buffer.byteLength(xml)}`);
+          const buf = await buildDocx(body);
+          await importRefused(buf, 'testDocxDefaultElements');
+        });
+
+    it('refuses a document whose text is longer than the default limit', async function () {
+      // Two thousand paragraphs of 2800 characters produce 5.6 million
+      // characters of text, over the 5.5 million default, in a document.xml
+      // of about 5.7 MB, under both size defaults.
+      const body = Array.from({length: 2000}, () =>
+          `<w:p><w:r><w:t xml:space="preserve">${'q'.repeat(2800)}</w:t></w:r></w:p>`).join('');
+      const xml = documentXml(body);
+      assert.ok(Buffer.byteLength(xml) < settings.importMaxDocumentXmlSize,
+          `document.xml unexpectedly large: ${Buffer.byteLength(xml)}`);
+      const buf = await buildDocx(body);
+      await importRefused(buf, 'testDocxDefaultTextLength');
+    });
+  });
 });
