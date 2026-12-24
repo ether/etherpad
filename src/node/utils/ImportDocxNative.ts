@@ -7,7 +7,7 @@ import settings from './Settings';
 
 // mammoth strips paragraph alignment (<w:jc>) when it converts a docx to
 // HTML; it has no equivalent style-mapping for justification. To keep
-// alignment through the round-trip we walk the docx's document.xml
+// alignment through the round-trip we walk the docx's main document part
 // directly, pull the `w:val` from each `<w:p>`'s `<w:jc>`, and inject a
 // matching `style="text-align:..."` onto the corresponding block element
 // in mammoth's output. Match is by document order: the Nth `<p>` /
@@ -43,7 +43,7 @@ export class DocxLimitError extends Error {
 
 /**
  * Upper bound on the number of lines an imported .docx may produce: the
- * paragraphs (`<w:p>` elements) of a single document.xml, and the lines the
+ * paragraphs (`<w:p>` elements) of the document part, and the lines the
  * converted HTML holds (block elements and `<br>`), which is what the pad
  * content is built from. The whole King James Bible as a .docx holds about
  * 32 thousand paragraphs, so it imports with the default.
@@ -55,13 +55,51 @@ export class DocxLimitError extends Error {
  */
 export const MAX_DOCX_PARAGRAPHS = 40000;
 
+/**
+ * Upper bound on the number of entries a .docx package may hold. Every entry
+ * costs memory while the package is read, whatever its size, and a real .docx
+ * holds a few dozen. A count of 0xFFFF in the end-of-central-directory record
+ * means a zip64 archive, which is above this bound anyway.
+ */
+export const MAX_DOCX_ZIP_ENTRIES = 10000;
+
 // Zip compression method markers as jszip stores them.
 const DEFLATE_MAGIC = '\x08\x00';
 const STORED_MAGIC = '\x00\x00';
 
 const DOCUMENT_XML_PATH = 'word/document.xml';
+const PACKAGE_RELS_PATH = '_rels/.rels';
+// Upper bound on the size of _rels/.rels that is worth reading to resolve the
+// name of the main document part. A real one is a couple of hundred bytes.
+const MAX_PACKAGE_RELS_SIZE = 1024 * 1024;
 
-const isDocumentXml = (name: string): boolean => name.toLowerCase() === DOCUMENT_XML_PATH;
+// The relationship whose Target is the main document part. Word writes the
+// type as ".../officeDocument"; the name of the part itself is up to whoever
+// wrote the package.
+const OFFICE_DOCUMENT_REL_TYPE = '/officeDocument';
+
+/**
+ * Limits used when the matching setting is missing or is not a positive
+ * number (a non-numeric env var such as "9MB", zero or a negative value). They
+ * mirror the defaults in Settings.ts, so a broken setting cannot turn a limit
+ * into no limit.
+ */
+const DEFAULT_LIMITS = {
+  importMaxUncompressedSize: 50 * 1024 * 1024,
+  importMaxDocumentXmlSize: 9 * 1024 * 1024,
+  importMaxDocxTextLength: 5500000,
+  importMaxDocxXmlTags: 300000,
+};
+
+/**
+ * Reads one of the docx import limits out of the settings at import time.
+ * Numeric strings (an env var such as "52428800") are honoured; anything that
+ * is not a positive finite number falls back to the built-in default.
+ */
+const limitSetting = (value: any, fallback: number): number => {
+  const n = Number(value);
+  return (Number.isFinite(n) && n > 0) ? n : fallback;
+};
 
 const declaredSizeOf = (entry: any): number => {
   const data = entry && entry._data;
@@ -75,27 +113,18 @@ const toBytes = (content: any): Uint8Array => {
 
 // '<' - the first byte of every XML tag.
 const TAG_START_BYTE = 0x3c;
-// Bytes that follow '<' in something that is not an element start: '</' closes
-// an element, '<?' opens a processing instruction and '<!' a declaration or a
-// comment. Only element starts are counted.
-const NOT_ELEMENT_START_BYTES = [0x2f /* / */, 0x3f /* ? */, 0x21 /* ! */];
-
-const isNotElementStart = (c: number): boolean =>
-    NOT_ELEMENT_START_BYTES.indexOf(c) !== -1;
-
-/**
- * Whether a part is XML that mammoth parses into an element tree (.xml parts
- * such as document.xml, styles.xml, footnotes.xml, and the .rels files).
- */
-const isXmlPart = (name: string): boolean => {
-  const lower = name.toLowerCase();
-  return lower.endsWith('.xml') || lower.endsWith('.rels');
-};
+// Bytes that may follow '<' in an element start tag. An XML name never starts
+// with a digit, '/' (a closing tag), '?' (a processing instruction) or '!' (a
+// declaration or a comment), so asking for a name start here also keeps random
+// binary data - images stored uncompressed in the package - out of the count.
+const isNameStartByte = (c: number): boolean =>
+    (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) ||
+    c === 0x5f /* _ */ || c === 0x3a /* : */;
 
 /**
- * Number of element start tags a chunk of XML holds, i.e. the '<' bytes that
- * open an element (closing tags, processing instructions and comments do not
- * count). Counted per chunk while the data flows through, so nothing is kept.
+ * Number of element start tags a chunk holds, i.e. the '<' bytes that open an
+ * element (closing tags, processing instructions and comments do not count).
+ * Counted per chunk while the data flows through, so nothing is kept.
  *
  * A '<' as the last byte of a chunk cannot be classified on its own: the byte
  * deciding it is the first byte of the next chunk, so `counters.pendingOpen`
@@ -107,7 +136,7 @@ const countElementStarts = (bytes: Uint8Array, counters: PackageCounters): numbe
   if (counters.pendingOpen) {
     counters.pendingOpen = false;
     if (bytes.length === 0) return count;
-    if (!isNotElementStart(bytes[0])) count++;
+    if (isNameStartByte(bytes[0])) count++;
     pos = 1;
   }
   for (;;) {
@@ -117,7 +146,7 @@ const countElementStarts = (bytes: Uint8Array, counters: PackageCounters): numbe
       counters.pendingOpen = true;
       return count;
     }
-    if (!isNotElementStart(bytes[i + 1])) count++;
+    if (isNameStartByte(bytes[i + 1])) count++;
     pos = i + 1;
   }
 };
@@ -140,30 +169,28 @@ interface PackageCounters {
  * every chunk is dropped as it arrives and the stream is destroyed as soon as
  * `budget` bytes have been seen. At most one chunk beyond the budget is ever
  * held, whatever the headers say, and the event loop keeps running between
- * chunks. For an XML part the same pass also adds the element count to
+ * chunks. The same pass also adds the element count of the entry to
  * `counters.elements`, stopping as soon as `tagBudget` has been passed.
  */
 const measureInflatedSize = (compressed: Uint8Array, budget: number, name: string,
-    countTags: boolean, tagBudget: number, counters: PackageCounters): Promise<number> =>
+    tagBudget: number, counters: PackageCounters): Promise<number> =>
   new Promise((resolve, reject) => {
     const stream = zlib.createInflateRaw();
     let total = 0;
     stream.on('data', (chunk: Buffer) => {
       total += chunk.length;
-      if (countTags) {
-        counters.elements += countElementStarts(chunk, counters);
-        if (counters.elements > tagBudget) {
-          stream.destroy();
-          reject(new DocxLimitError(
-              `docx has more than ${tagBudget} XML elements across its parts`));
-          return;
-        }
+      counters.elements += countElementStarts(chunk, counters);
+      if (counters.elements > tagBudget) {
+        stream.destroy();
+        reject(new DocxLimitError(
+            `docx has more than ${tagBudget} XML elements across its parts`));
+        return;
       }
       if (total > budget) {
         stream.destroy();
         reject(new DocxLimitError(
-            `docx entry "${name}" inflates past the allowed uncompressed size (${
-                budget} bytes)`));
+            `docx entry ${JSON.stringify(name.slice(0, 100))} inflates past the allowed ` +
+            `uncompressed size (${budget} bytes)`));
         return;
       }
       // chunk is dropped: only the counts are needed.
@@ -174,7 +201,7 @@ const measureInflatedSize = (compressed: Uint8Array, budget: number, name: strin
   });
 
 const inflatedSizeOfEntry = async (name: string, entry: any, budget: number,
-    countTags: boolean, tagBudget: number, counters: PackageCounters): Promise<number> => {
+    tagBudget: number, counters: PackageCounters): Promise<number> => {
   const data = entry && entry._data;
   if (!data) return 0;
   const declared = declaredSizeOf(entry);
@@ -183,7 +210,7 @@ const inflatedSizeOfEntry = async (name: string, entry: any, budget: number,
   if (magic === STORED_MAGIC) {
     // A stored entry is its own uncompressed content.
     const size = content ? content.byteLength : declared;
-    if (countTags && content) counters.elements += countElementStarts(toBytes(content), counters);
+    if (content) counters.elements += countElementStarts(toBytes(content), counters);
     return size;
   }
   if (magic !== DEFLATE_MAGIC || !content) {
@@ -191,30 +218,128 @@ const inflatedSizeOfEntry = async (name: string, entry: any, budget: number,
     // declared-size gate above is all that is available for it.
     return declared;
   }
-  return await measureInflatedSize(toBytes(content), budget, name, countTags, tagBudget,
-      counters);
+  return await measureInflatedSize(toBytes(content), budget, name, tagBudget, counters);
 };
 
 /**
- * Refuses a docx whose entries are too large before anything else touches
- * them.
+ * Number of entries the end-of-central-directory record declares, or null when
+ * no such record is found (the file is then not a zip jszip can read either).
+ */
+const countZipEntries = (buf: Buffer): number | null => {
+  const EOCD_SIGNATURE = 0x06054b50;
+  // The record sits at the end of the file, followed by at most a 65535 byte
+  // comment, so only the last 65557 bytes have to be searched.
+  const lowest = Math.max(0, buf.length - 22 - 65535);
+  for (let i = buf.length - 22; i >= lowest; i--) {
+    if (buf.readUInt32LE(i) === EOCD_SIGNATURE) return buf.readUInt16LE(i + 10);
+  }
+  return null;
+};
+
+// Attribute patterns, compiled once per attribute name: they are applied to
+// every relationship and note reference of a package.
+const ATTR_PATTERNS = new Map<string, RegExp>();
+
+// Value of an XML attribute of one tag, which is always short.
+const attrValue = (tag: string, name: string): string | null => {
+  let pattern = ATTR_PATTERNS.get(name);
+  if (!pattern) {
+    pattern = new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`);
+    ATTR_PATTERNS.set(name, pattern);
+  }
+  const m = pattern.exec(tag);
+  return m ? m[1] : null;
+};
+
+/**
+ * Resolves a relationship target against the package root: absolute targets
+ * and `.` / `..` segments are normalised, so what comes back is a path that
+ * can be looked up in the zip as it is.
+ */
+const resolvePartName = (target: string): string | null => {
+  const parts: string[] = [];
+  for (const segment of target.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  return parts.length > 0 ? parts.join('/') : null;
+};
+
+/**
+ * Name of the main document part of the package. mammoth takes it from the
+ * officeDocument relationship in _rels/.rels, whatever the part is called, so
+ * the limits on the document text have to be applied to that part and not to
+ * word/document.xml alone. Falls back to word/document.xml when the
+ * relationship is missing, unreadable or names nothing usable.
  *
- * Two gates: first the sizes the zip headers declare (cheap, no inflation),
- * then the bytes actually produced while inflating every entry - mammoth
- * reads the package through jszip itself, so every entry has to be covered,
- * not just document.xml. Both the total across all entries
- * (`importMaxUncompressedSize`) and document.xml alone
- * (`importMaxDocumentXmlSize`) are bounded.
+ * `sizes` holds the bytes each entry produced during the check below, so the
+ * relationship file is only read when it is known to be small.
+ */
+const findMainPartName = async (zip: any, sizes: Map<string, number>): Promise<string> => {
+  const rels = zip.file(PACKAGE_RELS_PATH);
+  if (!rels) return DOCUMENT_XML_PATH;
+  const size = sizes.get(PACKAGE_RELS_PATH);
+  if (size == null || size > MAX_PACKAGE_RELS_SIZE) return DOCUMENT_XML_PATH;
+  let xml: string;
+  try {
+    xml = await rels.async('string');
+  } catch (err) {
+    return DOCUMENT_XML_PATH;
+  }
+  const REL_TAG = '<Relationship';
+  let pos = 0;
+  for (;;) {
+    const start = xml.indexOf(REL_TAG, pos);
+    if (start < 0) break;
+    const end = xml.indexOf('>', start);
+    if (end < 0) break;
+    pos = end + 1;
+    const tag = xml.slice(start, end);
+    const type = attrValue(tag, 'Type');
+    if (!type || !type.endsWith(OFFICE_DOCUMENT_REL_TYPE)) continue;
+    const target = attrValue(tag, 'Target');
+    if (!target) continue;
+    const name = resolvePartName(target.trim());
+    if (name) return name;
+  }
+  return DOCUMENT_XML_PATH;
+};
+
+/**
+ * Reads the package and refuses it before anything else touches its contents.
  *
- * The same pass also counts the XML element start tags of every XML part
+ * Three gates first: the number of entries (`MAX_DOCX_ZIP_ENTRIES`), then the
+ * sizes the zip headers declare (cheap, no inflation), then the bytes actually
+ * produced while inflating every entry - mammoth reads the package through
+ * jszip itself, so every entry has to be covered, not just the document part.
+ * Both the total across all entries (`importMaxUncompressedSize`) and the main
+ * document part alone (`importMaxDocumentXmlSize`) are bounded.
+ *
+ * The same pass also counts the XML element start tags of every entry
  * (`importMaxDocxXmlTags`): the memory mammoth needs grows with the number of
  * elements it builds a tree for, not only with the size of the file, so a
- * small document.xml holding many runs has to be refused as well.
+ * small document part holding many runs has to be refused as well. Every
+ * non-directory entry is counted, whatever its name, because mammoth parses
+ * more than the .xml parts.
+ *
+ * Returns the loaded package and the name of its main document part, so the
+ * caller does not have to read the zip again.
  */
-const checkDocxLimits = async (buffer: Buffer): Promise<void> => {
-  const totalLimit = settings.importMaxUncompressedSize;
-  const documentXmlLimit = settings.importMaxDocumentXmlSize;
-  const tagLimit = settings.importMaxDocxXmlTags;
+const loadCheckedPackage = async (buffer: Buffer): Promise<{zip: any, mainPart: string}> => {
+  const declaredEntries = countZipEntries(buffer);
+  if (declaredEntries != null && declaredEntries > MAX_DOCX_ZIP_ENTRIES) {
+    throw new DocxLimitError(
+        `docx has ${declaredEntries} entries, limit is ${MAX_DOCX_ZIP_ENTRIES}`);
+  }
+  const totalLimit = limitSetting(settings.importMaxUncompressedSize,
+      DEFAULT_LIMITS.importMaxUncompressedSize);
+  const documentXmlLimit = limitSetting(settings.importMaxDocumentXmlSize,
+      DEFAULT_LIMITS.importMaxDocumentXmlSize);
+  const tagLimit = limitSetting(settings.importMaxDocxXmlTags, DEFAULT_LIMITS.importMaxDocxXmlTags);
   const counters: PackageCounters = {elements: 0, pendingOpen: false};
   const zip = await JSZip.loadAsync(buffer);
   const names: string[] = Object.keys(zip.files);
@@ -229,21 +354,26 @@ const checkDocxLimits = async (buffer: Buffer): Promise<void> => {
       throw new DocxLimitError(
           `docx declares ${declaredTotal} uncompressed bytes, limit is ${totalLimit}`);
     }
-    if (isDocumentXml(name) && declared > documentXmlLimit) {
+    // Cheap first gate on the document part; the bytes produced below are what
+    // is finally trusted, because the headers may understate them.
+    if (name.toLowerCase() === DOCUMENT_XML_PATH && declared > documentXmlLimit) {
       throw new DocxLimitError(
-          `docx ${DOCUMENT_XML_PATH} declares ${declared} bytes, limit is ${documentXmlLimit}`);
+          `docx ${DOCUMENT_XML_PATH} declares ${declared} bytes, ` +
+          `limit is ${documentXmlLimit}`);
     }
   }
 
+  const sizes = new Map<string, number>();
   let actualTotal = 0;
   for (const name of names) {
     const entry = zip.files[name];
     if (entry.dir) continue;
+    const isDocumentPart = name.toLowerCase() === DOCUMENT_XML_PATH;
     const remaining = totalLimit - actualTotal;
-    const budget = Math.max(0, isDocumentXml(name)
+    const budget = Math.max(0, isDocumentPart
         ? Math.min(documentXmlLimit, remaining) : remaining);
-    const size = await inflatedSizeOfEntry(name, entry, budget, isXmlPart(name), tagLimit,
-        counters);
+    const size = await inflatedSizeOfEntry(name, entry, budget, tagLimit, counters);
+    sizes.set(name, size);
     actualTotal += size;
     if (counters.elements > tagLimit) {
       throw new DocxLimitError(
@@ -253,11 +383,22 @@ const checkDocxLimits = async (buffer: Buffer): Promise<void> => {
       throw new DocxLimitError(
           `docx inflates to ${actualTotal} bytes, limit is ${totalLimit}`);
     }
-    if (isDocumentXml(name) && size > documentXmlLimit) {
+    if (isDocumentPart && size > documentXmlLimit) {
       throw new DocxLimitError(
-          `docx ${DOCUMENT_XML_PATH} inflates to ${size} bytes, limit is ${documentXmlLimit}`);
+          `docx ${JSON.stringify(name.slice(0, 100))} inflates to ${size} bytes, ` +
+          `limit is ${documentXmlLimit}`);
     }
   }
+  // The document part is resolved once every entry has been measured, so the
+  // relationship file is known to be small before it is read.
+  const documentPart = await findMainPartName(zip, sizes);
+  const documentSize = sizes.get(documentPart);
+  if (documentSize != null && documentSize > documentXmlLimit) {
+    throw new DocxLimitError(
+        `docx ${JSON.stringify(documentPart.slice(0, 100))} inflates to ${documentSize} bytes, ` +
+        `limit is ${documentXmlLimit}`);
+  }
+  return {zip, mainPart: documentPart};
 };
 
 // The character after "<w:p" decides whether it opens a paragraph: the old
@@ -266,7 +407,7 @@ const isNameChar = (c: string): boolean =>
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '_';
 
 /**
- * Number of paragraphs (`<w:p>` elements) of a document.xml.
+ * Number of paragraphs (`<w:p>` elements) of the document part.
  *
  * Refuses above MAX_DOCX_PARAGRAPHS. One pass over the input: every search
  * starts where the previous one ended, so the cost is linear in the size of
@@ -292,7 +433,7 @@ const countParagraphs = (xml: string): number => {
 };
 
 /**
- * Alignment of every paragraph of a document.xml, in document order.
+ * Alignment of every paragraph of the document part, in document order.
  *
  * Also linear: each search starts where the previous one ended, so a
  * document with many `<w:p` openers costs one pass over the input instead of
@@ -326,18 +467,53 @@ const collectAlignments = (xml: string): Array<string|null> => {
   return aligns;
 };
 
-const extractAlignmentMap = async (buffer: Buffer): Promise<Array<string|null>> => {
+// References to a footnote or an endnote. Word writes each one exactly once,
+// while mammoth converts the note again for every reference to it, so a
+// repeated reference multiplies the output without adding to the package.
+const NOTE_REFERENCE_TAGS = ['<w:footnoteReference', '<w:endnoteReference'];
+
+/**
+ * Refuses a document part that references the same footnote or endnote more
+ * than once. One pass over the input, keeping only the ids seen so far.
+ */
+const checkNoteReferences = (xml: string): void => {
+  const seen = new Set<string>();
+  for (const tag of NOTE_REFERENCE_TAGS) {
+    let pos = 0;
+    for (;;) {
+      const start = xml.indexOf(tag, pos);
+      if (start < 0) break;
+      const end = xml.indexOf('>', start);
+      if (end < 0) break;
+      pos = end + 1;
+      const attrs = xml.slice(start, end);
+      const id = attrValue(attrs, 'w:id');
+      const key = `${tag}\u0000${id == null ? '' : id}`;
+      if (seen.has(key)) {
+        throw new DocxLimitError(
+            `docx references ${tag.slice(3)} ${JSON.stringify(id == null ? '' : id.slice(0, 40))}` +
+            ` more than once`);
+      }
+      seen.add(key);
+    }
+  }
+};
+
+/**
+ * Alignment map of the main document part of an already checked package.
+ */
+const extractAlignmentMap = async (zip: any, mainPart: string): Promise<Array<string|null>> => {
   try {
-    const zip = await JSZip.loadAsync(buffer);
-    const file = zip.file(DOCUMENT_XML_PATH);
+    const file = zip.file(mainPart);
     if (!file) return [];
     const xml: string = await file.async('text');
+    checkNoteReferences(xml);
     return collectAlignments(xml);
   } catch (err: any) {
     // A limit that was hit is a refusal, not a best-effort fallback.
     if (err instanceof DocxLimitError) throw err;
     // Best-effort — if the docx structure is anything other than a
-    // standard document.xml, fall back to no alignment.
+    // standard document part, fall back to no alignment.
     return [];
   }
 };
@@ -426,10 +602,19 @@ const countHtmlLinesAndChars = (html: string, charLimit: number,
 };
 
 export const docxBufferToHtml = async (buffer: Buffer): Promise<string> => {
+  const totalLimit = limitSetting(settings.importMaxUncompressedSize,
+      DEFAULT_LIMITS.importMaxUncompressedSize);
   // Bound what mammoth and the alignment walk are about to inflate. Runs
-  // first, before any full inflate of the package.
-  await checkDocxLimits(buffer);
-  const aligns = await extractAlignmentMap(buffer);
+  // first, before any full inflate of the package. The loaded package is kept
+  // for the alignment walk, so it is read once.
+  const {zip, mainPart} = await loadCheckedPackage(buffer);
+  const aligns = await extractAlignmentMap(zip, mainPart);
+  // Every reference to an image converts it again, so the bytes read are
+  // summed over the whole conversion and bounded here. mammoth swallows
+  // exceptions thrown from this callback, so an overrun is reported after the
+  // conversion instead of from inside it.
+  let imageBytes = 0;
+  let imageBudgetExceeded = false;
   const result = await mammoth.convertToHtml(
     {buffer},
     {
@@ -439,16 +624,36 @@ export const docxBufferToHtml = async (buffer: Buffer): Promise<string> => {
       ignoreEmptyParagraphs: false,
       convertImage: mammoth.images.imgElement(async (image: any) => {
         const buf: Buffer = await image.read();
+        imageBytes += buf.length;
+        if (imageBytes > totalLimit) {
+          imageBudgetExceeded = true;
+          return {src: ''};
+        }
         const contentType = image.contentType || 'application/octet-stream';
         return {src: `data:${contentType};base64,${buf.toString('base64')}`};
       }),
     },
   );
+  if (imageBudgetExceeded) {
+    throw new DocxLimitError(
+        `docx reads more than ${totalLimit} bytes of images across its references`);
+  }
   let html: string = result.value || '';
+  // Repeated references to one long attribute - a hyperlink target, say -
+  // multiply the output without adding to the package, so the converted HTML
+  // is bounded before it is scanned character by character. Base64 images are
+  // four thirds of their bytes, so twice the size of the package leaves room
+  // for a package that is mostly images.
+  const htmlLengthLimit = 2 * totalLimit;
+  if (html.length > htmlLengthLimit) {
+    throw new DocxLimitError(
+        `docx produces ${html.length} characters of HTML, limit is ${htmlLengthLimit}`);
+  }
   // Bound what reaches setPadHTML: the memory used by the changeset build
   // grows with the length of the pad text and with the number of its lines,
   // not with the size of the upload.
-  const textLimit = settings.importMaxDocxTextLength;
+  const textLimit = limitSetting(settings.importMaxDocxTextLength,
+      DEFAULT_LIMITS.importMaxDocxTextLength);
   const counts = countHtmlLinesAndChars(html, textLimit, MAX_DOCX_PARAGRAPHS);
   if (counts.chars > textLimit) {
     throw new DocxLimitError(
