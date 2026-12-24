@@ -5,6 +5,7 @@ import log4js from 'log4js';
 import {SocketClientRequest} from "../../types/SocketClientRequest";
 import {WebAccessTypes} from "../../types/WebAccessTypes";
 import {SettingsUser} from "../../types/SettingsUser";
+import {MapArrayType} from "../../types/MapType";
 const httpLogger = log4js.getLogger('http');
 import settings from '../../utils/Settings';
 import {anonymizeIp} from '../../utils/anonymizeIp';
@@ -152,6 +153,44 @@ const logHookTimeout = (hookName:string) => {
                   'treating the pad as refused.');
 };
 
+// The first value of a header that may be a comma-separated list (X-Forwarded-*). Used only for
+// protocol and hostname; get()/header() below return the raw value, as express does.
+const firstHeaderValue = (value:any):string|undefined => {
+  if (value == null) return undefined;
+  const single = Array.isArray(value) ? value[0] : value;
+  const text = String(single).split(',')[0].trim();
+  return text === '' ? undefined : text;
+};
+// Header names that are aliases of each other, as express treats them.
+const HEADER_ALIASES:MapArrayType<string> = {referer: 'referrer', referrer: 'referer'};
+// Parses a Cookie header into an object. A malformed entry is skipped rather than thrown on.
+const parseCookieHeader = (header:string):MapArrayType<string> => {
+  const cookies:MapArrayType<string> = {};
+  for (const part of String(header ?? '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 1) continue;
+    const name = part.slice(0, eq).trim();
+    if (name === '') continue;
+    let value = part.slice(eq + 1).trim();
+    try {
+      value = decodeURIComponent(value);
+    } catch (err) {
+      // Keep the raw value: a cookie that is not percent-encoded is still readable.
+    }
+    cookies[name] = value;
+  }
+  return cookies;
+};
+// Strips the port from a Host header value (bracketed IPv6 literals keep their brackets).
+const stripPort = (host:string):string => {
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    return end === -1 ? host : host.slice(0, end + 1);
+  }
+  const colon = host.lastIndexOf(':');
+  return colon === -1 ? host : host.slice(0, colon);
+};
+
 // A socket.io connection has no HTTP request: its request is the engine.io handshake, whose path is
 // unrelated to the pad. Build a request that looks like the browser's request for the pad, so hooks
 // that read req.path/req.url/req.params see the pad. Object.create() keeps session, headers, ip and
@@ -160,8 +199,32 @@ const logHookTimeout = (hookName:string) => {
 const padRequestFacade = (handshakeReq:any, requestedPadId:string):any => {
   const path = padHttpPath(requestedPadId);
   const req = Object.create(handshakeReq);
-  for (const [name, value] of Object.entries({path, url: path, originalUrl: path, method: 'GET',
-    params: {pad: requestedPadId}})) {
+  const headers = handshakeReq?.headers ?? {};
+  // The fields below are what hooks read off a request in practice. They are derived from the
+  // handshake request, whose cookies and session have already been stripped when the socket's
+  // ambient credentials are not trusted (see credentialRequest in PadMessageHandler.ts).
+  const protocol = settings.trustProxy ?
+    (firstHeaderValue(headers['x-forwarded-proto']) ??
+        (handshakeReq?.socket?.encrypted ? 'https' : 'http')) :
+    (handshakeReq?.socket?.encrypted ? 'https' : 'http');
+  const forwardedHost = settings.trustProxy ? firstHeaderValue(headers['x-forwarded-host']) : null;
+  const host = forwardedHost ?? firstHeaderValue(headers.host);
+  // Express's req.get()/header() return the header value unchanged (a comma-separated list stays
+  // whole); only the name lookup is case-insensitive, with the referer/referrer alias.
+  const getHeader = (name:string):string|undefined => {
+    const lower = String(name ?? '').toLowerCase();
+    const value = headers[lower];
+    if (value != null) return value;
+    const alias = HEADER_ALIASES[lower];
+    return alias != null ? headers[alias] : undefined;
+  };
+  const fields:MapArrayType<any> = {
+    path, url: path, originalUrl: path, method: 'GET', params: {pad: requestedPadId},
+    query: {}, baseUrl: '', cookies: parseCookieHeader(headers.cookie),
+    protocol, secure: protocol === 'https', hostname: host != null ? stripPort(host) : '',
+    get: getHeader, header: getHeader,
+  };
+  for (const [name, value] of Object.entries(fields)) {
     Object.defineProperty(req, name, {value, enumerable: true, configurable: true, writable: true});
   }
   return req;
@@ -171,12 +234,12 @@ const padRequestFacade = (handshakeReq:any, requestedPadId:string):any => {
 // socket.io message path so that a grant the authorize hook would now refuse stops being acted on by
 // an already-connected socket.
 //
-// Revoking only: below the two branches that are unchanged (an admin, and authentication turned off)
-// the hooks are called when, and only when, the session already holds a grant for this pad (the entry
-// securityManager.checkAccess reads). With no stored grant nothing is decided and no hook runs, so the
-// socket path can neither create a grant nor raise one; with a stored grant the weaker of the stored
-// and the fresh level is kept, and a refusal deletes the entry. Because it can only lower or delete,
-// what it writes to this connection's copy of the session can never be a grant that HTTP did not give.
+// Revoking only: below the admin branch the hooks are called when, and only when, the session
+// already holds a grant for this pad (the entry securityManager.checkAccess reads). With no stored
+// grant nothing is decided and no hook runs, so the socket path can neither create a grant nor
+// raise one; with a stored grant the weaker of the two levels is kept, and a refusal deletes the
+// entry. Because it can only lower or delete, what it writes to this connection's copy of the
+// session can never be a grant that HTTP did not give.
 //
 // `padId` is the real pad ID (the key the grant is stored under); `requestedPadId` is the ID the
 // client asked for, which is what the pad's HTTP path is built from (a read-only join asks for the
@@ -187,8 +250,13 @@ exports.reauthorizePad = async (req:any, padId:string,
     requestedPadId:string = padId):Promise<string|false|null> => {
   const user = req?.session?.user;
   if (user == null) return null;
-  if (user.is_admin) return setPadAuthorization(user, padId, 'create');
-  if (!settings.requireAuthentication) return setPadAuthorization(user, padId, 'create');
+  if (user.is_admin) {
+    // An admin is admitted by the HTTP layer, not by a stored grant: report the level the session
+    // already holds for this pad, if any, and write nothing here.
+    const storedForAdmin = user.padAuthorizations != null ?
+        exports.normalizeAuthzLevel(user.padAuthorizations[padId]) : null;
+    return storedForAdmin || null;
+  }
   if (!settings.requireAuthorization) {
     // Authorization is off: leave any stored grant untouched.
     return null;

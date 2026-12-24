@@ -62,6 +62,8 @@ describe(__filename, function () {
   after(function () {
     webaccess.authnFailureDelayMs = backups.authnFailureDelayMs;
     padMessageHandler.authzSweepIntervalMs = backups.authzSweepIntervalMs;
+    // The sweep was stopped in before(); start it again for the specs that follow.
+    padMessageHandler.startAuthzSweep?.();
   });
 
   beforeEach(async function () {
@@ -358,6 +360,8 @@ describe(`${__filename} (socket re-check)`, function () {
   after(function () {
     webaccess.authnFailureDelayMs = backups.authnFailureDelayMs;
     padMessageHandler.authzSweepIntervalMs = backups.authzSweepIntervalMs;
+    // The sweep was stopped in before(); start it again for the specs that follow.
+    padMessageHandler.startAuthzSweep?.();
   });
 
   beforeEach(async function () {
@@ -616,6 +620,226 @@ describe(`${__filename} (socket re-check)`, function () {
         assert.ok(!received.some((m:any) => m?.data?.type === 'NEW_CHANGES'),
             'the disconnected socket still received updates');
       });
+
+  // A writable level other than 'create' keeps an open editor writable.
+  it("a 'modify' answer keeps an already-open editor writable", async function () {
+    await newPad('pad');
+    const res = await grantPad('pad', 'create');
+    socket = await common.connect(res);
+    const clientVars = await common.handshake(socket, 'pad');
+    assert.equal(clientVars.type, 'CLIENT_VARS');
+    assert.equal(clientVars.data.readonly, false);
+    // Re-check on every message so the test does not have to wait for the interval.
+    padMessageHandler.authzRecheckIntervalMs = 0;
+    answer = () => 'modify';
+    const received:MapArrayType<any>[] = [];
+    socket.on('message', (msg:any) => received.push(msg));
+    await Promise.all([
+      common.waitForAcceptCommit(socket, clientVars.data.collab_client_vars.rev + 1),
+      sendChanges(socket, clientVars, clientVars.data.collab_client_vars.rev, 'Z:1>5*0+5$hello'),
+    ]);
+    assert.equal((await padManager.getPad('pad')).text(), 'hello\n');
+    // The periodic sweep must leave the socket in the pad as well.
+    await padMessageHandler.sweepPadAuthorizations();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.ok(!received.some((m:any) => m?.disconnect != null),
+        `the socket was removed: ${JSON.stringify(received)}`);
+  });
+
+  it('a join the access check refuses does not cover the committed pad', async function () {
+    await newPad('pad');
+    const res = await grantPad('pad', 'create');
+    socket = await common.connect(res);
+    const clientVars = await common.handshake(socket, 'pad');
+    assert.equal(clientVars.type, 'CLIENT_VARS');
+    assert.equal(clientVars.data.readonly, false);
+    // The hook now answers read-only. The join below carries an author token the access check
+    // rejects, so it commits nothing.
+    answer = () => 'readOnly';
+    socket.emit('message', {
+      component: 'pad', type: 'CLIENT_READY', padId: 'pad', sessionID: null, token: 'x',
+    });
+    const first = await common.waitForSocketEvent(socket, 'message', 5000);
+    assert.ok(first?.accessStatus === 'deny' || first?.disconnect === 'unauth',
+        `unexpected reply: ${JSON.stringify(first)}`);
+    if (first?.disconnect == null) {
+      // An edit inside the re-check interval must not be covered by that join.
+      const msgP = common.waitForSocketEvent(socket, 'message', 5000);
+      const changesP = sendChanges(socket, clientVars,
+          clientVars.data.collab_client_vars.rev, 'Z:1>5*0+5$hello').catch(() => 'refused');
+      const msg = await msgP;
+      assert.notEqual(msg?.data?.type, 'ACCEPT_COMMIT',
+          `the edit was applied: ${JSON.stringify(msg)}`);
+      await Promise.race([changesP, new Promise((resolve) => setTimeout(resolve, 500))]);
+    }
+    assert.equal((await padManager.getPad('pad')).text(), '\n');
+  });
+
+  it('a re-check under another requested ID does not cover the committed pad', async function () {
+    await newPad('pad');
+    const readOnlyId = await readOnlyManager.getReadOnlyId('pad');
+    assert(readOnlyManager.isReadOnlyId(readOnlyId));
+    const res = await grantPad('pad', 'create');
+    socket = await common.connect(res);
+    const clientVars = await common.handshake(socket, 'pad');
+    assert.equal(clientVars.type, 'CLIENT_VARS');
+    assert.equal(clientVars.data.readonly, false);
+    // The hook refuses the real pad path and allows the read-only one.
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) =>
+        cb([String(ctx.resource ?? '').startsWith('/p/r.') ? 'create' : false]))];
+    // The join asks for the read-only ID and carries a token the access check rejects.
+    socket.emit('message', {
+      component: 'pad', type: 'CLIENT_READY', padId: readOnlyId, sessionID: null, token: 'x',
+    });
+    const first = await common.waitForSocketEvent(socket, 'message', 5000);
+    assert.ok(first?.accessStatus === 'deny' || first?.disconnect === 'unauth',
+        `unexpected reply: ${JSON.stringify(first)}`);
+    if (first?.disconnect == null) {
+      const msgP = common.waitForSocketEvent(socket, 'message', 5000);
+      const changesP = sendChanges(socket, clientVars,
+          clientVars.data.collab_client_vars.rev, 'Z:1>5*0+5$hello').catch(() => 'refused');
+      const msg = await msgP;
+      assert.notEqual(msg?.data?.type, 'ACCEPT_COMMIT',
+          `the edit was applied: ${JSON.stringify(msg)}`);
+      await Promise.race([changesP, new Promise((resolve) => setTimeout(resolve, 500))]);
+    }
+    assert.equal((await padManager.getPad('pad')).text(), '\n');
+  });
+
+  it('two joins with different requested IDs are checked separately', async function () {
+    await newPad('pad');
+    const readOnlyId = await readOnlyManager.getReadOnlyId('pad');
+    const res = await agent.get(`/p/${readOnlyId}`).auth('user', 'user-password').expect(200);
+    // The hook takes a second to answer: 'create' for the read-only path, a refusal for the real one.
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) => {
+      setTimeout(() => cb([String(ctx.resource ?? '').startsWith('/p/r.') ? 'create' : false]),
+          1000);
+    })];
+    socket = await common.connect(res);
+    const received:MapArrayType<any>[] = [];
+    socket.on('message', (msg:any) => received.push(msg));
+    // Both joins carry the same author token, so the author check does not end the socket first. The
+    // second one follows once the first is under way, so that the two overlap.
+    const token = padutils.generateAuthorToken();
+    socket.emit('message', {component: 'pad', type: 'CLIENT_READY', padId: readOnlyId,
+      sessionID: null, token});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    socket.emit('message', {component: 'pad', type: 'CLIENT_READY', padId: 'pad',
+      sessionID: null, token});
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.ok(!received.some((m:any) => m?.type === 'CLIENT_VARS' && m?.data?.readonly === false),
+        `the socket joined writably: ${JSON.stringify(received)}`);
+  });
+
+  it('the sweep reaches every joined socket, oldest check first', async function () {
+    await newPad('pad');
+    settings.users = {u1: {password: 'pw-1'}, u2: {password: 'pw-2'}, u3: {password: 'pw-3'}};
+    const asked:string[] = [];
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) => {
+      asked.push(ctx.req?.session?.user?.username ?? '<none>');
+      return cb(['create']);
+    })];
+    const sockets:any[] = [];
+    try {
+      for (const [name, password] of [['u1', 'pw-1'], ['u2', 'pw-2'], ['u3', 'pw-3']]) {
+        const res = await supertest.agent(common.baseUrl!)
+            .get('/p/pad').auth(name, password).expect(200);
+        const s = await common.connect(res);
+        sockets.push(s);
+        assert.equal((await common.handshake(s, 'pad')).type, 'CLIENT_VARS');
+      }
+      backups.maxSweepSockets = padMessageHandler.maxSweepSockets;
+      padMessageHandler.maxSweepSockets = 2;
+      asked.length = 0;
+      await padMessageHandler.sweepPadAuthorizations();
+      assert.deepEqual(new Set(asked), new Set(['u1', 'u2']),
+          `one sweep looked at more sockets than the limit: ${JSON.stringify(asked)}`);
+      asked.length = 0;
+      await padMessageHandler.sweepPadAuthorizations();
+      assert.ok(asked.includes('u3'),
+          `the socket left out by the first sweep was never re-checked: ${JSON.stringify(asked)}`);
+    } finally {
+      padMessageHandler.maxSweepSockets = backups.maxSweepSockets;
+      for (const s of sockets) s.close();
+    }
+  });
+
+  it('an admin without a stored grant gets no grant from the socket path', async function () {
+    await newPad('pad');
+    settings.users = {admin: {password: 'admin-password', is_admin: true}};
+    // A fresh agent: the shared one already holds a session of another user. The request below is not
+    // a pad path, so it authenticates the admin without storing a grant for any pad.
+    const adminAgent = supertest.agent(common.baseUrl!);
+    await adminAgent.get('/').auth('admin', 'admin-password').expect(200);
+    // From now on the hook refuses the pad for everyone, so an HTTP request for it is answered 403.
+    plugins.hooks.preAuthorize = [makeHook('preAuthorize',
+        (_hookName:string, _ctx:any, cb:Function) => cb([false]))];
+    const res = await adminAgent.get('/p/pad').expect(403);
+    socket = await common.connect(res);
+    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+    // No grant was written: the authorize hook is only asked about a pad the session holds a grant
+    // for, so an empty record shows that the socket path created none.
+    const seen:MapArrayType<any>[] = [];
+    recordingHook(seen);
+    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+    assert.deepEqual(seen, []);
+  });
+
+  it('the socket request exposes the fields hooks read', async function () {
+    await newPad('pad');
+    const seen:MapArrayType<any>[] = [];
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) => {
+      const req = ctx.req;
+      seen.push({
+        header: req.get('X-Test'),
+        referer: req.header('referer'),
+        query: req.query,
+        cookies: req.cookies,
+        protocol: req.protocol,
+        secure: req.secure,
+        hostname: req.hostname,
+        baseUrl: req.baseUrl,
+      });
+      return cb(['create']);
+    })];
+    const res = await grantPad('pad', 'create');
+    socket = await common.connect(res);
+    // A hook that reads these fields must not throw: a throwing hook counts as a refusal.
+    const clientVars = await common.handshake(socket, 'pad');
+    assert.equal(clientVars.type, 'CLIENT_VARS');
+    const socketSeen = seen[seen.length - 1];
+    assert.ok(socketSeen != null, `the hook was not asked: ${JSON.stringify(seen)}`);
+    assert.equal(typeof socketSeen.query, 'object');
+    assert.equal(typeof socketSeen.cookies, 'object');
+    assert.ok(socketSeen.protocol === 'http' || socketSeen.protocol === 'https',
+        `protocol: ${socketSeen.protocol}`);
+    assert.equal(socketSeen.secure, socketSeen.protocol === 'https');
+    assert.equal(socketSeen.hostname, 'localhost');
+    assert.equal(socketSeen.baseUrl, '');
+    assert.ok(socketSeen.header == null || socketSeen.header === '',
+        `x-test header: ${socketSeen.header}`);
+    assert.ok(socketSeen.referer == null || socketSeen.referer === '',
+        `referer header: ${socketSeen.referer}`);
+    // get()/header() return the raw header value, as express does: a comma-separated list comes
+    // back whole. Called directly with a handshake request carrying such a header.
+    const seenComma:MapArrayType<any>[] = [];
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) => {
+      seenComma.push({
+        get: ctx.req.get('X-Forwarded-For'),
+        header: ctx.req.header('x-forwarded-for'),
+      });
+      return cb(['create']);
+    })];
+    const level = await webaccess.reauthorizePad(
+        {session: {user: {username: 'user', padAuthorizations: {pad: 'create'}}},
+          headers: {'x-forwarded-for': 'a, b'}}, 'pad');
+    assert.ok(level != null && level !== false, `the re-check refused: ${JSON.stringify(level)}`);
+    assert.ok(seenComma.length > 0, `the hook was not asked: ${JSON.stringify(seenComma)}`);
+    assert.equal(seenComma[seenComma.length - 1].get, 'a, b',
+        `get() cut the header at the first comma: ${JSON.stringify(seenComma)}`);
+    assert.equal(seenComma[seenComma.length - 1].header, 'a, b',
+        `header() cut the header at the first comma: ${JSON.stringify(seenComma)}`);
+  });
 
   it('a hook that never answers is treated as a refusal after authzHookTimeoutMs',
       async function () {
