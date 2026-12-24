@@ -64,6 +64,78 @@ exports.normalizeAuthzLevel = (level: string|boolean) => {
   return false;
 };
 
+// A socket.io connection has no HTTP response. Hooks that only read `req`/`resource` work
+// unchanged; a hook that writes to `res` gets a stub whose methods do nothing, so it cannot crash
+// the server. `next` is a no-op for the same reason.
+const NULL_RES:any = {
+  statusCode: 200,
+  headersSent: false,
+  locals: {},
+  getHeader: () => undefined,
+  setHeader: () => {},
+  appendHeader: () => {},
+  removeHeader: () => {},
+  write: () => true,
+  end: () => {},
+  json: () => {},
+  send: () => {},
+  status: () => NULL_RES,
+  type: () => NULL_RES,
+  redirect: () => {},
+  location: undefined,
+  cookie: () => {},
+  clearCookie: () => {},
+};
+const NULL_NEXT = () => {};
+
+// Store (or clear) the authorization level for one pad in the session user's padAuthorizations.
+// Returns the normalized level that is now stored ('create'/'readOnly'), or false when access is
+// denied (the entry is deleted in that case).
+const setPadAuthorization = (user:any, padId:string, level:string|boolean):string|false => {
+  const normalized = exports.normalizeAuthzLevel(level);
+  if (!normalized) {
+    if (user.padAuthorizations != null) delete user.padAuthorizations[padId];
+    return false;
+  }
+  if (user.padAuthorizations == null) user.padAuthorizations = {};
+  user.padAuthorizations[padId] = normalized;
+  return normalized;
+};
+
+// Re-run the authorization decision for one pad against the session's current user and store the
+// result in user.padAuthorizations (deleting the entry when access is denied). Used by the
+// socket.io message path so that a grant the authorize hook would now refuse does not outlive the
+// refusal on an already-connected socket. The decision matches what authorize() makes for
+// /p/<encoded padId> over HTTP.
+// Returns the level now stored for the pad ('create'/'readOnly'), false when access is denied, or
+// null when nothing was decided (no session user, or authorization is not required).
+exports.reauthorizePad = async (req:any, padId:string):Promise<string|false|null> => {
+  const user = req?.session?.user;
+  if (user == null) return null;
+  if (user.is_admin) return setPadAuthorization(user, padId, 'create');
+  if (!settings.requireAuthentication) return setPadAuthorization(user, padId, 'create');
+  if (!settings.requireAuthorization) {
+    // Authorization is off: leave any stored grant untouched.
+    return null;
+  }
+  let level:string|boolean;
+  try {
+    level = await aCallFirst0('authorize',
+        {req, res: NULL_RES, next: NULL_NEXT, resource: `/p/${encodeURIComponent(padId)}`});
+  } catch (err:any) {
+    httpLogger.error(`Error in authorize hook: ${err.stack || err.toString()}`);
+    level = false;
+  }
+  // The update stays on this connection's copy of the session and is deliberately not written back
+  // to the store: a socket has no HTTP response, and req.session here is the copy loaded at the
+  // handshake. Saving it later could overwrite what the HTTP side changed meanwhile (grants for
+  // other pads, a re-authenticated session.user) or even resurrect a session that was destroyed or
+  // expired since. Nothing needs the write: every CLIENT_READY re-runs the hook, and each HTTP
+  // request decides for itself.
+  const result = setPadAuthorization(user, padId, level);
+  return result;
+};
+
 exports.userCanModify = (padId: string, req: SocketClientRequest) => {
   if (readOnlyManager.isReadOnlyId(padId)) return false;
   if (!settings.requireAuthentication) return true;
@@ -186,7 +258,7 @@ const checkAccess = async (req:any, res:any, next: Function) => {
         if (padId == null) return;
       }
       if (user.padAuthorizations != null && user.padAuthorizations[padId] != null) {
-        delete user.padAuthorizations[padId];
+        setPadAuthorization(user, padId, false);
         httpLogger.debug(`Cleared stale authorization for pad ${padId}`);
       }
     };
@@ -208,8 +280,7 @@ const checkAccess = async (req:any, res:any, next: Function) => {
       }
       // The user was granted access to a pad. Remember the authorization level in the user's
       // settings so that SecurityManager can approve or deny specific actions.
-      if (user.padAuthorizations == null) user.padAuthorizations = {};
-      user.padAuthorizations[padId] = level;
+      setPadAuthorization(user, padId, level);
       return true;
     };
     const isAuthenticated = req.session && req.session.user;

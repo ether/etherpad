@@ -73,6 +73,30 @@ const NO_CREDENTIALS = Object.freeze({session: Object.freeze({}), headers: Objec
 /** The request whose session/cookies may be used for this socket. */
 const credentialRequest = (socket: any): SocketClientRequest =>
   (ambientCredentialsTrusted(socket) ? socket.client.request : NO_CREDENTIALS) as any;
+// How often an already-open socket re-runs the authorize hook for its pad. Bounded so that a grant
+// the hook would now refuse stops being acted on quickly, without calling the hook on every
+// message (a keystroke-heavy editor sends many messages per second). Exported so tests can lower it.
+exports.authzRecheckIntervalMs = 10 * 1000;
+
+// Re-runs the authorization decision for the pad this message is about (see webaccess.reauthorizePad)
+// and stores the result in the session's padAuthorizations, so securityManager.checkAccess below
+// decides with a fresh grant. Always run for CLIENT_READY; for other messages at most once per
+// socket per authzRecheckIntervalMs. Returns the level now stored ('create'/'readOnly'), false when
+// access is denied, or null when nothing was decided (authorization not required, no session user).
+const recheckPadAuthorization = async (socket:any, thisSession:any, padId:string, force:boolean) => {
+  if (!padId || !settings.requireAuthentication || !settings.requireAuthorization) return null;
+  const now = Date.now();
+  if (!force && thisSession.lastAuthzCheckAt != null &&
+      now - thisSession.lastAuthzCheckAt < exports.authzRecheckIntervalMs) return null;
+  thisSession.lastAuthzCheckAt = now;
+  try {
+    return await webaccess.reauthorizePad(credentialRequest(socket), padId);
+  } catch (err:any) {
+    messageLogger.error(`Error while re-checking pad authorization: ${err.stack || err}`);
+    return null;
+  }
+};
+
 const { checkValidRev } = require('../utils/checkValidRev');
 const {sanitizeChatMessageText, sanitizeChatMessageCustomMetadata} =
   require('../utils/chatMessageLimits');
@@ -590,10 +614,27 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
   const messageReadonly: boolean = pending ? pending.readonly : thisSession.readonly;
 
   const {session: {user} = {}} = credentialRequest(socket);
+  // Refresh this socket's grant for the pad before the access check below, so that a grant the
+  // authorize hook would now refuse is not acted on by a socket that is already open.
+  const recheckedLevel = await recheckPadAuthorization(socket, thisSession, messagePadId,
+      message.type === 'CLIENT_READY');
   const {accessStatus, authorID} =
       await securityManager.checkAccess(auth.padID, auth.sessionID, auth.token, user);
   if (accessStatus !== 'grant') {
+    if (!pending && recheckedLevel === false) {
+      // This socket had already joined the pad when the authorize hook started denying it.
+      socket.emit('message', {disconnect: 'unauth'});
+      socket.disconnect(true);
+      throw new Error('access denied');
+    }
     socket.emit('message', {accessStatus});
+    throw new Error('access denied');
+  }
+  if (!pending && typeof recheckedLevel === 'string' && recheckedLevel !== 'create' &&
+      !thisSession.readonly) {
+    // The socket joined with edit rights and the fresh level is read-only: refuse further writes.
+    socket.emit('message', {disconnect: 'unauth'});
+    socket.disconnect(true);
     throw new Error('access denied');
   }
   if (sessioninfos[socket.id] !== thisSession) throw new Error('client disconnected');
