@@ -488,9 +488,9 @@ class Pad {
   }
 
   async getInternalRevisionAText(targetRev: number) {
-    const keyRev = this.getKeyRevisionNumber(targetRev);
     const headRev = this.getHeadRevisionNumber();
     if (targetRev > headRev) targetRev = headRev;
+    const keyRev = this.getKeyRevisionNumber(targetRev);
     const [keyAText, changesets] = await Promise.all([
       this._getKeyRevisionAText(keyRev),
       Promise.all(
@@ -523,7 +523,7 @@ class Pad {
   getValidRevisionRange(startRev: any, endRev:any) {
     startRev = parseInt(startRev, 10);
     const head = this.getHeadRevisionNumber();
-    endRev = endRev ? parseInt(endRev, 10) : head;
+    endRev = endRev || endRev === 0 ? parseInt(endRev, 10) : head;
 
     if (isNaN(startRev) || startRev < 0 || startRev > head) {
       startRev = null;
@@ -659,7 +659,7 @@ class Pad {
    *     (inclusive), in order. Note: `start` and `end` form a closed interval, not a half-open
    *     interval as is typical in code.
    */
-  async getChatMessages(start: string, end: number) {
+  async getChatMessages(start: number, end: number) {
     const entries =
         await Promise.all(Stream.range(start, end + 1).map(this.getChatMessage.bind(this)));
 
@@ -745,6 +745,11 @@ class Pad {
 
     // if it's a group pad, let's make sure the group exists.
     const destGroupID = await this.checkIfGroupExistAndReturnIt(destinationID);
+
+    // A pad can't replace itself: forcing would remove its records before they are copied.
+    if (destinationID === this.id) {
+      throw new CustomError('destinationID is the same as sourceID', 'apierror');
+    }
 
     // if force is true and already exists a Pad with the same id, remove that Pad
     await this.removePadIfForceIsTrueAndAlreadyExist(destinationID, force);

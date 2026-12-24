@@ -39,6 +39,8 @@ import {parse as parseJsonc, printParseErrorCode, ParseError} from 'jsonc-parser
 import log4js from 'log4js';
 import {createHash} from 'node:crypto';
 import randomString from './randomstring';
+import {parseSecurityContacts} from './securityContacts';
+import {DEFAULT_DOCX_LIMITS} from './ImportDocxLimits';
 const suppressDisableMsg = ' -- To suppress these warning messages change ' +
     'suppressErrorsInPadText to true in your settings.json\n';
 import _ from 'underscore';
@@ -366,6 +368,13 @@ export type SettingsType = {
     burstPoints?: number,
   },
   importMaxFileSize: number,
+  importMaxUncompressedSize: number,
+  importMaxDocumentXmlSize: number,
+  importMaxDocxTextLength: number,
+  importMaxDocxXmlTags: number,
+  importMaxDocxImageSize: number,
+  importMaxDocxConversionTime: number,
+  importMaxDocxConversionMemory: number,
   apiMaxBodySize: number,
   enableAdminUITests: boolean,
   lowerCasePadIds: boolean,
@@ -400,6 +409,17 @@ export type SettingsType = {
   },
   adminEmail: string | null,
   /**
+   * Contacts for the RFC 9116 security.txt endpoint (/.well-known/security.txt
+   * and the legacy /security.txt). Null (the default) means no contact is
+   * configured and both paths answer 404. A value is either a single entry or
+   * an array of entries; each entry is a plain email address ("admin@example.org",
+   * served as "mailto:admin@example.org") or a URI starting with "mailto:",
+   * "https://" or "tel:". Entries containing control characters or whitespace,
+   * and anything else (including http:// URLs), are skipped with a warning at
+   * settings load time. See src/node/utils/securityContacts.ts.
+   */
+  securityContact: string | string[] | null,
+  /**
    * SMTP transport for outbound admin notifications (updater + future
    * features). Null `host` disables outbound mail — the Notifier still runs
    * and dedupe state is updated, but messages only log `(would send email)`.
@@ -422,6 +442,14 @@ export type SettingsType = {
  * restart as it does after a fresh start.
  */
 const DEFAULT_AUTHENTICATION_METHOD = 'sso';
+
+/**
+ * Built-in default for `securityContact`. reloadSettings() restores this
+ * before applying the configuration files, so removing the key from
+ * settings.json/credentials.json stops publishing security.txt after an
+ * in-process restart instead of leaving the old address public.
+ */
+const DEFAULT_SECURITY_CONTACT: string | string[] | null = null;
 
 const settings: SettingsType = {
   /* Root path of the installation */
@@ -679,6 +707,12 @@ const settings: SettingsType = {
    * Null disables outbound mail from the updater.
    */
   adminEmail: null,
+  /**
+   * Security contacts served at /.well-known/security.txt (RFC 9116). Null
+   * disables the endpoint entirely — Etherpad never invents a contact. Set to
+   * an email address, a mailto:/https:// or tel: URI, or an array of those.
+   */
+  securityContact: DEFAULT_SECURITY_CONTACT,
   /**
    * SMTP transport for outbound admin notifications. Null `host` keeps the
    * legacy log-only behaviour. Set `host`+`from` (and optionally `auth`) to
@@ -992,6 +1026,67 @@ const settings: SettingsType = {
  * File size is specified in bytes. Default is 50 MB.
  */
   importMaxFileSize: 50 * 1024 * 1024,
+  /*
+ * The maximum total size, in bytes, of the uncompressed contents of an
+ * imported .docx (images included). It matches the default of
+ * `importMaxFileSize`, so a .docx whose images alone reach the allowed upload
+ * size still imports. The whole King James Bible as a .docx holds about
+ * 8.3 MB of content, well under the default. Default is 50 MB.
+ */
+  importMaxUncompressedSize: DEFAULT_DOCX_LIMITS.importMaxUncompressedSize,
+  /*
+ * The maximum size, in bytes, of the uncompressed word/document.xml of an
+ * imported .docx, i.e. the document text itself, separately from the rest of
+ * the package (styles, images, ...). The whole King James Bible as a .docx
+ * holds about 7.4 MB of document.xml, so it imports with the default.
+ * Default is 9 MB.
+ */
+  importMaxDocumentXmlSize: DEFAULT_DOCX_LIMITS.importMaxDocumentXmlSize,
+  /*
+ * The maximum number of characters of text an imported .docx may produce,
+ * counted after conversion and before the pad content is built. The whole
+ * King James Bible as a .docx produces about 4.3 million characters, so it
+ * imports with the default. Length is specified in characters. Default is
+ * 5500000 characters.
+ */
+  importMaxDocxTextLength: DEFAULT_DOCX_LIMITS.importMaxDocxTextLength,
+  /*
+ * The maximum number of XML element start tags an imported .docx may hold
+ * across all of its parts (closing tags are not counted). The memory used by
+ * the conversion grows with the number of elements, not only with the size of
+ * the file. The whole King James Bible as a .docx holds about 246 thousand
+ * element start tags, so it imports with the default. Count is specified in
+ * elements (start tags). Default is 300000 elements.
+ *
+ * A server started with a much smaller heap than Node's default (~2 GB) needs
+ * lower values; on such a heap even a normal large document may not fit.
+ */
+  importMaxDocxXmlTags: DEFAULT_DOCX_LIMITS.importMaxDocxXmlTags,
+  /*
+ * The maximum number of bytes of images an imported .docx may read during one
+ * conversion. Every reference to an image reads it again, and the images reach
+ * the pad content as data URIs, which are parsed on the main thread together
+ * with the rest of the HTML, so this is bounded separately from the size of
+ * the package. A document holding some 30 MB of distinct images is refused
+ * with the default; raise it if such a document has to be accepted. Size is
+ * specified in bytes. Default is 10 MB.
+ */
+  importMaxDocxImageSize: DEFAULT_DOCX_LIMITS.importMaxDocxImageSize,
+  /*
+ * The wall-clock time limit of one native .docx conversion, in milliseconds.
+ * The conversion runs in a worker thread; when it has not finished in this
+ * much time the worker is stopped and the import is refused. The whole King
+ * James Bible as a .docx converts in well under 10 seconds. Default is 15000
+ * milliseconds.
+ */
+  importMaxDocxConversionTime: DEFAULT_DOCX_LIMITS.importMaxDocxConversionTime,
+  /*
+ * The heap limit, in megabytes, of the worker thread that converts an imported
+ * .docx. A document whose expansion does not fit is refused instead of taking
+ * memory from the rest of the server. The whole King James Bible as a .docx
+ * converts within 256 MB. Default is 512 MB.
+ */
+  importMaxDocxConversionMemory: DEFAULT_DOCX_LIMITS.importMaxDocxConversionMemory,
   /*
  * The maximum allowed size for a single form-encoded or multipart HTTP API
  * request body. Endpoints of the HTTP API read form fields only and never
@@ -1337,6 +1432,9 @@ export const reloadSettings = () => {
     // in-process restart while a fresh start would use the built-in default.
     // Reset authenticationMethod first so the two agree.
     settings.authenticationMethod = DEFAULT_AUTHENTICATION_METHOD;
+    // Same for securityContact: a removed contact must stop being served at
+    // /.well-known/security.txt right away, not only on the next full start.
+    settings.securityContact = DEFAULT_SECURITY_CONTACT;
 
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);
@@ -1390,6 +1488,17 @@ export const reloadSettings = () => {
           `socketIo.crossOriginPadSockets="${settings.socketIo.crossOriginPadSockets}" is ` +
           `not one of ${validCrossOriginPadSockets.join(', ')}; falling back to "reject".`);
       settings.socketIo.crossOriginPadSockets = 'reject';
+    }
+
+    // Validate `securityContact`. Invalid entries are skipped by the
+    // security.txt route, so warn once here (at settings load) rather than on
+    // every request — otherwise a typo would be invisible to the operator.
+    const {rejected: rejectedSecurityContacts} = parseSecurityContacts(settings.securityContact);
+    if (rejectedSecurityContacts.length > 0) {
+      logger.warn(
+          `Ignoring invalid securityContact entr${rejectedSecurityContacts.length === 1 ? 'y' : 'ies'}: ` +
+          `${JSON.stringify(rejectedSecurityContacts)}. Each entry must be an email address or a ` +
+          `mailto:, https:// or tel: URI.`);
     }
 
     // Validate `privacyBanner.dismissal`. The client treats every value other

@@ -273,6 +273,33 @@
   "adminEmail": null,
 
   /*
+   * Security contacts served at /.well-known/security.txt (RFC 9116), also at
+   * the legacy /security.txt. Null (the default) means no contact is configured
+   * and both paths answer 404 — Etherpad never invents one.
+   *
+   * Each entry is either a plain email address ("admin@example.org", served as
+   * "mailto:admin@example.org") or a URI starting with "mailto:", "https://" or
+   * "tel:". Entries containing control characters or spaces, and anything else
+   * (including http:// URLs, which RFC 9116 does not allow), are skipped with a
+   * warning at startup. An array keeps the order you list them in:
+   *
+   *   "securityContact": ["admin@example.org", "https://example.com/.well-known/contact"]
+   *
+   * Before you set this, know how the address will be used:
+   *
+   *  - It is public. The value is served at /.well-known/security.txt, so
+   *    anyone who asks can read it. Use a role address such as
+   *    security@your-domain rather than a personal one.
+   *  - The Etherpad project only uses it to tell you about a security problem
+   *    with your instance -- for example running a version with known
+   *    vulnerabilities for more than 7 days after a security release. It is
+   *    never used for anything else: no newsletters, no marketing.
+   *  - Other people use it too. Security researchers and scanners may use the
+   *    address to report security issues to you.
+   */
+  "securityContact": null,
+
+  /*
    * SMTP transport for outbound admin notifications. host=null keeps the
    * legacy log-only behaviour (Notifier still dedupes; nothing leaves the
    * box). Set host+from (and optionally auth) to deliver via nodemailer.
@@ -988,6 +1015,82 @@
    * File size is specified in bytes. Default is 50 MB.
    */
   "importMaxFileSize": 52428800, // 50 * 1024 * 1024
+
+  /*
+   * The maximum total size of the uncompressed contents of an imported .docx
+   * (images included). It matches the default of `importMaxFileSize`, so a
+   * .docx whose images alone reach the allowed upload size still imports. The
+   * whole King James Bible as a .docx holds about 8.3 MB of content, well
+   * under the default.
+   *
+   * Size is specified in bytes. Default is 50 MB.
+   */
+  "importMaxUncompressedSize": 52428800, // 50 * 1024 * 1024
+
+  /*
+   * The maximum size of the uncompressed word/document.xml of an imported
+   * .docx, i.e. the document text itself, separately from the rest of the
+   * package (styles, images, ...). The whole King James Bible as a .docx
+   * holds about 7.4 MB of document.xml, so it imports with the default.
+   *
+   * Size is specified in bytes. Default is 9 MB.
+   */
+  "importMaxDocumentXmlSize": 9437184, // 9 * 1024 * 1024
+
+  /*
+   * The maximum number of characters of text an imported .docx may produce,
+   * counted after conversion and before the pad content is built. The whole
+   * King James Bible as a .docx produces about 4.3 million characters, so it
+   * imports with the default.
+   *
+   * Length is specified in characters. Default is 5500000 characters.
+   */
+  "importMaxDocxTextLength": 5500000,
+
+  /*
+   * The maximum number of XML element start tags an imported .docx may hold
+   * across all of its parts (closing tags are not counted). The memory used
+   * by the conversion grows with the number of elements, not only with the
+   * size of the file. The whole King James Bible as a .docx holds about 246
+   * thousand element start tags, so it imports with the default.
+   *
+   * A server started with a much smaller heap than Node's default (~2 GB)
+   * needs lower values; on such a heap even a normal large document may not
+   * fit. Count is specified in elements (start tags). Default is 300000.
+   */
+  "importMaxDocxXmlTags": 300000,
+
+  /*
+   * The maximum number of bytes of images an imported .docx may read during
+   * one conversion. Every reference to an image reads it again, and the images
+   * reach the pad content as data URIs, which are parsed on the main thread
+   * together with the rest of the HTML, so this is bounded separately from the
+   * size of the package. A document holding some 30 MB of distinct images is
+   * refused with the default; raise it if such a document has to be accepted.
+   *
+   * Size is specified in bytes. Default is 10 MB.
+   */
+  "importMaxDocxImageSize": 10485760, // 10 * 1024 * 1024
+
+  /*
+   * The wall-clock time limit of one native .docx conversion, in milliseconds.
+   * The conversion runs in its own thread; when it has not finished in this
+   * much time that thread is stopped and the import is refused. The whole King
+   * James Bible as a .docx converts in well under 10 seconds.
+   *
+   * Time is specified in milliseconds. Default is 15000.
+   */
+  "importMaxDocxConversionTime": 15000,
+
+  /*
+   * The heap limit, in megabytes, of the thread that converts an imported
+   * .docx. A document whose expansion does not fit is refused instead of using
+   * memory that the rest of the server needs. The whole King James Bible as a
+   * .docx converts within 256 MB.
+   *
+   * Size is specified in megabytes. Default is 512.
+   */
+  "importMaxDocxConversionMemory": 512,
 
   /*
    * The maximum allowed size for a single form-encoded or multipart HTTP API

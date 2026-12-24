@@ -96,6 +96,8 @@ Automated tests are not enough for UI. If an AI tool wrote or changed anything a
 - **Linting:** `pnpm run lint`
 - **Type Check:** `pnpm --filter ep_etherpad-lite run ts-check`
 - **Build:** `pnpm run build:etherpad` before production deployment
+- **Performance / scaling work:** read `docs/scaling-dive-2026-05.md` before starting — it records every lever already tried on this codebase, including the ones that were rejected, so do not repeat one without new evidence.
+- **Measure performance changes with N >= 3 runs** and report min/median/max; single runs sit inside the runner noise envelope and have produced false conclusions here. Add your result to the summary table in that document.
 
 #### Running Backend Tests Locally
 

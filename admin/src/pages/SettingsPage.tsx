@@ -6,6 +6,8 @@ import { IconButton } from '../components/IconButton';
 import { RotateCw, Save, AlignLeft, ShieldCheck, Info } from 'lucide-react';
 import { FormView } from '../components/settings/FormView';
 import { ModeToggle, type Mode } from '../components/settings/ModeToggle';
+import { useSearchParams } from 'react-router-dom';
+import { SETTINGS_FOCUS_PARAM } from '../components/settings/fillableSettings';
 
 const TAB_INDENT = '  ';
 
@@ -26,6 +28,13 @@ export const SettingsPage = () => {
   const usesEnvVars = useMemo(() => ENV_VAR_PATTERN.test(settings), [settings]);
 
   const [mode, setMode] = useState<Mode>('form');
+  // ?focus=<key> (e.g. from the home-page security-contact notice) asks for a
+  // specific field. The form is the only mode that has fields, so switch to it.
+  const [searchParams] = useSearchParams();
+  const focusKey = searchParams.get(SETTINGS_FOCUS_PARAM);
+  useEffect(() => {
+    if (focusKey) setMode('form');
+  }, [focusKey]);
   const [exposeExperimental] = useState(false);
 
   // The Effective tab is only meaningful when there is a `resolved`
@@ -102,7 +111,9 @@ export const SettingsPage = () => {
 
       <ModeToggle mode={mode} onChange={setMode} showEffective={canShowEffective} />
 
-      {mode === 'form' && <FormView onSwitchToRaw={() => setMode('raw')} />}
+      {mode === 'form' && (
+        <FormView onSwitchToRaw={() => setMode('raw')} focusKey={focusKey} />
+      )}
       {mode === 'raw' && (
         <textarea
           value={settings}

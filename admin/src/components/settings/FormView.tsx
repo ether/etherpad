@@ -1,4 +1,4 @@
-import { parseTree, getNodePath, type JSONPath, type Node, type ParseError } from 'jsonc-parser';
+import { parseTree, type JSONPath, type Node, type ParseError } from 'jsonc-parser';
 import { useStore } from '../../store/store';
 import { useTranslation } from 'react-i18next';
 import { editJsonc } from './jsoncEdit';
@@ -7,9 +7,15 @@ import { ParseErrorBanner } from './ParseErrorBanner';
 import { extractAdjacentComments } from './comments';
 import { lookupTemplateComment } from './templateComments';
 import { labelAndHelp } from './labels';
+import { FocusTarget } from './FocusTarget';
 
 type Props = {
   onSwitchToRaw: () => void;
+  /**
+   * Top-level settings key to scroll to and focus, e.g. from the home-page
+   * notice's link (/settings?focus=securityContact). null/undefined: no target.
+   */
+  focusKey?: string | null;
 };
 
 // Parser-error token labels are kept in English — they are technical tokens
@@ -68,7 +74,7 @@ const propertyComment = (prop: Node, text: string, key: string): string | null =
   return tmpl.leading || tmpl.trailing || null;
 };
 
-export const FormView = ({ onSwitchToRaw }: Props) => {
+export const FormView = ({ onSwitchToRaw, focusKey }: Props) => {
   const { t } = useTranslation();
   const rawText = useStore(s => s.settings);
 
@@ -107,9 +113,11 @@ export const FormView = ({ onSwitchToRaw }: Props) => {
     <div className="settings-form" data-testid="settings-form-view">
       {generalProps.length > 0 && (
         <Section title={t('admin_settings.section.general')}>
-          {generalProps.map((prop) => {
-            const propPath = getNodePath(prop);
-            const propKey = propPath.join('.');
+          {generalProps.map((prop, i) => {
+            // getNodePath() is [] for a top-level property (its parent is the
+            // root object), so fall back to the position — duplicate React keys
+            // would make reconciliation unreliable once a row is added.
+            const propKey = propertyKey(prop) || `#${i}`;
             return (
               <JsoncNode
                 key={propKey}
@@ -122,11 +130,10 @@ export const FormView = ({ onSwitchToRaw }: Props) => {
           })}
         </Section>
       )}
-      {sectionProps.map((prop) => {
+      {sectionProps.map((prop, i) => {
         const key = propertyKey(prop);
         const { label, help } = labelAndHelp(propertyComment(prop, text, key), key);
-        const propPath = getNodePath(prop);
-        const sectionKey = propPath.join('.');
+        const sectionKey = `${key || 'section'}#${i}`;
         return (
           <Section key={sectionKey} title={label} description={help}>
             <JsoncNode
@@ -139,6 +146,7 @@ export const FormView = ({ onSwitchToRaw }: Props) => {
           </Section>
         );
       })}
+      {focusKey && <FocusTarget target={focusKey} />}
     </div>
   );
 };

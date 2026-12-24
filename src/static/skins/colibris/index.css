@@ -259,6 +259,15 @@ a, a:visited, a:hover, a:active {
   transition: border 0.2s;
 }
 
+/* Colibris colours for the read-only transfer code field. Its layout (which
+   keeps the whole code readable) is skin independent and lives in the inline
+   style block of src/templates/index.html. */
+#transferCodeOutput {
+  border: 1px solid var(--muted-border);
+  border-radius: 0.375rem;
+  transition: border 0.2s;
+}
+
 @media (max-width: 640px) {
   #inner {
     max-width: 100%;
@@ -325,7 +334,8 @@ a, a:visited, a:hover, a:active {
   }
 
   :where([data-auto-dark]) #padname,
-  :where([data-auto-dark]) #codeInput {
+  :where([data-auto-dark]) #codeInput,
+  :where([data-auto-dark]) #transferCodeOutput {
     background: var(--home-background);
     color: var(--home-text);
   }
@@ -379,6 +389,7 @@ a, a:visited, a:hover, a:active {
   :where([data-auto-dark]) #button:focus-visible,
   :where([data-auto-dark]) #padname:focus-visible,
   :where([data-auto-dark]) #codeInput:focus-visible,
+  :where([data-auto-dark]) #transferCodeOutput:focus-visible,
   :where([data-auto-dark]) #go2Name [type="submit"]:focus-visible {
     outline: 2px solid var(--ep-color);
     outline-offset: 2px;

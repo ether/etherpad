@@ -1,0 +1,46 @@
+// Settings the admin form can fill in even when settings.json predates them.
+//
+// An install written before a setting existed has no key for it at all, and
+// the shipped template may hold `null`. Both cases used to render as a read-only
+// "null" chip (or nothing), so an admin could only ever set such a value by
+// hand-editing JSON in Raw mode. Listing a key here means:
+//   - a missing key is added to the (unsaved) editor buffer as null so the
+//     normal row renders and can be typed into, and
+//   - a null value renders as a text input instead of the null chip; clearing
+//     the input writes null back.
+//
+// Only scalar, single-string settings belong here. A setting whose value is an
+// array or object keeps using the existing section/array widgets, which already
+// edit those without destroying anything.
+
+export const SECURITY_CONTACT_SETTING = 'securityContact';
+
+// Query parameter used to point the Settings page at one field, e.g.
+// /settings?focus=securityContact. Generic on purpose: any top-level key can be
+// targeted, the list above only decides whether a *missing* key may be added.
+export const SETTINGS_FOCUS_PARAM = 'focus';
+
+// i18n keys for the curated strings shown on the row. The help replaces the
+// comment-derived help so the wording stays in sync with the home-page notice;
+// the label only replaces the humanized key name, i.e. when the file carries no
+// documentation comment for the setting (an older settings.json, or a key this
+// module just added) — otherwise the usual template-comment label stands.
+const FIELD_HELP_I18N_KEY: Readonly<Record<string, string>> = {
+  [SECURITY_CONTACT_SETTING]: 'security.contact.usage',
+};
+const FIELD_LABEL_I18N_KEY: Readonly<Record<string, string>> = {
+  [SECURITY_CONTACT_SETTING]: 'security.contact.fieldLabel',
+};
+
+export const isFillableSetting = (key: string): boolean =>
+    key === SECURITY_CONTACT_SETTING;
+
+export const helpI18nKeyFor = (key: string): string | undefined =>
+    FIELD_HELP_I18N_KEY[key];
+
+export const labelI18nKeyFor = (key: string): string | undefined =>
+    FIELD_LABEL_I18N_KEY[key];
+
+// The URL the home-page notice links to.
+export const settingsFocusUrl = (key: string): string =>
+    `/settings?${SETTINGS_FOCUS_PARAM}=${encodeURIComponent(key)}`;

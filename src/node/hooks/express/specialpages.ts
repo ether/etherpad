@@ -13,10 +13,14 @@ const webaccess = require('./webaccess');
 const plugins = require('../../../static/js/pluginfw/plugin_defs');
 const i18n = require('../i18n');
 import {renderSocialMeta} from '../../utils/socialMeta';
+import {parseSecurityContacts} from '../../utils/securityContacts';
 
 import {build, buildSync} from 'esbuild'
 import {ArgsExpressType} from "../../types/ArgsExpressType";
 import prometheus from "../../prometheus";
+
+// RFC 9116 recommends an expiry roughly six months out.
+const SECURITY_TXT_EXPIRES_DAYS = 180;
 
 let ioI: { sockets: { sockets: any[]; }; } | null = null
 
@@ -56,6 +60,26 @@ exports.expressPreSession = async (hookName:string, {app}:ArgsExpressType) => {
       releaseId: getEpVersion(),
     });
   });
+
+  // RFC 9116 security.txt: how to reach the people who run this instance about
+  // security problems. Served pre-session so it stays public even when
+  // requireAuthentication is true (same as /health above and /robots.txt below,
+  // which are registered before webaccess.checkAccess runs). The Expires value
+  // is computed per request so it never goes stale while the server runs; when
+  // no valid contact is configured both paths answer 404 — Etherpad never
+  // invents a contact.
+  const sendSecurityTxt = (req:any, res:any) => {
+    const {contacts} = parseSecurityContacts(settings.securityContact);
+    if (contacts.length === 0) return res.status(404).send('Not Found');
+    const expires = new Date(Date.now() + SECURITY_TXT_EXPIRES_DAYS * 24 * 60 * 60 * 1000)
+        .toISOString();
+    const body = [...contacts.map((c) => `Contact: ${c}\n`), `Expires: ${expires}\n`].join('');
+    res.set('Content-Type', 'text/plain; charset=utf-8');
+    res.send(body);
+  };
+  app.get('/.well-known/security.txt', sendSecurityTxt);
+  // Legacy location, kept for scanners that only probe the root.
+  app.get('/security.txt', sendSecurityTxt);
 
   if (settings.enableMetrics) {
     app.get('/stats', (req:any, res:any) => {

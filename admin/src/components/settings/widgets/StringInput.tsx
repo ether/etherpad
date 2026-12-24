@@ -5,7 +5,13 @@ import { escapeForInput, unescapeFromInput } from '../stringEscapes';
 type Props = {
   value: string;
   path: JSONPath;
-  onChange: (next: string) => void;
+  /** Called with null when `nullable` is set and the input is cleared. */
+  onChange: (next: string | null) => void;
+  /**
+   * When set, an empty input means "unset" and reports null instead of "".
+   * Used for settings whose null value is meaningful (see fillableSettings.ts).
+   */
+  nullable?: boolean;
 };
 
 // The input shows the value in its JSON-escaped form (see stringEscapes.ts)
@@ -13,7 +19,7 @@ type Props = {
 // newline. While focused we keep the user's own text as a draft so partial
 // escapes (a lone trailing `\`) aren't reformatted mid-typing; invalid
 // drafts are not propagated.
-export const StringInput = ({ value, path, onChange }: Props) => {
+export const StringInput = ({ value, path, onChange, nullable }: Props) => {
   const escaped = escapeForInput(value);
   const [draft, setDraft] = useState(escaped);
   const [invalid, setInvalid] = useState(false);
@@ -46,7 +52,8 @@ export const StringInput = ({ value, path, onChange }: Props) => {
         setDraft(text);
         const decoded = unescapeFromInput(text);
         setInvalid(decoded === null);
-        if (decoded !== null) onChange(decoded);
+        if (decoded === null) return;
+        onChange(nullable && decoded.trim() === '' ? null : decoded);
       }}
     />
   );

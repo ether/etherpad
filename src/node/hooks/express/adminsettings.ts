@@ -3,6 +3,7 @@
 
 import {PAD_FILTERS, PadFilter, PadQueryResult, PadSearchQuery} from "../../types/PadSearchQuery";
 import log4js from 'log4js';
+import type {Socket} from 'socket.io';
 
 const fsp = require('fs').promises;
 const hooks = require('../../../static/js/pluginfw/hooks');
@@ -10,6 +11,7 @@ const plugins = require('../../../static/js/pluginfw/plugins');
 import settings, {getEpVersion, getGitCommit, reloadSettings} from '../../utils/Settings';
 import {getLatestVersion} from '../../utils/UpdateCheck';
 import {redactSettings} from '../../utils/AdminSettingsRedact';
+import {hasSecurityContact} from '../../utils/securityContacts';
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
@@ -44,6 +46,27 @@ const safeErr = (err: unknown): string => {
       .trim()
       .slice(0, 120);
   return `${name}: ${msg}`;
+};
+
+// Admin sockets that passed the is_admin check, so a settings reload can push
+// refreshed derived flags to them without waiting for the client to reconnect.
+const adminSockets = new Set<Socket>();
+
+/**
+ * Tell one admin client whether /.well-known/security.txt would be served at
+ * all. Only the boolean crosses the wire — the contact addresses themselves
+ * stay in settings.json. Sent as its own event (not only inside the `settings`
+ * payload) because `load` emits nothing when the settings file cannot be read,
+ * and because nothing re-sends it after an in-process restart.
+ */
+const emitSecurityContactFlag = (socket: Socket) => {
+  try {
+    socket.emit('securityContactConfigured', {
+      configured: hasSecurityContact(settings.securityContact),
+    });
+  } catch (err: any) {
+    logger.error(`Could not send securityContact flag: ${err?.message ?? err}`);
+  }
 };
 
 // Concurrency-limited Promise.all replacement. Preserves the input
@@ -88,7 +111,17 @@ exports.socketio = (hookName: string, {io}: any) => {
     // anything (issue #8573).
     socket.emit('updatesTier', settings.updates.tier);
 
+    // Same reasoning for the security-contact notice: it must appear even on a
+    // bare checkout with no settings.json.
+    emitSecurityContactFlag(socket);
+    adminSockets.add(socket);
+    // The engine.io socket (`socket.conn`) emits "close", never "disconnect";
+    // registering there would leak the socket in `adminSockets` forever.
+    socket.on('disconnect', () => adminSockets.delete(socket));
+
     socket.on('load', async (query: string): Promise<any> => {
+      // Refreshed first, so the flag never depends on the file read below.
+      emitSecurityContactFlag(socket);
       let data;
       try {
         data = await fsp.readFile(settings.settingsFilename, 'utf8');
@@ -102,6 +135,10 @@ exports.socketio = (hookName: string, {io}: any) => {
         // /admin/update/status, which is not registered when the tier is
         // "off" (issue #8573). Sent only to admin sockets.
         updatesTier: settings.updates.tier,
+        // Whether /.well-known/security.txt would be served at all. Only the
+        // boolean crosses the wire — the contact addresses themselves stay in
+        // settings.json, which the admin already sees there.
+        securityContactConfigured: hasSecurityContact(settings.securityContact),
       };
       if (settings.showSettingsInAdminPage === false) {
         socket.emit('settings', {results: 'NOT_ALLOWED', flags});
@@ -518,6 +555,12 @@ exports.socketio = (hookName: string, {io}: any) => {
 const restartServerInProcess = async () => {
   reloadSettings();
   loadApiKey();
+  // Derived flags (the security-contact notice among them) are computed from
+  // the configuration, so push the fresh values to the connected admin clients
+  // instead of making them reconnect to see the change. This happens before the
+  // restartServer hook below, which rebuilds the HTTP server and drops every
+  // socket — pushing afterwards would reach nobody.
+  for (const socket of Array.from(adminSockets)) emitSecurityContactFlag(socket);
   await plugins.update();
   await hooks.aCallAll('loadSettings', {settings});
   await hooks.aCallAll('restartServer');
@@ -530,3 +573,6 @@ const searchPad = async (query: PadSearchQuery) => {
 // Plain CommonJS export: this module's hooks are registered through
 // exports.socketio, and an ES `export` would hide them from the loader.
 exports.restartServerInProcess = restartServerInProcess;
+
+// Test-only accessor: number of currently registered admin sockets.
+exports._adminSocketCount = () => adminSockets.size;

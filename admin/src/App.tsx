@@ -81,6 +81,10 @@ export const App = () => {
         if (typeof settings.flags.updatesTier === 'string') {
           useStore.getState().setUpdatesTier(settings.flags.updatesTier);
         }
+        if (typeof settings.flags.securityContactConfigured === 'boolean') {
+          useStore.getState().setSecurityContactConfigured(
+              settings.flags.securityContactConfigured);
+        }
       }
       if (settings.results === 'NOT_ALLOWED') {
         console.log('Not allowed to view settings.json')
@@ -93,6 +97,14 @@ export const App = () => {
       // and the SPA degrades to today's behaviour when it's null.
       useStore.getState().setResolved(settings.resolved ?? null);
       useStore.getState().setShowLoading(false);
+    });
+
+    // Sent by the server on connect and again after a settings reload, so the
+    // security-contact notice follows the configuration without a reconnect.
+    settingSocket.on('securityContactConfigured', (payload: any) => {
+      if (typeof payload?.configured === 'boolean') {
+        useStore.getState().setSecurityContactConfigured(payload.configured);
+      }
     });
 
     // Sent by the server on every connect, even when settings.json can't be

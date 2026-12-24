@@ -112,6 +112,54 @@ describe(__filename, function () {
             assert.equal(res.body.data.messages[0].time, timestamp.toString(), 'Message time does not match');
           });
     });
+
+    describe('getChatHistory with start and end', function () {
+      before(async function () {
+        // Message 0 is the one added above, so the texts match their positions.
+        for (let i = 1; i <= 12; i++) {
+          await agent.get(`${endPoint('appendChatMessage')}?padID=${padID}&text=msg${i}` +
+                    `&authorID=${authorID}&time=${timestamp + i}`)
+              .set("authorization", await generateJWTToken())
+              .expect(200)
+              .expect((res:any) => assert.equal(res.body.code, 0, res.body.message));
+        }
+      });
+
+      const texts = (res:any) => {
+        assert.equal(res.body.code, 0, res.body.message);
+        return res.body.data.messages.map((m:any) => m.text);
+      };
+
+      const getRange = async (start:number|string, end:number|string) =>
+        await agent.get(`${endPoint('getChatHistory')}?padID=${padID}&start=${start}&end=${end}`)
+            .set("authorization", await generateJWTToken())
+            .expect(200);
+
+      it('stops at end', async function () {
+        assert.deepEqual(texts(await getRange(1, 3)), ['msg1', 'msg2', 'msg3']);
+      });
+
+      it('compares start and end as numbers', async function () {
+        assert.deepEqual(texts(await getRange(9, 11)), ['msg9', 'msg10', 'msg11']);
+      });
+
+      it('accepts 0 as start and end in a JSON body', async function () {
+        const post = async (start:number, end:number) =>
+          await agent.post(endPoint('getChatHistory'))
+              .set("authorization", await generateJWTToken())
+              .send({padID, start, end})
+              .expect(200);
+        assert.deepEqual(texts(await post(0, 1)), ['blalblalbha', 'msg1']);
+        assert.deepEqual(texts(await post(0, 0)), ['blalblalbha']);
+      });
+
+      it('rejects a range that is reversed, out of bounds or not a number', async function () {
+        for (const [start, end] of [[10, 9], [0, 13], [-1, 3], ['x', 3], ['%20', 3]]) {
+          const res = await getRange(start, end);
+          assert.equal(res.body.code, 1, `start=${start} end=${end}`);
+        }
+      });
+    });
   });
 });
 

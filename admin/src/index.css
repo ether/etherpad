@@ -500,6 +500,42 @@ pre {
   z-index: 101;
 }
 
+
+/* Loading screen (Radix dialog shown while a page loads) */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  z-index: 50;
+}
+
+.loading-screen-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  /* Radix moves focus to Dialog.Content; never draw a ring/box around the logo */
+  outline: none;
+}
+
+.loading-screen-content:focus,
+.loading-screen-content:focus-visible {
+  outline: none;
+}
+
+/* The animated Etherpad logo (SMIL inside brand.svg) is the loading animation.
+   No width rule: render at the SVG's natural size. */
+.loading-screen-logo {
+  display: block;
+}
+
 .dialog-title {
   color: var(--etherpad-color);
   font-size: 2em;
@@ -884,6 +920,28 @@ input, button, select, optgroup, textarea {
   padding: 0 3px;
   background: rgba(14, 165, 233, .12);
   border-radius: 3px;
+}
+/* Action slot of an informational banner. The button styling comes from the
+   shared .pm-btn classes; this only keeps it clear of the notice text and
+   un-underlined (the generic ".update-banner a" rule would otherwise underline
+   it, which does not read as a button). */
+.update-banner-action {
+  flex: none;
+  align-self: flex-start;
+  margin-left: 12px;
+  text-decoration: none;
+}
+/* The generic ".update-banner a" rule and the global "a:hover"/"a:focus" rule
+   are both more specific than ".pm-btn", so they would underline the action and
+   recolour it. Restate the primary-button look for every link state here. */
+.update-banner a.pm-btn-primary.update-banner-action,
+.update-banner a.pm-btn-primary.update-banner-action:link,
+.update-banner a.pm-btn-primary.update-banner-action:visited,
+.update-banner a.pm-btn-primary.update-banner-action:hover,
+.update-banner a.pm-btn-primary.update-banner-action:focus,
+.update-banner a.pm-btn-primary.update-banner-action:active {
+  color: #fff;
+  text-decoration: none;
 }
 .update-banner-dismiss {
   flex: none;

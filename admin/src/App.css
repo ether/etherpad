@@ -155,6 +155,15 @@ textarea.settings:focus {
   line-height: 1.4;
 }
 
+/* Brief highlight of the row a ?focus=<key> link landed on. */
+.settings-row--highlight {
+  animation: settings-row-highlight 2.5s ease-out;
+}
+@keyframes settings-row-highlight {
+  from { background-color: rgba(14, 165, 233, 0.18); }
+  to { background-color: transparent; }
+}
+
 @media (max-width: 600px) {
   .settings-row {
     grid-template-columns: 1fr;
