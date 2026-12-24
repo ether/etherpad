@@ -659,7 +659,7 @@ class Pad {
    *     (inclusive), in order. Note: `start` and `end` form a closed interval, not a half-open
    *     interval as is typical in code.
    */
-  async getChatMessages(start: string, end: number) {
+  async getChatMessages(start: number, end: number) {
     const entries =
         await Promise.all(Stream.range(start, end + 1).map(this.getChatMessage.bind(this)));
 
