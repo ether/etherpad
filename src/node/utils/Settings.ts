@@ -1397,6 +1397,9 @@ const lookupEnvironmentVariables = (obj: MapArrayType<any>) => {
 const isSettingsObject = (value: any) =>
     value != null && typeof value === 'object' && !Array.isArray(value);
 
+// Keys that could reach Object.prototype are never valid settings keys.
+const UNSAFE_KEYS = ['__proto__', 'constructor', 'prototype'];
+
 /**
  * Copies `overrides` onto `target`. Nested objects are merged, so an override
  * only replaces its own value and not the settings next to it.
@@ -1404,7 +1407,8 @@ const isSettingsObject = (value: any) =>
 const mergeOverrides = (
     target: MapArrayType<any>, overrides: MapArrayType<any>): MapArrayType<any> => {
     for (const [key, value] of Object.entries(overrides)) {
-        if (isSettingsObject(value) && isSettingsObject(target[key])) {
+        if (UNSAFE_KEYS.includes(key)) continue;
+        if (isSettingsObject(value) && Object.hasOwn(target, key) && isSettingsObject(target[key])) {
             mergeOverrides(target[key], value);
         } else {
             target[key] = value;
@@ -1765,6 +1769,7 @@ export const reloadSettings = () => {
 
 export const exportedForTestingOnly = {
     parseSettings,
+    mergeOverrides,
 };
 
 // initially load settings
