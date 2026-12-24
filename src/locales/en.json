@@ -463,6 +463,7 @@
   "pad.impexp.importbutton": "Import Now",
   "pad.impexp.importing": "Importing...",
   "pad.impexp.confirmimport": "Importing a file will overwrite the current text of the pad. Are you sure you want to proceed?",
+  "pad.importExport.insertAtCursor": "Insert at cursor (keep existing content)",
   "pad.impexp.convertFailed": "We were not able to import this file. Please use a different document format or copy paste manually",
   "pad.impexp.padHasData": "We were not able to import this file because this Pad has already had changes, please import to a new pad",
   "pad.impexp.uploadFailed": "The upload failed, please try again",
