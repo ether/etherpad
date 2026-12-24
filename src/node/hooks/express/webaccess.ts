@@ -68,24 +68,28 @@ exports.normalizeAuthzLevel = (level: string|boolean) => {
 // A socket.io connection has no HTTP response. Hooks that only read `req`/`resource` work
 // unchanged; a hook that writes to `res` gets a stub whose methods do nothing, so it cannot crash
 // the server. `next` is a no-op for the same reason.
-const NULL_RES:any = {
-  statusCode: 200,
-  headersSent: false,
-  locals: {},
-  getHeader: () => undefined,
-  setHeader: () => {},
-  appendHeader: () => {},
-  removeHeader: () => {},
-  write: () => true,
-  end: () => {},
-  json: () => {},
-  send: () => {},
-  status: () => NULL_RES,
-  type: () => NULL_RES,
-  redirect: () => {},
-  location: undefined,
-  cookie: () => {},
-  clearCookie: () => {},
+// Built per reauthorizePad call so that two overlapping re-checks do not share one `locals` object.
+const makeNullRes = ():any => {
+  const res:any = {
+    statusCode: 200,
+    headersSent: false,
+    locals: {},
+    getHeader: () => undefined,
+    setHeader: () => {},
+    appendHeader: () => {},
+    removeHeader: () => {},
+    write: () => true,
+    end: () => {},
+    json: () => {},
+    send: () => {},
+    status: () => res,
+    type: () => res,
+    redirect: () => {},
+    location: undefined,
+    cookie: () => {},
+    clearCookie: () => {},
+  };
+  return res;
 };
 const NULL_NEXT = () => {};
 
@@ -275,7 +279,7 @@ exports.reauthorizePad = async (req:any, padId:string,
     // preAuthorize decides before authentication; on the socket path the user is already
     // authenticated, so an explicit result here replaces the authorize hook. A plugin that only calls
     // next() provides no result, which counts as no decision.
-    const hookContext = {req: hookReq, res: NULL_RES, next: NULL_NEXT, resource};
+    const hookContext = {req: hookReq, res: makeNullRes(), next: NULL_NEXT, resource};
     const preAuthorizeResults:any = await withAuthzHookTimeout(aCallFirst('preAuthorize', hookContext));
     if (preAuthorizeResults === HOOK_TIMEOUT) {
       logHookTimeout('preAuthorize');
@@ -300,6 +304,15 @@ exports.reauthorizePad = async (req:any, padId:string,
     level = false;
   }
   const fresh = exports.normalizeAuthzLevel(level);
+  // Re-read the stored level now that the hook calls have returned: a concurrent re-check may have
+  // deleted or lowered this grant while the hooks ran, and writing back the level read before them
+  // could resurrect it.
+  const storedNow = user.padAuthorizations != null ?
+      exports.normalizeAuthzLevel(user.padAuthorizations[padId]) : false;
+  if (fresh && !storedNow) {
+    // The grant is gone (cleared by a concurrent re-check): write nothing and refuse.
+    return false;
+  }
   if (!fresh) {
     // The update stays on this connection's copy of the session and is deliberately not written back
     // to the store: a socket has no HTTP response, and req.session here is the copy loaded at the
@@ -310,7 +323,7 @@ exports.reauthorizePad = async (req:any, padId:string,
     httpLogger.debug(`Revoke-only re-check cleared the authorization for pad ${padId}`);
     return false;
   }
-  const kept = weakerAuthzLevel(stored, fresh);
+  const kept = weakerAuthzLevel(storedNow, fresh);
   setPadAuthorization(user, padId, kept);
   return kept;
 };

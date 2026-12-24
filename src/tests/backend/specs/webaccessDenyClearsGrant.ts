@@ -904,4 +904,91 @@ describe(`${__filename} (socket re-check)`, function () {
         assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
         assert.ok(Date.now() - startedAt < 5000, 'the join did not resolve within the timeout');
       });
+
+  it('a concurrent re-check cannot write a stale level back', async function () {
+    await newPad('pad');
+    const readOnlyId = await readOnlyManager.getReadOnlyId('pad');
+    assert(readOnlyManager.isReadOnlyId(readOnlyId));
+    // The session holds a 'create' grant for the pad from an HTTP visit.
+    const res = await grantPad('pad', 'create');
+    // From now on every hook answer waits on one shared promise, so the two overlapping re-checks
+    // settle in the same tick. The hook refuses the real pad path and answers 'create' for the
+    // read-only one.
+    let releaseGate:Function = () => {};
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    let hookInvocations = 0;
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) => {
+      hookInvocations++;
+      const answerFor = String(ctx.resource ?? '').startsWith('/p/r.') ? 'create' : false;
+      return void gate.then(() => cb([answerFor]));
+    })];
+    socket = await common.connect(res);
+    const received:MapArrayType<any>[] = [];
+    socket.on('message', (msg:any) => received.push(msg));
+    // Two joins overlap: the refused pad and the read-only ID of the same pad.
+    socket.emit('message', {component: 'pad', type: 'CLIENT_READY', padId: 'pad',
+      sessionID: null, token: `t.${'a'.repeat(20)}`});
+    socket.emit('message', {component: 'pad', type: 'CLIENT_READY', padId: readOnlyId,
+      sessionID: null, token: `t.${'b'.repeat(20)}`});
+    // Wait until both re-checks have reached the hook, then let both answers settle together.
+    const deadline = Date.now() + 5000;
+    while (hookInvocations < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(hookInvocations, 2, `the hook was called ${hookInvocations} times`);
+    releaseGate();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // The refused pad must not join writably, whatever the other re-check wrote to the session.
+    assert.ok(!received.some((m:any) => m?.type === 'CLIENT_VARS' && m?.data?.readonly === false),
+        `the refused pad joined writably: ${JSON.stringify(received)}`);
+    assert.equal((await padManager.getPad('pad')).text(), '\n');
+  });
+
+  it('a re-check that throws refuses the join', async function () {
+    await newPad('pad');
+    const res = await grantPad('pad', 'create');
+    socket = await common.connect(res);
+    // A re-check that cannot be completed refuses the join instead of deciding nothing.
+    const original = webaccess.reauthorizePad;
+    webaccess.reauthorizePad = (() => {
+      throw new Error('stubbed re-check failure');
+    }) as any;
+    try {
+      assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
+    } finally {
+      webaccess.reauthorizePad = original;
+    }
+  });
+
+  it('overlapping re-checks do not share one response stub', async function () {
+    // preAuthorize writes a value into res.locals and authorize reads it back. Two overlapping
+    // re-checks must each see their own value.
+    let releaseGate:Function = () => {};
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+    const seen:MapArrayType<any>[] = [];
+    plugins.hooks.preAuthorize = [makeHook('preAuthorize',
+        (_hookName:string, ctx:any, cb:Function) => {
+          ctx.res.locals.marker = ctx.req.session.user.username;
+          return void gate.then(() => cb([]));
+        })];
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) => {
+      seen.push({user: ctx.req.session.user.username, marker: ctx.res.locals.marker});
+      return cb(['create']);
+    })];
+    const mkReq = (username:string) => ({
+      session: {user: {username, padAuthorizations: {pad: 'create'}}},
+      headers: {},
+    });
+    const p1 = webaccess.reauthorizePad(mkReq('u1'), 'pad');
+    const p2 = webaccess.reauthorizePad(mkReq('u2'), 'pad');
+    releaseGate();
+    const levels = await Promise.all([p1, p2]);
+    assert.deepEqual(levels, ['create', 'create']);
+    assert.equal(seen.length, 2, `the hook was called ${seen.length} times`);
+    for (const entry of seen) {
+      assert.equal(entry.marker, entry.user,
+          `re-check for ${entry.user} saw another re-check's value: ${JSON.stringify(seen)}`);
+    }
+  });
+
 });

@@ -131,7 +131,8 @@ const recheckPadAuthorization = async (socket:any, thisSession:any, padId:string
       return await webaccess.reauthorizePad(credentialRequest(socket), padId, reqPadId);
     } catch (err:any) {
       messageLogger.error(`Error while re-checking pad authorization: ${err.stack || err}`);
-      return null;
+      // A re-check that could not be completed refuses access rather than deciding nothing.
+      return false;
     }
   })();
   thisSession.authzInFlight = {key, promise};
@@ -752,10 +753,22 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
     disconnectFromPad(socket, messagePadId);
     throw new Error('access denied');
   }
+  if (isJoin && recheckedLevel === false) {
+    // The re-check refused this join: refuse without consulting the session map, which a concurrent
+    // re-check may have written back with a stale level.
+    clearAuthzCheck(thisSession);
+    socket.emit('message', {accessStatus: 'deny'});
+    throw new Error('access denied');
+  }
   if (pending) {
-    // Decide the access mode only now, so that a downgrade to read-only applies to this join.
-    pending.readonly = pending.readonly ||
-        !webaccess.userCanModify(pending.auth.padID, credentialRequest(socket));
+    // Decide the access mode only now, so that a downgrade to read-only applies to this join. Use
+    // the level the re-check returned when it says read-only, whatever the session map holds.
+    if (recheckedLevel === 'readOnly') {
+      pending.readonly = true;
+    } else {
+      pending.readonly = pending.readonly ||
+          !webaccess.userCanModify(pending.auth.padID, credentialRequest(socket));
+    }
     messageReadonly = pending.readonly;
   }
   const {accessStatus, authorID} =
