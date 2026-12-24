@@ -372,6 +372,7 @@ export type SettingsType = {
   importMaxDocumentXmlSize: number,
   importMaxDocxTextLength: number,
   importMaxDocxXmlTags: number,
+  importMaxDocxImageSize: number,
   importMaxDocxConversionTime: number,
   importMaxDocxConversionMemory: number,
   apiMaxBodySize: number,
@@ -1062,10 +1063,20 @@ const settings: SettingsType = {
  */
   importMaxDocxXmlTags: DEFAULT_DOCX_LIMITS.importMaxDocxXmlTags,
   /*
+ * The maximum number of bytes of images an imported .docx may read during one
+ * conversion. Every reference to an image reads it again, and the images reach
+ * the pad content as data URIs, which are parsed on the main thread together
+ * with the rest of the HTML, so this is bounded separately from the size of
+ * the package. A document holding some 30 MB of distinct images is refused
+ * with the default; raise it if such a document has to be accepted. Size is
+ * specified in bytes. Default is 10 MB.
+ */
+  importMaxDocxImageSize: DEFAULT_DOCX_LIMITS.importMaxDocxImageSize,
+  /*
  * The wall-clock time limit of one native .docx conversion, in milliseconds.
  * The conversion runs in a worker thread; when it has not finished in this
  * much time the worker is stopped and the import is refused. The whole King
- * James Bible as a .docx converts in well under 10 seconds. Default is 30000
+ * James Bible as a .docx converts in well under 10 seconds. Default is 15000
  * milliseconds.
  */
   importMaxDocxConversionTime: DEFAULT_DOCX_LIMITS.importMaxDocxConversionTime,

@@ -17,8 +17,10 @@ export const DEFAULT_DOCX_LIMITS = {
   importMaxDocxTextLength: 5500000,
   // XML element start tags across all parts of the package.
   importMaxDocxXmlTags: 300000,
+  // Bytes of images read during one conversion.
+  importMaxDocxImageSize: 10 * 1024 * 1024,
   // Wall-clock time limit of one conversion, milliseconds.
-  importMaxDocxConversionTime: 30000,
+  importMaxDocxConversionTime: 15000,
   // Heap limit of the conversion worker, megabytes.
   importMaxDocxConversionMemory: 512,
 };

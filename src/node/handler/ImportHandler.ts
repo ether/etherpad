@@ -164,21 +164,33 @@ let nativeDocxQueue: Promise<void> = Promise.resolve();
 
 let nativeDocxWaiting = 0;
 
+// Client addresses that have a native .docx import running or waiting. On top
+// of the global bound below, so one client cannot fill the whole queue with its
+// own uploads.
+const nativeDocxClients = new Set<string>();
+
 /**
  * Runs `task` after whatever came before it, so only one runs at a time. The
  * queue moves on whatever the outcome, so one failing import cannot hold up
  * the ones behind it. An import arriving when `MAX_CONCURRENT_DOCX_IMPORTS` are
- * already running or waiting is refused at once.
+ * already running or waiting, or when the same client address (`clientKey`)
+ * already has one running or waiting, is refused at once.
  */
-const runOneAtATime = <T>(task: () => Promise<T>): Promise<T> => {
+const runOneAtATime = <T>(task: () => Promise<T>, clientKey: string): Promise<T> => {
   if (nativeDocxWaiting >= MAX_CONCURRENT_DOCX_IMPORTS) {
     logger.warn(`Native DOCX import refused: ${nativeDocxWaiting} conversions are ` +
         `already running or waiting, limit is ${MAX_CONCURRENT_DOCX_IMPORTS}`);
     throw new ImportError('convertFailed', 'too many docx imports at once');
   }
+  if (nativeDocxClients.has(clientKey)) {
+    logger.warn('Native DOCX import refused: this client already has one running or waiting');
+    throw new ImportError('convertFailed', 'one docx import per client at a time');
+  }
   nativeDocxWaiting++;
+  nativeDocxClients.add(clientKey);
   const release = () => {
     nativeDocxWaiting--;
+    nativeDocxClients.delete(clientKey);
   };
   const result = nativeDocxQueue.then(task).then(
       (value: T) => {
@@ -344,7 +356,7 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
         await padMessageHandler.updatePadClients(reloaded);
         rm(srcFile);
         return false;
-      });
+      }, typeof req?.ip === 'string' ? req.ip : '');
     }
 
     // Without soffice, the legacy office formats (pdf, odt, doc, rtf) have

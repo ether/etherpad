@@ -65,13 +65,21 @@ export const MAX_DOCX_PARAGRAPHS = 40000;
 export const MAX_DOCX_ZIP_ENTRIES = 10000;
 
 /**
- * Upper bound on the bytes of images read during one conversion. Images are
- * read again for every reference to them, so the total is bounded separately
- * from the package size: a single image that does not fit in the heap has to
- * be refused even when the package itself is small. A document holding some
- * 30 MB of distinct images still imports.
+ * Upper bound on the length of one hyperlink target or anchor, in characters.
+ * A real target is a URL and an anchor a bookmark name; anything longer is
+ * copied into the output once per reference, which costs far more on the main
+ * thread than the string itself.
  */
-export const MAX_DOCX_IMAGE_BYTES = 32 * 1024 * 1024;
+export const MAX_DOCX_ATTRIBUTE_LENGTH = 8192;
+
+/**
+ * Upper bound on the total characters of attribute values of one conversion:
+ * the hyperlink targets and anchors and the image content types. They are
+ * copied into the output once per reference, so their sum is bounded apart
+ * from the size of the package. A document holding thousands of links stays
+ * far below it.
+ */
+export const MAX_DOCX_ATTRIBUTE_CHARS = 1024 * 1024;
 
 // Zip compression method markers as jszip stores them.
 const DEFLATE_MAGIC = '\x08\x00';
@@ -102,6 +110,8 @@ export interface DocxConversionLimits {
   textLength: number;
   // XML element start tags across all parts of the package.
   xmlTags: number;
+  // Bytes of images read during one conversion.
+  imageBytes: number;
 }
 
 /**
@@ -132,38 +142,22 @@ const isElementStartByte = (c: number): boolean =>
     c !== 0x2f /* / */ && c !== 0x21 /* ! */ && c !== 0x3f /* ? */;
 
 /**
- * Whether an entry holds XML: its first byte has to be '<', after an optional
- * UTF-8 byte order mark. Images and other binary parts start with something
- * else, so they are left out of the element count.
- */
-const startsAsXml = (bytes: Uint8Array): boolean => {
-  let i = 0;
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) i = 3;
-  return i < bytes.length && bytes[i] === TAG_START_BYTE;
-};
-
-/**
- * Running state of one entry while it flows through: whether it is XML at all
- * (decided on its first chunk) and whether the previous chunk ended on a '<'
- * whose next byte is not here yet.
+ * Running state of one entry while it flows through: whether the previous
+ * chunk ended on a '<' whose next byte is not here yet.
  */
 interface EntryScanState {
-  isXml: boolean|null;
   pendingOpen: boolean;
 }
 
 /**
  * Number of element start tags a chunk holds, i.e. the '<' bytes that open an
  * element (closing tags, processing instructions and comments do not count).
- * Counted per chunk while the data flows through, so nothing is kept. Entries
- * that do not start with '<' are not counted at all.
+ * Counted per chunk while the data flows through, so nothing is kept. Every
+ * entry is counted, whatever its name and whatever it starts with: a part that
+ * holds no markup holds few '<' bytes, so binary data adds little to the count
+ * and cannot be used to skip it.
  */
 const countElementStarts = (bytes: Uint8Array, state: EntryScanState): number => {
-  if (state.isXml === null) {
-    if (bytes.length === 0) return 0;
-    state.isXml = startsAsXml(bytes);
-  }
-  if (!state.isXml) return 0;
   let count = 0;
   let pos = 0;
   if (state.pendingOpen) {
@@ -208,7 +202,7 @@ const measureInflatedSize = (compressed: Uint8Array, budget: number, name: strin
     tagBudget: number, counters: PackageCounters): Promise<number> =>
   new Promise((resolve, reject) => {
     const stream = zlib.createInflateRaw();
-    const state: EntryScanState = {isXml: null, pendingOpen: false};
+    const state: EntryScanState = {pendingOpen: false};
     let total = 0;
     stream.on('data', (chunk: Buffer) => {
       total += chunk.length;
@@ -244,8 +238,7 @@ const inflatedSizeOfEntry = async (name: string, entry: any, budget: number,
     // A stored entry is its own uncompressed content.
     const size = content ? content.byteLength : declared;
     if (content) {
-      counters.elements += countElementStarts(toBytes(content),
-          {isXml: null, pendingOpen: false});
+      counters.elements += countElementStarts(toBytes(content), {pendingOpen: false});
     }
     return size;
   }
@@ -533,16 +526,26 @@ const extractAlignmentMap = async (zip: any, mainPart: string): Promise<Array<st
  * part: a footnote or endnote referenced more than once (mammoth converts the
  * note again for every reference, so the output multiplies without the package
  * growing) and attribute values that are copied into every occurrence - a
- * hyperlink target, an image content type.
+ * hyperlink target or anchor, an image content type: one value of its own
+ * length bound (`MAX_DOCX_ATTRIBUTE_LENGTH`) and their total
+ * (`MAX_DOCX_ATTRIBUTE_CHARS`).
  *
  * mammoth calls this with the parsed document before any HTML is generated, so
  * the refusal happens before the output exists. The walk is iterative because
- * the tree can be deep.
+ * the tree can be deep, and it covers the bodies of the notes as well.
  */
-const inspectParsedDocument = (document: any, htmlLengthLimit: number): void => {
+const inspectParsedDocument = (document: any): void => {
   const seenNotes = new Set<string>();
-  let attributeBytes = 0;
+  let attributeChars = 0;
   const stack: any[] = [document];
+  // The bodies of the notes are not children of the document node: mammoth
+  // keeps them in `document.notes`, keyed by note type and id, and converts
+  // every note again for each reference to it. They are walked as well.
+  const notes = document == null ? null : document.notes;
+  const bodies = notes == null ? null : notes._notes;
+  if (bodies != null && typeof bodies === 'object') {
+    for (const key of Object.keys(bodies)) stack.push(bodies[key]);
+  }
   while (stack.length > 0) {
     const node = stack.pop();
     if (node == null || typeof node !== 'object') continue;
@@ -556,18 +559,29 @@ const inspectParsedDocument = (document: any, htmlLengthLimit: number): void => 
       }
       seenNotes.add(key);
     } else if (node.type === 'hyperlink') {
-      attributeBytes += typeof node.href === 'string' ? node.href.length : 0;
-      attributeBytes += typeof node.anchor === 'string' ? node.anchor.length : 0;
+      for (const value of [node.href, node.anchor]) {
+        if (typeof value !== 'string') continue;
+        if (value.length > MAX_DOCX_ATTRIBUTE_LENGTH) {
+          throw new DocxLimitError(
+              `docx has a hyperlink attribute of ${value.length} characters, ` +
+              `limit is ${MAX_DOCX_ATTRIBUTE_LENGTH}`);
+        }
+        attributeChars += value.length;
+      }
     } else if (node.type === 'image') {
-      attributeBytes += typeof node.contentType === 'string' ? node.contentType.length : 0;
+      if (typeof node.contentType === 'string') attributeChars += node.contentType.length;
     }
-    if (attributeBytes > htmlLengthLimit) {
+    if (attributeChars > MAX_DOCX_ATTRIBUTE_CHARS) {
       throw new DocxLimitError(
-          `docx repeats ${attributeBytes} characters of attribute values, ` +
-          `limit is ${htmlLengthLimit}`);
+          `docx repeats ${attributeChars} characters of attribute values, ` +
+          `limit is ${MAX_DOCX_ATTRIBUTE_CHARS}`);
     }
-    if (Array.isArray(node.children)) {
-      for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+    // A note holds its content in `body`; every other node in `children`.
+    for (const field of ['children', 'body']) {
+      const list = node[field];
+      if (Array.isArray(list)) {
+        for (let i = list.length - 1; i >= 0; i--) stack.push(list[i]);
+      }
     }
   }
 };
@@ -668,18 +682,22 @@ export const convertDocxBuffer = async (buffer: Buffer,
   const {zip, mainPart} = await loadCheckedPackage(buffer, limits);
   const aligns = await extractAlignmentMap(zip, mainPart);
   const totalLimit = limits.totalSize;
-  // Repeated references to one long attribute - a hyperlink target, say -
-  // multiply the output without adding to the package, so the converted HTML
-  // is bounded before it is scanned character by character. Base64 images are
-  // four thirds of their bytes, so twice the size of the package leaves room
-  // for a package that is mostly images.
-  const htmlLengthLimit = 2 * totalLimit;
+  const textLimit = limits.textLength;
   // Every reference to an image converts it again, so the bytes read are
   // summed over the whole conversion and bounded here, both by the size of
-  // the package and by what one conversion may hold. mammoth swallows
-  // exceptions thrown from this callback, so an overrun is reported after the
-  // conversion instead of from inside it.
-  const imageBudget = Math.min(MAX_DOCX_IMAGE_BYTES, totalLimit);
+  // the package and by what one conversion may hold. The images end up in the
+  // pad content as data URIs, which the main thread parses, so the budget is
+  // small enough to keep that parse affordable. mammoth swallows exceptions
+  // thrown from this callback, so an overrun is reported after the conversion
+  // instead of from inside it.
+  const imageBudget = Math.min(limits.imageBytes, totalLimit);
+  // The converted HTML is parsed on the main thread, where its cost grows with
+  // its length, so it is bounded before it is scanned character by character:
+  // twice the text limit covers the markup around the text, base64 images are
+  // four thirds of the bytes read, and the rest leaves room for attribute
+  // values and for the markup they bring.
+  const htmlLengthLimit = 2 * textLimit + Math.ceil(imageBudget * 4 / 3) +
+      MAX_DOCX_ATTRIBUTE_CHARS + 1024 * 1024;
   let imageBytes = 0;
   let imageBudgetExceeded = false;
   const result = await mammoth.convertToHtml(
@@ -694,7 +712,7 @@ export const convertDocxBuffer = async (buffer: Buffer,
       // the styles Etherpad knows.
       includeEmbeddedStyleMap: false,
       transformDocument: (parsed: any) => {
-        inspectParsedDocument(parsed, htmlLengthLimit);
+        inspectParsedDocument(parsed);
         return parsed;
       },
       convertImage: mammoth.images.imgElement(async (image: any) => {
@@ -723,7 +741,6 @@ export const convertDocxBuffer = async (buffer: Buffer,
   // Bound what reaches setPadHTML: the memory used by the changeset build
   // grows with the length of the pad text and with the number of its lines,
   // not with the size of the upload.
-  const textLimit = limits.textLength;
   const counts = countHtmlLinesAndChars(html, textLimit, MAX_DOCX_PARAGRAPHS);
   if (counts.chars > textLimit) {
     throw new DocxLimitError(
@@ -847,6 +864,8 @@ export const docxBufferToHtml = async (buffer: Buffer): Promise<string> => {
         DEFAULT_DOCX_LIMITS.importMaxDocxTextLength),
     xmlTags: limitSetting(settings.importMaxDocxXmlTags,
         DEFAULT_DOCX_LIMITS.importMaxDocxXmlTags),
+    imageBytes: limitSetting(settings.importMaxDocxImageSize,
+        DEFAULT_DOCX_LIMITS.importMaxDocxImageSize),
   };
   const timeLimitMs = limitSetting(settings.importMaxDocxConversionTime,
       DEFAULT_DOCX_LIMITS.importMaxDocxConversionTime);

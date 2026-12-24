@@ -14,6 +14,7 @@
 import path from 'path';
 import os from 'os';
 import {promises as fs} from 'fs';
+import {spawn} from 'node:child_process';
 
 const assert = require('assert').strict;
 const common = require('../common');
@@ -28,7 +29,8 @@ describe(__filename, function () {
   let DocxLimitError: any;
   let MAX_DOCX_PARAGRAPHS: number;
   let MAX_DOCX_ZIP_ENTRIES: number;
-  let MAX_DOCX_IMAGE_BYTES: number;
+  let MAX_DOCX_ATTRIBUTE_LENGTH: number;
+  let MAX_DOCX_ATTRIBUTE_CHARS: number;
   let MAX_CONCURRENT_DOCX_IMPORTS: number;
   let DEFAULT_DOCX_LIMITS: Record<string, number>;
 
@@ -101,6 +103,37 @@ describe(__filename, function () {
     return file;
   };
 
+  /**
+   * Lets the specs below send imports that look as if they came from different
+   * client addresses, and returns the function that takes it back.
+   *
+   * The per-client bound keys on req.ip, which follows X-Forwarded-For only
+   * while express has 'trust proxy' enabled - and that is read when the server
+   * starts, so it cannot be turned on from here (socket.io also replaces the
+   * server's request listeners when it attaches). A listener put in front of
+   * them therefore copies an `X-Test-Client-Address` header onto req.ip before
+   * anything looks at it. Requests without that header keep the address they
+   * really come from, which is the same for the whole test run.
+   */
+  const useDistinctClients = (): () => void => {
+    const expressHooks = require('../../../node/hooks/express');
+    const server = expressHooks.server;
+    assert.ok(server != null, 'the HTTP server is not running');
+    // Listeners of the server's 'request' event take the request and the
+    // response only; the others are still called afterwards.
+    const listener = (req: any) => {
+      const address = req.headers?.['x-test-client-address'];
+      if (typeof address === 'string' && address !== '') {
+        Object.defineProperty(req, 'ip', {value: address, configurable: true});
+      }
+    };
+    server.prependListener('request', listener);
+    return () => { server.removeListener('request', listener); };
+  };
+
+  const clientHeader = (address: string): Record<string, string> =>
+      ({'X-Test-Client-Address': address});
+
   const seedPad = async (padId: string, text: string) => {
     try { await padManager.removePad(padId); } catch { /* noop */ }
     const pad = await padManager.getPad(padId, '\n');
@@ -114,6 +147,7 @@ describe(__filename, function () {
     settingsBackup.importMaxDocumentXmlSize = settings.importMaxDocumentXmlSize;
     settingsBackup.importMaxDocxTextLength = settings.importMaxDocxTextLength;
     settingsBackup.importMaxDocxXmlTags = settings.importMaxDocxXmlTags;
+    settingsBackup.importMaxDocxImageSize = settings.importMaxDocxImageSize;
     settingsBackup.importMaxDocxConversionTime = settings.importMaxDocxConversionTime;
     settingsBackup.importMaxDocxConversionMemory = settings.importMaxDocxConversionMemory;
     settings.soffice = null;
@@ -123,7 +157,8 @@ describe(__filename, function () {
     DocxLimitError = mod.DocxLimitError;
     MAX_DOCX_PARAGRAPHS = mod.MAX_DOCX_PARAGRAPHS;
     MAX_DOCX_ZIP_ENTRIES = mod.MAX_DOCX_ZIP_ENTRIES;
-    MAX_DOCX_IMAGE_BYTES = mod.MAX_DOCX_IMAGE_BYTES;
+    MAX_DOCX_ATTRIBUTE_LENGTH = mod.MAX_DOCX_ATTRIBUTE_LENGTH;
+    MAX_DOCX_ATTRIBUTE_CHARS = mod.MAX_DOCX_ATTRIBUTE_CHARS;
     MAX_CONCURRENT_DOCX_IMPORTS = limits.MAX_CONCURRENT_DOCX_IMPORTS;
     DEFAULT_DOCX_LIMITS = limits.DEFAULT_DOCX_LIMITS;
   });
@@ -856,41 +891,47 @@ describe(__filename, function () {
       assert.match(html, /Note text/, html);
     });
 
-    it('refuses many references to one long hyperlink target', async function () {
-      // The target is stored once but written into the output once per
-      // reference, so the converted HTML is bounded as well.
-      settings.importMaxUncompressedSize = 64 * 1024;
-      try {
-        const target = 'https://example.com/' + 'a'.repeat(5000);
-        const zip = new JSZip();
-        zip.file('[Content_Types].xml', CONTENT_TYPES);
-        zip.file('_rels/.rels', RELS);
-        zip.file('word/_rels/document.xml.rels', IMAGE_RELS(
-            `<Relationship Id="rIdLink" Type="${RELNS}/hyperlink" Target="${target}"` +
-            ' TargetMode="External"/>'));
-        const link = '<w:p><w:hyperlink r:id="rIdLink"><w:r><w:t>link</w:t></w:r>' +
-            '</w:hyperlink></w:p>';
-        zip.file('word/document.xml', namespacedDocumentXml(link.repeat(60)));
-        const buf = await zip.generateAsync({
-          type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
-        });
-        const started = Date.now();
-        let err: any = null;
-        try {
-          await docxBufferToHtml(buf);
-        } catch (e: any) {
-          err = e;
-        }
-        const elapsed = Date.now() - started;
-        assert.ok(err instanceof DocxLimitError,
-            `expected a limit error, got ${err && err.message}`);
-        // The repeated target is seen in the parsed document, before any HTML
-        // is built.
-        assert.match(err.message, /attribute values/);
-        assert.ok(elapsed < 2000, `refusal took ${elapsed}ms`);
-      } finally {
-        settings.importMaxUncompressedSize = settingsBackup.importMaxUncompressedSize;
+    // One relationship per paragraph, each target short enough on its own but
+    // together over the total bound: every target is written into the output
+    // once, and the sum is what the main thread has to parse.
+    const buildManyLinkDocx = async (count: number, targetLength: number): Promise<Buffer> => {
+      const rels: string[] = [];
+      const links: string[] = [];
+      for (let i = 0; i < count; i++) {
+        rels.push(`<Relationship Id="rIdL${i}" Type="${RELNS}/hyperlink"` +
+            ` Target="https://example.com/${'a'.repeat(targetLength)}"` +
+            ' TargetMode="External"/>');
+        links.push(`<w:p><w:hyperlink r:id="rIdL${i}"><w:r><w:t>link</w:t></w:r>` +
+            '</w:hyperlink></w:p>');
       }
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', RELS);
+      zip.file('word/_rels/document.xml.rels', IMAGE_RELS(rels.join('')));
+      zip.file('word/document.xml', namespacedDocumentXml(links.join('')));
+      return zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+    };
+
+    it('refuses many targets whose total passes the attribute bound', async function () {
+      // 300 targets of 4000 characters are 1.2 million characters, over the
+      // 1 MiB total, while every one of them is under its own length bound.
+      const buf = await buildManyLinkDocx(300, 4000);
+      assert.ok(buf.length < 64 * 1024, `upload unexpectedly large: ${buf.length}`);
+      const started = Date.now();
+      let err: any = null;
+      try {
+        await docxBufferToHtml(buf);
+      } catch (e: any) {
+        err = e;
+      }
+      const elapsed = Date.now() - started;
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      // Seen in the parsed document, before any HTML is built.
+      assert.match(err.message, /attribute values/);
+      assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
     });
   });
 
@@ -928,11 +969,18 @@ describe(__filename, function () {
               (_unused, i) => `testDocxQueueBurst${i}`);
           for (const padId of padIds) await seedPad(padId, 'KEEPME\n');
           const files: string[] = [];
+          // One client address per import: the bound under test is the global
+          // one, and the per-client bound would refuse all but the first
+          // otherwise (see useDistinctClients).
+          const clients = padIds.map((_unused, i) => `203.0.113.${i + 1}`);
+          let restoreClients: (() => void) | null = null;
           try {
+            restoreClients = useDistinctClients();
             for (let i = 0; i < padIds.length; i++) files.push(await writeTmp(buf));
             const started = Date.now();
             const results = await Promise.all(padIds.map((padId, i) =>
-                agent.post(`/p/${padId}/import`).attach('file', files[i])));
+                agent.post(`/p/${padId}/import`)
+                    .set(clientHeader(clients[i])).attach('file', files[i])));
             const elapsed = Date.now() - started;
             const refused = results.filter((res: any) => res.body.message === 'convertFailed');
             const accepted = results.filter((res: any) => res.body.code === 0);
@@ -951,7 +999,57 @@ describe(__filename, function () {
                   `missing content in ${padIds[i]}: ${JSON.stringify(res.body)}`);
             }
           } finally {
+            if (restoreClients != null) restoreClients();
             for (const file of files) await fs.unlink(file).catch(() => undefined);
+          }
+        });
+
+    it('refuses a second import of the same client while the first runs',
+        async function () {
+          // Both imports come from one address: the first one holds the queue
+          // while it converts, so the second is refused at once instead of
+          // waiting behind it.
+          const buf = await buildDocx(HEAVY_BODY);
+          const padIds = ['testDocxOneClientA', 'testDocxOneClientB'];
+          for (const padId of padIds) await seedPad(padId, 'KEEPME\n');
+          const files: string[] = [];
+          let restoreClients: (() => void) | null = null;
+          try {
+            restoreClients = useDistinctClients();
+            for (let i = 0; i < padIds.length; i++) files.push(await writeTmp(buf));
+            const results = await Promise.all(padIds.map((padId, i) =>
+                agent.post(`/p/${padId}/import`)
+                    .set(clientHeader('203.0.113.9')).attach('file', files[i])));
+            const bodies = results.map((res: any) => res.body);
+            const accepted = bodies.filter((body: any) => body.code === 0);
+            const refused = bodies.filter((body: any) => body.message === 'convertFailed');
+            assert.strictEqual(accepted.length, 1, `expected one import, got ${JSON.stringify(bodies)}`);
+            assert.strictEqual(refused.length, 1,
+                `expected one refusal, got ${JSON.stringify(bodies)}`);
+            // The refused one left its pad alone, the accepted one filled its.
+            for (const [i, body] of bodies.entries()) {
+              const pad = await padManager.getPad(padIds[i]);
+              if (body.code === 0) {
+                assert.ok(pad.text().includes('hello world'),
+                    `missing content in ${padIds[i]}: ${pad.text().slice(0, 80)}`);
+              } else {
+                assert.strictEqual(pad.text(), 'KEEPME\n', `pad was modified: ${padIds[i]}`);
+              }
+            }
+          } finally {
+            if (restoreClients != null) restoreClients();
+            for (const file of files) await fs.unlink(file).catch(() => undefined);
+          }
+          // The address is free again: another import from it goes through.
+          const okFile = await writeTmp(await buildDocx(paragraph('Next one')));
+          try {
+            const ok = await agent.post(`/p/${padIds[0]}/import`)
+                .set(clientHeader('203.0.113.9')).attach('file', okFile).expect(200);
+            assert.strictEqual(ok.body.code, 0, JSON.stringify(ok.body));
+            const pad = await padManager.getPad(padIds[0]);
+            assert.ok(pad.text().includes('Next one'), `pad text: ${pad.text()}`);
+          } finally {
+            await fs.unlink(okFile).catch(() => undefined);
           }
         });
 
@@ -1312,6 +1410,42 @@ describe(__filename, function () {
     });
   });
 
+  describe('element count of every part of the package', function () {
+    // The element count is applied to every entry, whatever its name and
+    // whatever its first byte: a part that does not start with '<' can still
+    // hold markup, and an XML parser accepts text before the root element.
+    const TAG_LIMIT = 2000;
+
+    it('counts the elements of a part that does not start with XML', async function () {
+      settings.importMaxDocxXmlTags = TAG_LIMIT;
+      try {
+        const zip = new JSZip();
+        zip.file('[Content_Types].xml', CONTENT_TYPES);
+        zip.file('_rels/.rels', RELS);
+        // A newline in front of the root element, so the first byte of the
+        // entry is not '<'; 20 thousand element start tags follow it.
+        zip.file('word/styles.xml', '\n<w:styles xmlns:w="http://schemas.openxmlformats.org/' +
+            'wordprocessingml/2006/main">' + '<a/>'.repeat(20000) + '</w:styles>');
+        zip.file('word/document.xml', documentXml(paragraph('Alongside the styles')));
+        const buf = await zip.generateAsync({
+          type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+        });
+        assert.ok(buf.length < 16 * 1024, `upload unexpectedly large: ${buf.length}`);
+        let err: any = null;
+        try {
+          await docxBufferToHtml(buf);
+        } catch (e: any) {
+          err = e;
+        }
+        assert.ok(err instanceof DocxLimitError,
+            `expected a limit error, got ${err && err.message}`);
+        assert.match(err.message, /XML elements/);
+      } finally {
+        settings.importMaxDocxXmlTags = settingsBackup.importMaxDocxXmlTags;
+      }
+    });
+  });
+
   describe('note references as mammoth reads them', function () {
     // A footnote or endnote referenced more than once is converted again for
     // every reference, so the output grows without the package growing. The
@@ -1456,9 +1590,10 @@ describe(__filename, function () {
 
     it('refuses once the bytes read across the references pass the image budget',
         async function () {
-          // With the defaults the budget is the smaller of the image budget and
-          // the size of the package; 40 reads of 1 MB pass both.
-          assert.ok(MAX_DOCX_IMAGE_BYTES <= DEFAULT_DOCX_LIMITS.importMaxUncompressedSize);
+          // With the defaults the budget is the smaller of the image setting
+          // and the size of the package; 40 reads of 1 MB pass both.
+          assert.ok(DEFAULT_DOCX_LIMITS.importMaxDocxImageSize <=
+              DEFAULT_DOCX_LIMITS.importMaxUncompressedSize);
           const buf = await buildImageDocx(40, 1024 * 1024);
           assert.ok(buf.length < 10 * 1024, `upload unexpectedly large: ${buf.length}`);
           const started = Date.now();
@@ -1478,7 +1613,7 @@ describe(__filename, function () {
         });
 
     it('reads no further image once the budget is gone', async function () {
-      // The budget is the smaller of MAX_DOCX_IMAGE_BYTES and the size of the
+      // The budget is the smaller of the image setting and the size of the
       // package, so lowering the package size lowers the budget as well. One
       // image of about 1 MiB referenced many times keeps the upload small while
       // every reference would read and base64-encode the image again; only the
@@ -1512,49 +1647,127 @@ describe(__filename, function () {
       const html = await docxBufferToHtml(buf);
       assert.match(html, /data:image\/png;base64,/);
     });
+
+    it('honours the image setting at runtime', async function () {
+      // Two reads of 1 MB are over a 512 KiB budget and under the default.
+      const buf = await buildImageDocx(2, 1024 * 1024);
+      settings.importMaxDocxImageSize = 512 * 1024;
+      try {
+        let err: any = null;
+        try {
+          await docxBufferToHtml(buf);
+        } catch (e: any) {
+          err = e;
+        }
+        assert.ok(err instanceof DocxLimitError,
+            `expected a limit error, got ${err && err.message}`);
+        assert.match(err.message, /bytes of images/);
+      } finally {
+        settings.importMaxDocxImageSize = settingsBackup.importMaxDocxImageSize;
+      }
+      const html = await docxBufferToHtml(buf);
+      assert.match(html, /data:image\/png;base64,/, html.slice(0, 200));
+    });
   });
 
   describe('attribute values repeated in the output', function () {
-    // A hyperlink target is copied into the output once per reference, so the
-    // sum is bounded before the HTML is built.
+    // A hyperlink target or anchor is copied into the output once per
+    // reference, and the resulting HTML is parsed on the main thread, so both
+    // the length of one value and their total are bounded before the HTML is
+    // built. The bodies of the notes are walked as well: mammoth keeps them
+    // apart from the document tree and converts each note again for every
+    // reference to it.
     const RELNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const WNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const relsFile = (items: string): string =>
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' +
+        'relationships">' + items + '</Relationships>';
+    const namespacedDocumentXml = (body: string): string =>
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+        `<w:document xmlns:w="${WNS}" xmlns:r="${RELNS}">` +
+        `<w:body>${body}</w:body></w:document>`;
 
-    it('refuses long targets repeated past the limit before building the HTML',
-        async function () {
-          const target = 'a'.repeat(2000000);
-          const zip = new JSZip();
-          zip.file('[Content_Types].xml', CONTENT_TYPES);
-          zip.file('_rels/.rels', RELS);
-          zip.file('word/_rels/document.xml.rels',
-              '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
-              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' +
-              'relationships">' +
-              `<Relationship Id="rIdLink" Type="${RELNS}/hyperlink" Target="${target}"` +
-              ' TargetMode="External"/></Relationships>');
-          const link = '<w:p><w:hyperlink r:id="rIdLink"><w:r><w:t>link</w:t></w:r>' +
-              '</w:hyperlink></w:p>';
-          zip.file('word/document.xml',
-              '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
-              '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' +
-              ` xmlns:r="${RELNS}"><w:body>${link.repeat(60)}</w:body></w:document>`);
-          const buf = await zip.generateAsync({
-            type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
-          });
-          assert.ok(buf.length < 64 * 1024, `upload unexpectedly large: ${buf.length}`);
-          const started = Date.now();
-          let err: any = null;
-          try {
-            await docxBufferToHtml(buf);
-          } catch (e: any) {
-            err = e;
-          }
-          const elapsed = Date.now() - started;
-          assert.ok(err instanceof DocxLimitError,
-              `expected a limit error, got ${err && err.message}`);
-          assert.match(err.message, /attribute values/);
-          // Building the HTML would have taken far longer than this.
-          assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
-        });
+    /**
+     * A package whose paragraphs hold hyperlinks to `targets`, one
+     * relationship per target. `footnoteTarget`, when given, is the target of
+     * a hyperlink inside the first footnote, which the document references.
+     */
+    const buildLinkDocx = async (targets: string[], footnoteTarget?: string): Promise<Buffer> => {
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', RELS);
+      const docRels: string[] = [];
+      const links: string[] = [];
+      targets.forEach((target, i) => {
+        const id = `rIdL${i}`;
+        docRels.push(`<Relationship Id="${id}" Type="${RELNS}/hyperlink"` +
+            ` Target="${target}" TargetMode="External"/>`);
+        links.push(`<w:p><w:hyperlink r:id="${id}"><w:r><w:t>link</w:t></w:r>` +
+            '</w:hyperlink></w:p>');
+      });
+      if (footnoteTarget != null) {
+        docRels.push('<Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/' +
+            'officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>');
+        zip.file('word/footnotes.xml',
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+            `<w:footnotes xmlns:w="${WNS}" xmlns:r="${RELNS}">` +
+            `<w:footnote w:id="1"><w:p><w:hyperlink r:id="rIdFnLink">` +
+            '<w:r><w:t>note</w:t></w:r></w:hyperlink></w:p></w:footnote>' +
+            '</w:footnotes>');
+        zip.file('word/_rels/footnotes.xml.rels', relsFile(
+            `<Relationship Id="rIdFnLink" Type="${RELNS}/hyperlink"` +
+            ` Target="${footnoteTarget}" TargetMode="External"/>`));
+        links.push('<w:p><w:r><w:t>t</w:t></w:r><w:r>' +
+            '<w:footnoteReference w:id="1"/></w:r></w:p>');
+      }
+      zip.file('word/_rels/document.xml.rels', relsFile(docRels.join('')));
+      zip.file('word/document.xml', namespacedDocumentXml(links.join('')));
+      return zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+    };
+
+    const refusedQuickly = async (buf: Buffer, pattern: RegExp): Promise<number> => {
+      const started = Date.now();
+      let err: any = null;
+      try {
+        await docxBufferToHtml(buf);
+      } catch (e: any) {
+        err = e;
+      }
+      const elapsed = Date.now() - started;
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      assert.match(err.message, pattern);
+      return elapsed;
+    };
+
+    it('refuses a target over the allowed length', async function () {
+      // One long target in a few paragraphs: the value never reaches the
+      // output, whatever the size of the package.
+      const buf = await buildLinkDocx(['a'.repeat(MAX_DOCX_ATTRIBUTE_LENGTH + 1000)]);
+      assert.ok(buf.length < 16 * 1024, `upload unexpectedly large: ${buf.length}`);
+      const elapsed = await refusedQuickly(buf, /hyperlink attribute/);
+      // Building the HTML and parsing it would have taken far longer.
+      assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
+    });
+
+    it('refuses an over-long target inside a footnote', async function () {
+      // The note body is not part of the document tree mammoth hands back, so
+      // it has to be walked as well.
+      const buf = await buildLinkDocx([], 'a'.repeat(MAX_DOCX_ATTRIBUTE_LENGTH + 1000));
+      const elapsed = await refusedQuickly(buf, /hyperlink attribute/);
+      assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
+    });
+
+    it('imports a document with a few links', async function () {
+      const html = await docxBufferToHtml(await buildLinkDocx([
+        'https://example.com/one', 'https://example.com/two',
+      ]));
+      assert.match(html, /href="https:\/\/example\.com\/one"/, html);
+      assert.match(html, /href="https:\/\/example\.com\/two"/, html);
+    });
   });
 
   describe('number of entries beyond what the record says', function () {
@@ -1617,6 +1830,44 @@ describe(__filename, function () {
           `expected a limit error, got ${err && err.message}`);
       assert.match(err.message, /entries/);
       assert.ok(elapsed < 2000, `refusal took ${elapsed}ms`);
+    });
+  });
+
+  describe('the conversion worker under the tsx loader', function () {
+    // The worker is a .ts file and inherits the launch options of the server,
+    // which run everything through tsx (`--import tsx` in bin/cleanRun.sh). A
+    // child process started that way has to be able to load the module and
+    // convert a document, worker thread included.
+    it('converts a fixture document in a child process', async function () {
+      const srcDir = path.join(__dirname, '..', '..', '..');
+      const script = [
+        'const fs = require("fs");',
+        'const {docxBufferToHtml} = ' +
+            `require(${JSON.stringify(path.join(srcDir, 'node', 'utils', 'ImportDocxNative.ts'))});`,
+        `const buf = fs.readFileSync(${JSON.stringify(path.join(__dirname, 'fixtures', 'sample.docx'))});`,
+        'docxBufferToHtml(buf).then((html) => {',
+        '  console.log("HTML_LENGTH=" + String(html.length));',
+        '}, (err) => {',
+        '  console.error(String(err && err.message));',
+        '  process.exit(1);',
+        '});',
+      ].join('\n');
+      const child = spawn(process.execPath, ['--import', 'tsx', '-e', script],
+          {cwd: srcDir, stdio: ['ignore', 'pipe', 'pipe']});
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+      const code: any = await new Promise((resolve) => child.on('exit', resolve));
+      assert.strictEqual(code, 0, `child process failed: ${stderr.slice(-500)}`);
+      // The server's logger writes to the same stream, so the marker is looked
+      // for inside the lines rather than at their start.
+      const MARKER = 'HTML_LENGTH=';
+      const line = stdout.split('\n').find((l) => l.includes(MARKER));
+      const length = Number(line
+          ? line.slice(line.indexOf(MARKER) + MARKER.length) : NaN);
+      assert.ok(Number.isFinite(length) && length > 0,
+          `no HTML length reported: ${JSON.stringify(stdout)}`);
     });
   });
 
