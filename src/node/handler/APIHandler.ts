@@ -191,11 +191,14 @@ exports.handle = async function (apiVersion: string, functionName: string, field
     }
     fields.apikey = fields.apikey || fields.api_key || fields.authorization;
     // Constant-time compare — see crypto.timingSafeEqual docs.
-    const provided = Buffer.from(String(fields.apikey ?? ''), 'utf8');
     const want = Buffer.from(expected.trim(), 'utf8');
-    const ok = provided.length === want.length &&
-        crypto.timingSafeEqual(provided, want);
-    if (!ok) {
+    const isKey = (value: unknown) => {
+      const provided = Buffer.from(String(value ?? ''), 'utf8');
+      return provided.length === want.length && crypto.timingSafeEqual(provided, want);
+    };
+    // The OpenAPI documents also announce an `apikey` header. Check it on its own: a proxy may use
+    // that header, or `authorization`, for credentials of its own.
+    if (!isKey(fields.apikey) && !isKey(req.headers.apikey)) {
       throw new createHTTPError.Unauthorized('no or wrong API Key');
     }
   } else {
