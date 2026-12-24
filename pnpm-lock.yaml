@@ -466,8 +466,8 @@ importers:
         specifier: ^10.6.11
         version: 10.6.11
       oidc-provider:
-        specifier: 9.16.2
-        version: 9.16.2(supports-color@8.1.1)
+        specifier: 9.16.3
+        version: 9.16.3(supports-color@8.1.1)
       openapi-backend:
         specifier: ^5.26.1
         version: 5.26.1(@types/json-schema@7.0.15)
@@ -4539,8 +4539,8 @@ packages:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
 
-  oidc-provider@9.16.2:
-    resolution: {integrity: sha512-u7xTx6ZcnuuGm3DfqVtVSggqk7NZ2ZDf8M5Yi+vp91Dwik9CjtJ1Ow0QmIpD4nA3MI+H7CGVr3Ez0do8AA2Oaw==}
+  oidc-provider@9.16.3:
+    resolution: {integrity: sha512-5Qps3HsU4Nn42BED8JCA4aovHvN0pl5s/+F4dOUzuCmBnvCBq648pKAauHs2Fy4+vNqjrmH2b4Z7QtE54g//KA==}
 
   on-finished@2.4.1:
     resolution: {integrity: sha512-oVlzkg3ENAhCk2zdv7IJwd/QUD4z2RxRwpkcGY8psCVcCYZNq4wYnVWALHM+brtuJjePWiYF/ClmuDr8Ch5+kg==}
@@ -9951,7 +9951,7 @@ snapshots:
 
   obug@3.0.0: {}
 
-  oidc-provider@9.16.2(supports-color@8.1.1):
+  oidc-provider@9.16.3(supports-color@8.1.1):
     dependencies:
       debug: 4.4.3(supports-color@8.1.1)
       jose: 6.3.1
