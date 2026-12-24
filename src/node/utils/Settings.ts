@@ -1325,6 +1325,25 @@ const lookupEnvironmentVariables = (obj: MapArrayType<any>) => {
     return applyEnvVariableOverrides(obj);
 };
 
+const isSettingsObject = (value: any) =>
+    value != null && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * Copies `overrides` onto `target`. Nested objects are merged, so an override
+ * only replaces its own value and not the settings next to it.
+ */
+const mergeOverrides = (
+    target: MapArrayType<any>, overrides: MapArrayType<any>): MapArrayType<any> => {
+    for (const [key, value] of Object.entries(overrides)) {
+        if (isSettingsObject(value) && isSettingsObject(target[key])) {
+            mergeOverrides(target[key], value);
+        } else {
+            target[key] = value;
+        }
+    }
+    return target;
+};
+
 /**
  * Applies the `EP__<path>` environment variable overrides onto `obj`.
  *
@@ -1352,7 +1371,7 @@ const applyEnvVariableOverrides = (obj: MapArrayType<any>): MapArrayType<any> =>
         root.addChild(key.split("__"), value!)
     })
 
-    return Object.assign(obj, root.collectFromLeafsUpwards());
+    return mergeOverrides(obj, root.collectFromLeafsUpwards());
 };
 
 
