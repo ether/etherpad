@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import {promises as fs} from 'fs';
 import path from 'path';
 import settings from '../utils/Settings';
+import {MAX_CONCURRENT_DOCX_IMPORTS} from '../utils/ImportDocxLimits';
 const {Formidable, errors: formidableErrors} = require('formidable');
 import {drainRequest, guardPartHandling} from '../utils/multipartForm';
 import os from 'os';
@@ -161,13 +162,33 @@ const tmpDirectory = os.tmpdir();
 // together. Imports of other formats are not affected.
 let nativeDocxQueue: Promise<void> = Promise.resolve();
 
+let nativeDocxWaiting = 0;
+
 /**
  * Runs `task` after whatever came before it, so only one runs at a time. The
  * queue moves on whatever the outcome, so one failing import cannot hold up
- * the ones behind it.
+ * the ones behind it. An import arriving when `MAX_CONCURRENT_DOCX_IMPORTS` are
+ * already running or waiting is refused at once.
  */
 const runOneAtATime = <T>(task: () => Promise<T>): Promise<T> => {
-  const result = nativeDocxQueue.then(task);
+  if (nativeDocxWaiting >= MAX_CONCURRENT_DOCX_IMPORTS) {
+    logger.warn(`Native DOCX import refused: ${nativeDocxWaiting} conversions are ` +
+        `already running or waiting, limit is ${MAX_CONCURRENT_DOCX_IMPORTS}`);
+    throw new ImportError('convertFailed', 'too many docx imports at once');
+  }
+  nativeDocxWaiting++;
+  const release = () => {
+    nativeDocxWaiting--;
+  };
+  const result = nativeDocxQueue.then(task).then(
+      (value: T) => {
+        release();
+        return value;
+      },
+      (err: any) => {
+        release();
+        throw err;
+      });
   nativeDocxQueue = result.then(() => undefined, () => undefined);
   return result;
 };

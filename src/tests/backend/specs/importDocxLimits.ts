@@ -6,8 +6,9 @@
  * A .docx is a zip whose XML compresses extremely well, so the compressed
  * upload size says little about what gets expanded in memory. These specs
  * cover the limits on the uncompressed contents (total and word/document.xml)
- * and on the paragraph count, the linear alignment scan, and that the limits
- * are read from settings at import time.
+ * and on the paragraph count, the linear alignment scan, the conversion worker
+ * (its heap and its time limit) and that the limits are read from settings at
+ * import time.
  */
 
 import path from 'path';
@@ -27,6 +28,9 @@ describe(__filename, function () {
   let DocxLimitError: any;
   let MAX_DOCX_PARAGRAPHS: number;
   let MAX_DOCX_ZIP_ENTRIES: number;
+  let MAX_DOCX_IMAGE_BYTES: number;
+  let MAX_CONCURRENT_DOCX_IMPORTS: number;
+  let DEFAULT_DOCX_LIMITS: Record<string, number>;
 
   // Minimal but valid package: content types, the officeDocument
   // relationship and a document.xml built from the given body.
@@ -110,12 +114,18 @@ describe(__filename, function () {
     settingsBackup.importMaxDocumentXmlSize = settings.importMaxDocumentXmlSize;
     settingsBackup.importMaxDocxTextLength = settings.importMaxDocxTextLength;
     settingsBackup.importMaxDocxXmlTags = settings.importMaxDocxXmlTags;
+    settingsBackup.importMaxDocxConversionTime = settings.importMaxDocxConversionTime;
+    settingsBackup.importMaxDocxConversionMemory = settings.importMaxDocxConversionMemory;
     settings.soffice = null;
     const mod = require('../../../node/utils/ImportDocxNative');
+    const limits = require('../../../node/utils/ImportDocxLimits');
     docxBufferToHtml = mod.docxBufferToHtml;
     DocxLimitError = mod.DocxLimitError;
     MAX_DOCX_PARAGRAPHS = mod.MAX_DOCX_PARAGRAPHS;
     MAX_DOCX_ZIP_ENTRIES = mod.MAX_DOCX_ZIP_ENTRIES;
+    MAX_DOCX_IMAGE_BYTES = mod.MAX_DOCX_IMAGE_BYTES;
+    MAX_CONCURRENT_DOCX_IMPORTS = limits.MAX_CONCURRENT_DOCX_IMPORTS;
+    DEFAULT_DOCX_LIMITS = limits.DEFAULT_DOCX_LIMITS;
   });
 
   after(function () {
@@ -874,7 +884,9 @@ describe(__filename, function () {
         const elapsed = Date.now() - started;
         assert.ok(err instanceof DocxLimitError,
             `expected a limit error, got ${err && err.message}`);
-        assert.match(err.message, /characters of HTML/);
+        // The repeated target is seen in the parsed document, before any HTML
+        // is built.
+        assert.match(err.message, /attribute values/);
         assert.ok(elapsed < 2000, `refusal took ${elapsed}ms`);
       } finally {
         settings.importMaxUncompressedSize = settingsBackup.importMaxUncompressedSize;
@@ -882,45 +894,79 @@ describe(__filename, function () {
     });
   });
 
-  describe('one conversion at a time', function () {
-    // The conversion holds the whole expanded document in memory, so several
-    // imports running together would multiply that memory.
-    it('runs native docx conversions one at a time', async function () {
-      const mammoth = require('mammoth');
-      const original = mammoth.convertToHtml;
-      let running = 0;
-      let peak = 0;
-      mammoth.convertToHtml = async (...args: any[]) => {
-        running++;
-        if (running > peak) peak = running;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        try {
-          return await original.apply(mammoth, args);
-        } finally {
-          running--;
-        }
-      };
-      const files: string[] = [];
+  describe('bounded number of concurrent conversions', function () {
+    // The conversion holds the whole expanded document in memory, so the
+    // imports run one at a time and no more than
+    // MAX_CONCURRENT_DOCX_IMPORTS of them may be running or waiting: each one
+    // holds the queue while its conversion runs.
+    // A document with enough paragraphs that one conversion takes a measurable
+    // amount of time.
+    const HEAVY_BODY = Array.from({length: 30000},
+        () => `<w:p><w:r><w:t xml:space="preserve">${'hello world '.repeat(3)}` +
+            '</w:t></w:r></w:p>').join('');
+
+    it('refuses an import beyond the bound and lets the others through',
+        async function () {
+          const buf = await buildDocx(HEAVY_BODY);
+          assert.ok(buf.length < 64 * 1024, `upload unexpectedly large: ${buf.length}`);
+          // How long one conversion takes on its own, as the reference for the
+          // check below.
+          const singlePad = 'testDocxDocxQueueSingle';
+          await seedPad(singlePad, 'KEEPME\n');
+          const singleFile = await writeTmp(buf);
+          let singleMs = 0;
+          try {
+            const started = Date.now();
+            await agent.post(`/p/${singlePad}/import`).attach('file', singleFile).expect(200);
+            singleMs = Date.now() - started;
+          } finally {
+            await fs.unlink(singleFile).catch(() => undefined);
+          }
+          assert.ok(singleMs > 200, `conversion unexpectedly fast: ${singleMs}ms`);
+
+          const padIds = Array.from({length: MAX_CONCURRENT_DOCX_IMPORTS + 1},
+              (_unused, i) => `testDocxQueueBurst${i}`);
+          for (const padId of padIds) await seedPad(padId, 'KEEPME\n');
+          const files: string[] = [];
+          try {
+            for (let i = 0; i < padIds.length; i++) files.push(await writeTmp(buf));
+            const started = Date.now();
+            const results = await Promise.all(padIds.map((padId, i) =>
+                agent.post(`/p/${padId}/import`).attach('file', files[i])));
+            const elapsed = Date.now() - started;
+            const refused = results.filter((res: any) => res.body.message === 'convertFailed');
+            const accepted = results.filter((res: any) => res.body.code === 0);
+            assert.ok(refused.length >= 1,
+                `no import was refused: ${JSON.stringify(results.map((r: any) => r.body))}`);
+            assert.strictEqual(accepted.length, MAX_CONCURRENT_DOCX_IMPORTS,
+                `expected ${MAX_CONCURRENT_DOCX_IMPORTS} imports, got ${accepted.length}`);
+            // The accepted ones ran one after another, not together.
+            assert.ok(elapsed > 2 * singleMs,
+                `imports ran together (${elapsed}ms for ${accepted.length} of ${singleMs}ms)`);
+            // Every import that was not refused reached its pad.
+            for (const [i, res] of results.entries()) {
+              if (res.body.message === 'convertFailed') continue;
+              const pad = await padManager.getPad(padIds[i]);
+              assert.ok(pad.text().includes('hello world'),
+                  `missing content in ${padIds[i]}: ${JSON.stringify(res.body)}`);
+            }
+          } finally {
+            for (const file of files) await fs.unlink(file).catch(() => undefined);
+          }
+        });
+
+    it('imports again once the burst is over', async function () {
+      // The counter is back to zero: a normal import still goes through.
+      const padId = 'testDocxQueueAfterBurst';
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(await buildDocx(paragraph('After the burst')));
       try {
-        const padIds = ['testDocxSerialA', 'testDocxSerialB'];
-        for (const [i, padId] of padIds.entries()) {
-          await seedPad(padId, 'KEEPME\n');
-          files.push(await writeTmp(await buildDocx(paragraph(`Serial ${i}`))));
-        }
-        const results = await Promise.all(padIds.map((padId) =>
-            agent.post(`/p/${padId}/import`).attach('file', files[padIds.indexOf(padId)])));
-        for (const res of results) {
-          assert.strictEqual(res.status, 200, JSON.stringify(res.body));
-          assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
-        }
-        assert.strictEqual(peak, 1, `conversions overlapped (peak ${peak})`);
-        for (const [i, padId] of padIds.entries()) {
-          const pad = await padManager.getPad(padId);
-          assert.ok(pad.text().includes(`Serial ${i}`), `missing content in ${padId}`);
-        }
+        const res = await agent.post(`/p/${padId}/import`).attach('file', file).expect(200);
+        assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
+        const pad = await padManager.getPad(padId);
+        assert.ok(pad.text().includes('After the burst'), `pad text: ${pad.text()}`);
       } finally {
-        mammoth.convertToHtml = original;
-        for (const file of files) await fs.unlink(file).catch(() => undefined);
+        await fs.unlink(file).catch(() => undefined);
       }
     });
 
@@ -1086,6 +1132,509 @@ describe(__filename, function () {
         assert.match(err.message, /we\\nird\\nname\.bin/);
       } finally {
         settings.importMaxUncompressedSize = settingsBackup.importMaxUncompressedSize;
+      }
+    });
+  });
+  describe('conversion worker limits', function () {
+    // The conversion runs in its own thread, so neither its heap nor its run
+    // time may grow without bound: a document that does not fit is refused and
+    // the server keeps answering.
+    const HEAVY_BODY = Array.from({length: 30000},
+        () => `<w:p><w:r><w:t xml:space="preserve">${'hello world '.repeat(3)}` +
+            '</w:t></w:r></w:p>').join('');
+
+    it('refuses a conversion that does not fit in the worker heap', async function () {
+      settings.importMaxDocxConversionMemory = 16;
+      const buf = await buildDocx(HEAVY_BODY);
+      const padId = 'testDocxWorkerHeap';
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(buf);
+      try {
+        const started = Date.now();
+        const res = await agent.post(`/p/${padId}/import`).attach('file', file);
+        const elapsed = Date.now() - started;
+        assert.strictEqual(res.status, 400, `expected 400, got ${res.status}`);
+        assert.strictEqual(res.body.message, 'maxFileSize');
+        assert.ok(elapsed < 10000, `refusal took ${elapsed}ms`);
+        const pad = await padManager.getPad(padId);
+        assert.strictEqual(pad.text(), 'KEEPME\n', `pad was modified: ${pad.text()}`);
+        // The server answers the next request right away ...
+        await agent.get(`/p/${padId}`).expect(200);
+      } finally {
+        await fs.unlink(file).catch(() => undefined);
+      }
+      // ... and a normal import works again once the setting is restored.
+      settings.importMaxDocxConversionMemory = settingsBackup.importMaxDocxConversionMemory;
+      const okFile = await writeTmp(await buildDocx(paragraph('Fits again')));
+      try {
+        const ok = await agent.post(`/p/${padId}/import`).attach('file', okFile).expect(200);
+        assert.strictEqual(ok.body.code, 0, JSON.stringify(ok.body));
+        const pad = await padManager.getPad(padId);
+        assert.ok(pad.text().includes('Fits again'), `pad text: ${pad.text()}`);
+      } finally {
+        await fs.unlink(okFile).catch(() => undefined);
+      }
+    });
+
+    it('honours the worker heap setting at runtime', async function () {
+      const buf = await buildDocx(HEAVY_BODY);
+      let err: any = null;
+      settings.importMaxDocxConversionMemory = 16;
+      try {
+        await docxBufferToHtml(buf);
+      } catch (e: any) {
+        err = e;
+      }
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      assert.match(err.message, /memory/);
+      settings.importMaxDocxConversionMemory = settingsBackup.importMaxDocxConversionMemory;
+      const html = await docxBufferToHtml(buf);
+      assert.ok(html.includes('hello world'), html.slice(0, 200));
+    });
+
+    it('refuses a conversion that passes the time limit', async function () {
+      const buf = await buildDocx(HEAVY_BODY);
+      settings.importMaxDocxConversionTime = 1;
+      let err: any = null;
+      try {
+        await docxBufferToHtml(buf);
+      } catch (e: any) {
+        err = e;
+      }
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      assert.match(err.message, /time limit/);
+      settings.importMaxDocxConversionTime = settingsBackup.importMaxDocxConversionTime;
+      const html = await docxBufferToHtml(buf);
+      assert.ok(html.includes('hello world'), html.slice(0, 200));
+    });
+
+    it('refuses over HTTP when the time limit is passed', async function () {
+      const buf = await buildDocx(HEAVY_BODY);
+      const padId = 'testDocxWorkerTime';
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(buf);
+      settings.importMaxDocxConversionTime = 1;
+      try {
+        const res = await agent.post(`/p/${padId}/import`).attach('file', file);
+        assert.strictEqual(res.status, 400, `expected 400, got ${res.status}`);
+        assert.strictEqual(res.body.message, 'maxFileSize');
+        const pad = await padManager.getPad(padId);
+        assert.strictEqual(pad.text(), 'KEEPME\n', `pad was modified: ${pad.text()}`);
+      } finally {
+        settings.importMaxDocxConversionTime = settingsBackup.importMaxDocxConversionTime;
+        await fs.unlink(file).catch(() => undefined);
+      }
+      const okFile = await writeTmp(await buildDocx(paragraph('Within the limit')));
+      try {
+        const ok = await agent.post(`/p/${padId}/import`).attach('file', okFile).expect(200);
+        assert.strictEqual(ok.body.code, 0, JSON.stringify(ok.body));
+      } finally {
+        await fs.unlink(okFile).catch(() => undefined);
+      }
+    });
+  });
+
+  describe('style map carried in the package', function () {
+    // mammoth reads a style map out of the `mammoth/style-map` entry of a
+    // package by default and applies it to the document; the conversion leaves
+    // it out, so what a package carries there changes nothing. The mapping is
+    // a valid one (nesting is written with ' > '), so mammoth does apply it
+    // when the entry is read.
+    const STYLE_MAP = 'p => em:fresh > span:fresh';
+
+    const buildWithStyleMap = async (withEntry: boolean): Promise<Buffer> => {
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', RELS);
+      if (withEntry) zip.file('mammoth/style-map', STYLE_MAP);
+      zip.file('word/document.xml', documentXml(
+          paragraph('Styled line', 'center') + paragraph('Another line')));
+      return zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+    };
+
+    it('ignores the style map a package carries', async function () {
+      const withEntry = await docxBufferToHtml(await buildWithStyleMap(true));
+      const without = await docxBufferToHtml(await buildWithStyleMap(false));
+      assert.strictEqual(withEntry, without);
+      assert.ok(!/<em|<span/.test(withEntry), `style map applied: ${withEntry}`);
+      assert.match(withEntry, /Styled line/, withEntry);
+    });
+  });
+
+  describe('element names outside ASCII', function () {
+    // An XML name may start with a character outside ASCII, so an element
+    // start is counted for every '<' that does not open a closing tag, a
+    // declaration or a processing instruction.
+    const TAG_LIMIT = 2000;
+
+    it('counts elements whose name starts outside ASCII', async function () {
+      settings.importMaxDocxXmlTags = TAG_LIMIT;
+      try {
+        const body = `<w:p>${'<\u00e9/>'.repeat(5000)}</w:p>`;
+        const buf = await buildDocx(body);
+        assert.ok(buf.length < 10 * 1024, `upload unexpectedly large: ${buf.length}`);
+        let err: any = null;
+        try {
+          await docxBufferToHtml(buf);
+        } catch (e: any) {
+          err = e;
+        }
+        assert.ok(err instanceof DocxLimitError,
+            `expected a limit error, got ${err && err.message}`);
+        assert.match(err.message, /XML elements/);
+      } finally {
+        settings.importMaxDocxXmlTags = settingsBackup.importMaxDocxXmlTags;
+      }
+    });
+
+    it('does not count the bytes of a part that is not XML', async function () {
+      settings.importMaxDocxXmlTags = 100;
+      try {
+        // Two hundred thousand bytes of one repeated byte: no '<' at all, so
+        // nothing is counted towards the element limit.
+        const zip = new JSZip();
+        zip.file('[Content_Types].xml', CONTENT_TYPES);
+        zip.file('_rels/.rels', RELS);
+        zip.file('word/media/image1.bin', Buffer.alloc(200000, 0x41));
+        zip.file('word/document.xml', documentXml(paragraph('Binary part alongside')));
+        const buf = await zip.generateAsync({
+          type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+        });
+        const html = await docxBufferToHtml(buf);
+        assert.match(html, /Binary part alongside/, html);
+      } finally {
+        settings.importMaxDocxXmlTags = settingsBackup.importMaxDocxXmlTags;
+      }
+    });
+  });
+
+  describe('note references as mammoth reads them', function () {
+    // A footnote or endnote referenced more than once is converted again for
+    // every reference, so the output grows without the package growing. The
+    // check runs on what mammoth parsed, not on the raw text of the part: the
+    // same reference can be written in many ways.
+    const WNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const OFFICE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/' +
+        'relationships/officeDocument';
+
+    const footnotesPart = (ids: string[]): string =>
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+        `<w:footnotes xmlns:w="${WNS}">` +
+        ids.map((id) => `<w:footnote w:id="${id}"><w:p><w:r><w:t>Note text</w:t></w:r>` +
+            '</w:p></w:footnote>').join('') +
+        '</w:footnotes>';
+
+    const buildNotePackage = async (body: string, rootRels: string,
+        extra: Record<string, string> = {}): Promise<Buffer> => {
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', rootRels);
+      zip.file('word/footnotes.xml', footnotesPart(['1']));
+      zip.file('word/document.xml', body);
+      for (const name of Object.keys(extra)) zip.file(name, extra[name]);
+      return zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+    };
+
+    const singleTargetRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        `<Relationship Id="rId1" Type="${OFFICE_REL}" Target="word/document.xml"/>` +
+        '</Relationships>';
+
+    const refuses = async (buf: Buffer, pattern: RegExp): Promise<void> => {
+      let err: any = null;
+      try {
+        await docxBufferToHtml(buf);
+      } catch (e: any) {
+        err = e;
+      }
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      assert.match(err.message, pattern);
+    };
+
+    it('refuses a duplicate reference behind a relationship to a missing part',
+        async function () {
+          // The first officeDocument relationship names a part that is not in
+          // the package; the second one is the document mammoth reads.
+          const rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' +
+              'relationships">' +
+              `<Relationship Id="rId1" Type="${OFFICE_REL}" Target="nope.xml"/>` +
+              `<Relationship Id="rId2" Type="${OFFICE_REL}" Target="word/d.xml"/>` +
+              '</Relationships>';
+          const body = documentXml('<w:p><w:r><w:t>t</w:t></w:r>' +
+              '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>'.repeat(2));
+          const zip = new JSZip();
+          zip.file('[Content_Types].xml', CONTENT_TYPES);
+          zip.file('_rels/.rels', rels);
+          zip.file('word/footnotes.xml', footnotesPart(['1']));
+          zip.file('word/d.xml', body);
+          const buf = await zip.generateAsync({
+            type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+          });
+          await refuses(buf, /more than once/);
+        });
+
+    it('refuses a reference written under another prefix of the same namespace',
+        async function () {
+          const ref = '<w:p><w:r><x:footnoteReference x:id="1"/></w:r></w:p>';
+          const body = documentXml(ref + ref)
+              .replace('<w:document ', `<w:document xmlns:x="${WNS}" `);
+          await refuses(await buildNotePackage(body, singleTargetRels), /more than once/);
+        });
+
+    it('refuses the same id written as a character reference', async function () {
+      const body = documentXml('<w:p><w:r><w:t>t</w:t></w:r>' +
+          '<w:r><w:footnoteReference w:id="1"/></w:r></w:p>' +
+          '<w:p><w:r><w:t>t</w:t></w:r>' +
+          '<w:r><w:footnoteReference w:id="&#49;"/></w:r></w:p>');
+      await refuses(await buildNotePackage(body, singleTargetRels), /more than once/);
+    });
+
+    it('refuses a duplicate behind an attribute that only looks like the id',
+        async function () {
+          const body = documentXml('<w:p><w:r><w:t>t</w:t></w:r>' +
+              '<w:r><w:footnoteReference a-w:id="7" w:id="1"/></w:r></w:p>' +
+              '<w:p><w:r><w:t>t</w:t></w:r>' +
+              '<w:r><w:footnoteReference a-w:id="8" w:id="1"/></w:r></w:p>');
+          await refuses(await buildNotePackage(body, singleTargetRels), /more than once/);
+        });
+
+    it('imports a document whose duplicate sits in the branch mammoth does not read',
+        async function () {
+          // mc:AlternateContent: mammoth keeps the mc:Fallback branch, which
+          // holds the reference once.
+          const MCNS = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+          const body = documentXml(`<w:p>${
+              `<mc:AlternateContent xmlns:mc="${MCNS}">` +
+              '<mc:Choice Requires="w16du">' +
+              '<w:r><w:footnoteReference w:id="1"/></w:r>' +
+              '<w:r><w:footnoteReference w:id="1"/></w:r>' +
+              '</mc:Choice><mc:Fallback>' +
+              '<w:r><w:footnoteReference w:id="1"/></w:r>' +
+              '</mc:Fallback></mc:AlternateContent>'}</w:p>`);
+          const html = await docxBufferToHtml(await buildNotePackage(body, singleTargetRels));
+          assert.match(html, /Note text/, html);
+        });
+  });
+
+  describe('bytes of images read during one conversion', function () {
+    // Every reference to an image reads it again, so the bytes read are
+    // bounded separately from the size of the package: one image that does not
+    // fit has to be refused even when the package itself is small.
+    const RELNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+    const buildImageDocx = async (references: number, imageBytes: number): Promise<Buffer> => {
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', RELS);
+      zip.file('word/_rels/document.xml.rels',
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+          '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' +
+          'relationships">' +
+          `<Relationship Id="rIdImg" Type="${RELNS}/image" Target="media/image1.png"/>` +
+          '</Relationships>');
+      // One repeated byte: the image compresses to almost nothing.
+      zip.file('word/media/image1.png', Buffer.alloc(imageBytes, 0x41));
+      const shape = '<w:p><w:r><w:pict><v:shape><v:imagedata r:id="rIdImg"/>' +
+          '</v:shape></w:pict></w:r></w:p>';
+      zip.file('word/document.xml',
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' +
+          ` xmlns:r="${RELNS}" xmlns:v="urn:schemas-microsoft-com:vml">` +
+          `<w:body>${shape.repeat(references)}</w:body></w:document>`);
+      return zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+    };
+
+    it('refuses once the bytes read across the references pass the image budget',
+        async function () {
+          // With the defaults the budget is the smaller of the image budget and
+          // the size of the package; 40 reads of 1 MB pass both.
+          assert.ok(MAX_DOCX_IMAGE_BYTES <= DEFAULT_DOCX_LIMITS.importMaxUncompressedSize);
+          const buf = await buildImageDocx(40, 1024 * 1024);
+          assert.ok(buf.length < 10 * 1024, `upload unexpectedly large: ${buf.length}`);
+          const started = Date.now();
+          let err: any = null;
+          try {
+            await docxBufferToHtml(buf);
+          } catch (e: any) {
+            err = e;
+          }
+          const elapsed = Date.now() - started;
+          assert.ok(err instanceof DocxLimitError,
+              `expected a limit error, got ${err && err.message}`);
+          assert.match(err.message, /bytes of images/);
+          // Nothing more is read once the budget is gone, so the remaining
+          // references cost nothing.
+          assert.ok(elapsed < 15000, `refusal took ${elapsed}ms`);
+        });
+
+    it('reads no further image once the budget is gone', async function () {
+      // The budget is the smaller of MAX_DOCX_IMAGE_BYTES and the size of the
+      // package, so lowering the package size lowers the budget as well. One
+      // image of about 1 MiB referenced many times keeps the upload small while
+      // every reference would read and base64-encode the image again; only the
+      // reads up to the budget may happen. Each reference holds six element
+      // start tags, well under the element limit, so nothing else refuses it.
+      settings.importMaxUncompressedSize = 2 * 1024 * 1024;
+      try {
+        const buf = await buildImageDocx(6000, 1024 * 1024);
+        assert.ok(buf.length < 10 * 1024, `upload unexpectedly large: ${buf.length}`);
+        const started = Date.now();
+        let err: any = null;
+        try {
+          await docxBufferToHtml(buf);
+        } catch (e: any) {
+          err = e;
+        }
+        const elapsed = Date.now() - started;
+        assert.ok(err instanceof DocxLimitError,
+            `expected a limit error, got ${err && err.message}`);
+        assert.match(err.message, /bytes of images/);
+        // Reading and encoding one more image per remaining reference takes far
+        // longer than this.
+        assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
+      } finally {
+        settings.importMaxUncompressedSize = settingsBackup.importMaxUncompressedSize;
+      }
+    });
+
+    it('imports a document holding images within the image budget', async function () {
+      const buf = await buildImageDocx(2, 1024 * 1024);
+      const html = await docxBufferToHtml(buf);
+      assert.match(html, /data:image\/png;base64,/);
+    });
+  });
+
+  describe('attribute values repeated in the output', function () {
+    // A hyperlink target is copied into the output once per reference, so the
+    // sum is bounded before the HTML is built.
+    const RELNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+    it('refuses long targets repeated past the limit before building the HTML',
+        async function () {
+          const target = 'a'.repeat(2000000);
+          const zip = new JSZip();
+          zip.file('[Content_Types].xml', CONTENT_TYPES);
+          zip.file('_rels/.rels', RELS);
+          zip.file('word/_rels/document.xml.rels',
+              '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/' +
+              'relationships">' +
+              `<Relationship Id="rIdLink" Type="${RELNS}/hyperlink" Target="${target}"` +
+              ' TargetMode="External"/></Relationships>');
+          const link = '<w:p><w:hyperlink r:id="rIdLink"><w:r><w:t>link</w:t></w:r>' +
+              '</w:hyperlink></w:p>';
+          zip.file('word/document.xml',
+              '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+              '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' +
+              ` xmlns:r="${RELNS}"><w:body>${link.repeat(60)}</w:body></w:document>`);
+          const buf = await zip.generateAsync({
+            type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+          });
+          assert.ok(buf.length < 64 * 1024, `upload unexpectedly large: ${buf.length}`);
+          const started = Date.now();
+          let err: any = null;
+          try {
+            await docxBufferToHtml(buf);
+          } catch (e: any) {
+            err = e;
+          }
+          const elapsed = Date.now() - started;
+          assert.ok(err instanceof DocxLimitError,
+              `expected a limit error, got ${err && err.message}`);
+          assert.match(err.message, /attribute values/);
+          // Building the HTML would have taken far longer than this.
+          assert.ok(elapsed < 5000, `refusal took ${elapsed}ms`);
+        });
+  });
+
+  describe('number of entries beyond what the record says', function () {
+    // The count comes from the central directory records themselves: the field
+    // in the end-of-central-directory record is written by whoever made the
+    // file and is not used.
+    const patchEocdCounts = (buf: Buffer, value: number): Buffer => {
+      const out = Buffer.from(buf);
+      const sig = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
+      const off = out.lastIndexOf(sig);
+      assert.ok(off >= 0, 'no end of central directory record found');
+      out.writeUInt16LE(value, off + 8);
+      out.writeUInt16LE(value, off + 10);
+      return out;
+    };
+
+    const manyEntriesZip = async (): Promise<Buffer> => {
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', CONTENT_TYPES);
+      zip.file('_rels/.rels', RELS);
+      zip.file('word/document.xml', documentXml(paragraph('x')));
+      for (let i = 0; i <= MAX_DOCX_ZIP_ENTRIES; i++) zip.file(`word/media/e${i}.bin`, 'q');
+      return zip.generateAsync({
+        type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: {level: 9},
+      });
+    };
+
+    it('refuses a package whose record claims fewer entries than it holds',
+        async function () {
+      const buf = patchEocdCounts(await manyEntriesZip(), 1);
+      const started = Date.now();
+      let err: any = null;
+      try {
+        await docxBufferToHtml(buf);
+      } catch (e: any) {
+        err = e;
+      }
+      const elapsed = Date.now() - started;
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      assert.match(err.message, /entries/);
+      assert.ok(elapsed < 2000, `refusal took ${elapsed}ms`);
+    });
+
+    it('refuses the same package with trailing data behind the record',
+        async function () {
+      // Trailing data moves the record away from the end of the file; the
+      // records are counted over the whole buffer either way.
+      const buf = Buffer.concat([await manyEntriesZip(), Buffer.alloc(70000, 0x5a)]);
+      const patched = patchEocdCounts(buf, 1);
+      const started = Date.now();
+      let err: any = null;
+      try {
+        await docxBufferToHtml(patched);
+      } catch (e: any) {
+        err = e;
+      }
+      const elapsed = Date.now() - started;
+      assert.ok(err instanceof DocxLimitError,
+          `expected a limit error, got ${err && err.message}`);
+      assert.match(err.message, /entries/);
+      assert.ok(elapsed < 2000, `refusal took ${elapsed}ms`);
+    });
+  });
+
+  describe('the defaults of Settings.ts', function () {
+    it('takes every docx limit from the shared defaults', async function () {
+      // The two files must not drift apart: Settings.ts reads each of these
+      // limits out of the same object the conversion falls back to. Reading the
+      // source cannot be fooled by a setting changed at runtime.
+      const source = await fs.readFile(
+          path.join(__dirname, '..', '..', '..', 'node', 'utils', 'Settings.ts'), 'utf8');
+      const keys = Object.keys(DEFAULT_DOCX_LIMITS);
+      assert.ok(keys.length >= 6, `unexpected defaults: ${keys.join(', ')}`);
+      for (const key of keys) {
+        const value = DEFAULT_DOCX_LIMITS[key];
+        assert.ok(Number.isFinite(value) && value > 0,
+            `${key} default is not a positive number: ${value}`);
+        assert.ok(new RegExp(`${key}:\\s*DEFAULT_DOCX_LIMITS\\.${key}\\b`).test(source),
+            `Settings.ts does not take ${key} from the shared defaults`);
       }
     });
   });

@@ -433,6 +433,14 @@ For the editor container, you can also make it full width by adding `full-width-
 | maximum number of XML element start tags an imported .docx may hold across all of its parts (closing tags are not counted). Bounds the memory used by the conversion, which grows with the element count. The whole King James Bible as a .docx holds about 246 thousand. Lower it on servers with a small heap.
 | `300000`
 
+| `IMPORT_MAX_DOCX_CONVERSION_TIME`
+| wall-clock time limit of one native .docx conversion, in milliseconds. The conversion runs in its own thread; when it has not finished in this much time that thread is stopped and the import is refused. The whole King James Bible as a .docx converts in well under 10 seconds.
+| `30000`
+
+| `IMPORT_MAX_DOCX_CONVERSION_MEMORY`
+| heap limit, in megabytes, of the thread that converts an imported .docx. A document whose expansion does not fit is refused instead of using memory that the rest of the server needs. The whole King James Bible as a .docx converts within 256 MB.
+| `512`
+
 | `IMPORT_EXPORT_MAX_REQ_PER_IP`
 | maximum number of import/export calls per IP.
 | `10`

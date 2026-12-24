@@ -40,6 +40,7 @@ import log4js from 'log4js';
 import {createHash} from 'node:crypto';
 import randomString from './randomstring';
 import {parseSecurityContacts} from './securityContacts';
+import {DEFAULT_DOCX_LIMITS} from './ImportDocxLimits';
 const suppressDisableMsg = ' -- To suppress these warning messages change ' +
     'suppressErrorsInPadText to true in your settings.json\n';
 import _ from 'underscore';
@@ -371,6 +372,8 @@ export type SettingsType = {
   importMaxDocumentXmlSize: number,
   importMaxDocxTextLength: number,
   importMaxDocxXmlTags: number,
+  importMaxDocxConversionTime: number,
+  importMaxDocxConversionMemory: number,
   apiMaxBodySize: number,
   enableAdminUITests: boolean,
   lowerCasePadIds: boolean,
@@ -1029,7 +1032,7 @@ const settings: SettingsType = {
  * size still imports. The whole King James Bible as a .docx holds about
  * 8.3 MB of content, well under the default. Default is 50 MB.
  */
-  importMaxUncompressedSize: 50 * 1024 * 1024,
+  importMaxUncompressedSize: DEFAULT_DOCX_LIMITS.importMaxUncompressedSize,
   /*
  * The maximum size, in bytes, of the uncompressed word/document.xml of an
  * imported .docx, i.e. the document text itself, separately from the rest of
@@ -1037,7 +1040,7 @@ const settings: SettingsType = {
  * holds about 7.4 MB of document.xml, so it imports with the default.
  * Default is 9 MB.
  */
-  importMaxDocumentXmlSize: 9 * 1024 * 1024,
+  importMaxDocumentXmlSize: DEFAULT_DOCX_LIMITS.importMaxDocumentXmlSize,
   /*
  * The maximum number of characters of text an imported .docx may produce,
  * counted after conversion and before the pad content is built. The whole
@@ -1045,7 +1048,7 @@ const settings: SettingsType = {
  * imports with the default. Length is specified in characters. Default is
  * 5500000 characters.
  */
-  importMaxDocxTextLength: 5500000,
+  importMaxDocxTextLength: DEFAULT_DOCX_LIMITS.importMaxDocxTextLength,
   /*
  * The maximum number of XML element start tags an imported .docx may hold
  * across all of its parts (closing tags are not counted). The memory used by
@@ -1057,7 +1060,22 @@ const settings: SettingsType = {
  * A server started with a much smaller heap than Node's default (~2 GB) needs
  * lower values; on such a heap even a normal large document may not fit.
  */
-  importMaxDocxXmlTags: 300000,
+  importMaxDocxXmlTags: DEFAULT_DOCX_LIMITS.importMaxDocxXmlTags,
+  /*
+ * The wall-clock time limit of one native .docx conversion, in milliseconds.
+ * The conversion runs in a worker thread; when it has not finished in this
+ * much time the worker is stopped and the import is refused. The whole King
+ * James Bible as a .docx converts in well under 10 seconds. Default is 30000
+ * milliseconds.
+ */
+  importMaxDocxConversionTime: DEFAULT_DOCX_LIMITS.importMaxDocxConversionTime,
+  /*
+ * The heap limit, in megabytes, of the worker thread that converts an imported
+ * .docx. A document whose expansion does not fit is refused instead of taking
+ * memory from the rest of the server. The whole King James Bible as a .docx
+ * converts within 256 MB. Default is 512 MB.
+ */
+  importMaxDocxConversionMemory: DEFAULT_DOCX_LIMITS.importMaxDocxConversionMemory,
   /*
  * The maximum allowed size for a single form-encoded or multipart HTTP API
  * request body. Endpoints of the HTTP API read form fields only and never

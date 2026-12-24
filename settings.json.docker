@@ -900,6 +900,26 @@
   "importMaxDocxXmlTags": "${IMPORT_MAX_DOCX_XML_TAGS:300000}", // 300000
 
   /*
+   * The wall-clock time limit of one native .docx conversion, in milliseconds.
+   * The conversion runs in its own thread; when it has not finished in this
+   * much time that thread is stopped and the import is refused. The whole King
+   * James Bible as a .docx converts in well under 10 seconds.
+   *
+   * Time is specified in milliseconds. Default is 30000.
+   */
+  "importMaxDocxConversionTime": "${IMPORT_MAX_DOCX_CONVERSION_TIME:30000}", // 30000
+
+  /*
+   * The heap limit, in megabytes, of the thread that converts an imported
+   * .docx. A document whose expansion does not fit is refused instead of using
+   * memory that the rest of the server needs. The whole King James Bible as a
+   * .docx converts within 256 MB.
+   *
+   * Size is specified in megabytes. Default is 512.
+   */
+  "importMaxDocxConversionMemory": "${IMPORT_MAX_DOCX_CONVERSION_MEMORY:512}", // 512
+
+  /*
    * The maximum allowed size for a single form-encoded or multipart HTTP API
    * request body. These requests carry form fields only and never an upload,
    * so their size is bounded.
