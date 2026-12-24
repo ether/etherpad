@@ -12,6 +12,56 @@ const webaccess = require('../../../node/hooks/express/webaccess');
 const padMessageHandler = require('../../../node/handler/PadMessageHandler');
 import padutils from '../../../static/js/pad_utils';
 
+// A plugin installed on the server may send its own messages to a socket shortly after it joins (a
+// COLLABROOM CUSTOM message, for example). Waiting for "the next message" would then pick up that
+// unrelated message, so the helpers below wait for the first message that matches what the test is
+// about and ignore the others.
+const isDisconnect = (msg:any) => msg?.disconnect != null;
+const isJoinReply = (msg:any) => msg?.type === 'CLIENT_VARS' || msg?.accessStatus != null;
+const isAcceptCommit = (msg:any) =>
+    msg?.type === 'COLLABROOM' && msg?.data?.type === 'ACCEPT_COMMIT';
+const isDenialOrDisconnect = (msg:any) => msg?.accessStatus === 'deny' || isDisconnect(msg);
+
+// Resolves with the first message this socket receives that satisfies `pred`.
+const waitForMessage = async (socket:any, pred:(msg:any) => boolean, timeoutMs = 5000) =>
+    await new Promise<any>((resolve, reject) => {
+      const handler = (msg:any) => {
+        if (!pred(msg)) return;
+        clearTimeout(timer);
+        socket.off('message', handler);
+        resolve(msg);
+      };
+      const timer = setTimeout(() => {
+        socket.off('message', handler);
+        reject(new Error('timed out waiting for a matching message'));
+      }, timeoutMs);
+      socket.on('message', handler);
+    });
+
+// CLIENT_READY exchange for `padId`: the reply of interest is either CLIENT_VARS or an accessStatus.
+const handshake = async (socket:any, padId:string, token = padutils.generateAuthorToken()) => {
+  socket.emit('message', {
+    component: 'pad',
+    type: 'CLIENT_READY',
+    padId,
+    sessionID: null,
+    token,
+  });
+  return await waitForMessage(socket, isJoinReply);
+};
+
+// Waits for the acknowledgement of the edit that brings the pad to `wantRev`.
+const waitForAcceptCommit = async (socket:any, wantRev:number) => {
+  const msg = await waitForMessage(socket, isAcceptCommit);
+  assert.deepEqual(msg, {
+    type: 'COLLABROOM',
+    data: {
+      type: 'ACCEPT_COMMIT',
+      newRev: wantRev,
+    },
+  });
+};
+
 // A deny from the authorize hook must clear the grant that an earlier request stored in the
 // session for that pad, so that a later socket.io CLIENT_READY on the same session does not act on
 // a stale grant.
@@ -127,7 +177,7 @@ describe(__filename, function () {
         const res = await grantPad('pad', level);
         // Sanity check: while the grant is in place the pad is accessible over the socket.
         socket = await common.connect(res);
-        const clientVars = await common.handshake(socket, 'pad');
+        const clientVars = await handshake(socket, 'pad');
         assert.equal(clientVars.type, 'CLIENT_VARS');
         assert.equal(clientVars.data.readonly, level === 'readOnly');
         socket.close();
@@ -137,7 +187,7 @@ describe(__filename, function () {
         await agent.get('/p/pad').expect(401);
 
         socket = await common.connect(res);
-        assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+        assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
       });
     }
 
@@ -150,14 +200,14 @@ describe(__filename, function () {
       socket = await common.connect(res);
       // This must resolve with a denial rather than hang (an exception in the pad join handler
       // leaves the client without a reply).
-      assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+      assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
     });
 
     it('read-only ID: grant, deny via the read-only path, real pad grant is gone',
         async function () {
           const res = await grantPad('pad', 'create');
           socket = await common.connect(res);
-          const clientVars = await common.handshake(socket, 'pad');
+          const clientVars = await handshake(socket, 'pad');
           assert.equal(clientVars.type, 'CLIENT_VARS');
           socket.close();
           socket = null;
@@ -168,7 +218,7 @@ describe(__filename, function () {
           await agent.get(`/p/${readOnlyId}`).expect(401);
 
           socket = await common.connect(res);
-          assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+          assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
         });
 
     it('a deny for another pad does not clear the grant for this pad', async function () {
@@ -177,7 +227,7 @@ describe(__filename, function () {
       await agent.get('/p/padB').expect(401);
 
       socket = await common.connect(res);
-      assert.equal((await common.handshake(socket, 'padA')).type, 'CLIENT_VARS');
+      assert.equal((await handshake(socket, 'padA')).type, 'CLIENT_VARS');
     });
   });
 
@@ -215,14 +265,14 @@ describe(__filename, function () {
           answer = () => false;
           // No HTTP request: only the socket.io handshake and CLIENT_READY follow.
           socket = await common.connect(res);
-          assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+          assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
         });
 
     it("a 'readOnly' grant stays read-only for a new socket", async function () {
       await newPad('pad');
       const res = await grantPad('pad', 'readOnly');
       socket = await common.connect(res);
-      const clientVars = await common.handshake(socket, 'pad');
+      const clientVars = await handshake(socket, 'pad');
       assert.equal(clientVars.type, 'CLIENT_VARS');
       assert.equal(clientVars.data.readonly, true);
       await assert.rejects(sendChanges(socket, clientVars,
@@ -234,12 +284,12 @@ describe(__filename, function () {
       await newPad('pad');
       const res = await grantPad('pad', 'create');
       socket = await common.connect(res);
-      const clientVars = await common.handshake(socket, 'pad');
+      const clientVars = await handshake(socket, 'pad');
       assert.equal(clientVars.type, 'CLIENT_VARS');
       // Re-check on every message so the test does not have to wait for the interval.
       padMessageHandler.authzRecheckIntervalMs = 0;
       answer = () => false;
-      const msgP = common.waitForSocketEvent(socket, 'message');
+      const msgP = waitForMessage(socket, isDisconnect);
       // The server disconnects the socket, so the acknowledgement of this message may never
       // arrive; only its outcome matters here.
       const changesP = sendChanges(socket, clientVars,
@@ -253,11 +303,11 @@ describe(__filename, function () {
       await newPad('pad');
       const res = await grantPad('pad', 'create');
       socket = await common.connect(res);
-      const clientVars = await common.handshake(socket, 'pad');
+      const clientVars = await handshake(socket, 'pad');
       assert.equal(clientVars.type, 'CLIENT_VARS');
       padMessageHandler.authzRecheckIntervalMs = 0;
       answer = () => 'readOnly';
-      const msgP = common.waitForSocketEvent(socket, 'message');
+      const msgP = waitForMessage(socket, isDisconnect);
       // The server disconnects the socket, so the acknowledgement of this message may never
       // arrive; only its outcome matters here.
       const changesP = sendChanges(socket, clientVars,
@@ -274,12 +324,12 @@ describe(__filename, function () {
           // Long interval: after CLIENT_READY no further message may re-run the hook.
           padMessageHandler.authzRecheckIntervalMs = 60 * 60 * 1000;
           socket = await common.connect(res);
-          const clientVars = await common.handshake(socket, 'pad');
+          const clientVars = await handshake(socket, 'pad');
           assert.equal(clientVars.type, 'CLIENT_VARS');
           let rev:number = clientVars.data.collab_client_vars.rev;
           const callsAfterJoin = hookCalls;
           for (let i = 0; i < 10; i++) {
-            const msgP = common.waitForSocketEvent(socket, 'message');
+            const msgP = waitForMessage(socket, isAcceptCommit);
             // The changes below have a net effect only the first time; the server acknowledges
             // every one of them, which is what this test is about.
             await sendChanges(socket, clientVars, rev,
@@ -300,11 +350,11 @@ describe(__filename, function () {
           await newPad('pad');
           const res = await grantPad('pad', 'create');
           socket = await common.connect(res);
-          const clientVars = await common.handshake(socket, 'pad');
+          const clientVars = await handshake(socket, 'pad');
           assert.equal(clientVars.type, 'CLIENT_VARS');
           const callsAfterJoin = hookCalls;
           await Promise.all([
-            common.waitForAcceptCommit(socket, clientVars.data.collab_client_vars.rev + 1),
+            waitForAcceptCommit(socket, clientVars.data.collab_client_vars.rev + 1),
             sendChanges(socket, clientVars, clientVars.data.collab_client_vars.rev,
                 'Z:1>5*0+5$hello'),
           ]);
@@ -449,8 +499,8 @@ describe(`${__filename} (socket re-check)`, function () {
         .get(`/p/${padId}`).auth('userB', 'pw-b').expect(200);
     socket = await common.connect(resA);
     socketB = await common.connect(resB);
-    const clientVarsA = await common.handshake(socket, padId);
-    const clientVarsB = await common.handshake(socketB, padId);
+    const clientVarsA = await handshake(socket, padId);
+    const clientVarsB = await handshake(socketB, padId);
     assert.equal(clientVarsA.type, 'CLIENT_VARS');
     assert.equal(clientVarsB.type, 'CLIENT_VARS');
     return {clientVarsA, clientVarsB};
@@ -466,8 +516,8 @@ describe(`${__filename} (socket re-check)`, function () {
     const res = await agent.get('/p/padA').auth('user', 'user-password').expect(200);
     socket = await common.connect(res);
     // The refused pad is neither joined nor granted by the socket path.
-    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
-    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+    assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
+    assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
   });
 
   it('the hook is not called for a pad the session holds no grant for', async function () {
@@ -477,7 +527,7 @@ describe(`${__filename} (socket re-check)`, function () {
     const seen:MapArrayType<any> = [];
     recordingHook(seen);
     socket = await common.connect(res);
-    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+    assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
     assert.deepEqual(seen, []);
   });
 
@@ -490,7 +540,7 @@ describe(`${__filename} (socket re-check)`, function () {
     const res = await grantPad('pad', 'create');
     preAuthorizeResult = [false];
     socket = await common.connect(res);
-    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+    assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
   });
 
   it('a truthy preAuthorize result keeps the stored level on the socket path', async function () {
@@ -503,7 +553,7 @@ describe(`${__filename} (socket re-check)`, function () {
     // value other than true. The socket path must do the same: the stored level is kept, not raised.
     preAuthorizeResult = ['yes'];
     socket = await common.connect(res);
-    const clientVars = await common.handshake(socket, 'pad');
+    const clientVars = await handshake(socket, 'pad');
     assert.equal(clientVars.type, 'CLIENT_VARS');
     assert.equal(clientVars.data.readonly, true);
   });
@@ -519,7 +569,7 @@ describe(`${__filename} (socket re-check)`, function () {
     assert.equal(httpSeen.url, `/p/${padId}`);
     seen.length = 0;
     socket = await common.connect(res);
-    assert.equal((await common.handshake(socket, padId)).type, 'CLIENT_VARS');
+    assert.equal((await handshake(socket, padId)).type, 'CLIENT_VARS');
     const socketSeen = seen.find((entry:any) => entry.resource === `/p/${padId}`);
     assert.ok(socketSeen != null, `the hook was not asked about /p/${padId}: ${JSON.stringify(seen)}`);
     assert.deepEqual(socketSeen, httpSeen);
@@ -533,7 +583,7 @@ describe(`${__filename} (socket re-check)`, function () {
     recordingHook(seen);
     const res = await grantPad('pad', 'create');
     socket = await common.connect(res);
-    const clientVars = await common.handshake(socket, readOnlyId);
+    const clientVars = await handshake(socket, readOnlyId);
     assert.equal(clientVars.type, 'CLIENT_VARS');
     assert.equal(clientVars.data.readonly, true);
     const socketSeen = seen.find((entry:any) => entry.resource === `/p/${readOnlyId}`);
@@ -547,7 +597,7 @@ describe(`${__filename} (socket re-check)`, function () {
     const res = await grantPad('pad', 'create');
     answer = () => 'readOnly';
     socket = await common.connect(res);
-    const clientVars = await common.handshake(socket, 'pad');
+    const clientVars = await handshake(socket, 'pad');
     assert.equal(clientVars.type, 'CLIENT_VARS');
     assert.equal(clientVars.data.readonly, true);
     await assert.rejects(sendChanges(socket, clientVars,
@@ -561,13 +611,13 @@ describe(`${__filename} (socket re-check)`, function () {
     const res = await grantPad('pad', 'create');
     await agent.get('/p/padB').auth('user', 'user-password').expect(200);
     socket = await common.connect(res);
-    const clientVars = await common.handshake(socket, 'pad');
+    const clientVars = await handshake(socket, 'pad');
     assert.equal(clientVars.type, 'CLIENT_VARS');
     answer = () => false;
     // A refused join for a different pad keeps this socket on the pad it is committed to, and does
     // not count as a re-check of that pad.
-    assert.deepEqual(await common.handshake(socket, 'padB'), {accessStatus: 'deny'});
-    const msgP = common.waitForSocketEvent(socket, 'message', 5000);
+    assert.deepEqual(await handshake(socket, 'padB'), {accessStatus: 'deny'});
+    const msgP = waitForMessage(socket, isDisconnect);
     const changesP = sendChanges(socket, clientVars,
         clientVars.data.collab_client_vars.rev, 'Z:1>5*0+5$hello').catch(() => 'refused');
     assert.deepEqual(await msgP, {disconnect: 'unauth'});
@@ -587,7 +637,7 @@ describe(`${__filename} (socket re-check)`, function () {
         {disconnect: 'unauth'});
     // The other user stays in the pad and its edits are broadcast, but not to the removed socket.
     await Promise.all([
-      common.waitForAcceptCommit(socketB, clientVarsB.data.collab_client_vars.rev + 1),
+      waitForAcceptCommit(socketB, clientVarsB.data.collab_client_vars.rev + 1),
       sendChanges(socketB, clientVarsB, clientVarsB.data.collab_client_vars.rev, 'Z:1>5*0+5$hello'),
     ]);
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -612,7 +662,7 @@ describe(`${__filename} (socket re-check)`, function () {
         assert.deepEqual(await waitForReceived(received, (m:any) => m?.disconnect != null),
             {disconnect: 'unauth'});
         await Promise.all([
-          common.waitForAcceptCommit(socketB, clientVarsB.data.collab_client_vars.rev + 1),
+          waitForAcceptCommit(socketB, clientVarsB.data.collab_client_vars.rev + 1),
           sendChanges(socketB, clientVarsB, clientVarsB.data.collab_client_vars.rev,
               'Z:1>5*0+5$hello'),
         ]);
@@ -626,7 +676,7 @@ describe(`${__filename} (socket re-check)`, function () {
     await newPad('pad');
     const res = await grantPad('pad', 'create');
     socket = await common.connect(res);
-    const clientVars = await common.handshake(socket, 'pad');
+    const clientVars = await handshake(socket, 'pad');
     assert.equal(clientVars.type, 'CLIENT_VARS');
     assert.equal(clientVars.data.readonly, false);
     // Re-check on every message so the test does not have to wait for the interval.
@@ -635,7 +685,7 @@ describe(`${__filename} (socket re-check)`, function () {
     const received:MapArrayType<any>[] = [];
     socket.on('message', (msg:any) => received.push(msg));
     await Promise.all([
-      common.waitForAcceptCommit(socket, clientVars.data.collab_client_vars.rev + 1),
+      waitForAcceptCommit(socket, clientVars.data.collab_client_vars.rev + 1),
       sendChanges(socket, clientVars, clientVars.data.collab_client_vars.rev, 'Z:1>5*0+5$hello'),
     ]);
     assert.equal((await padManager.getPad('pad')).text(), 'hello\n');
@@ -650,7 +700,7 @@ describe(`${__filename} (socket re-check)`, function () {
     await newPad('pad');
     const res = await grantPad('pad', 'create');
     socket = await common.connect(res);
-    const clientVars = await common.handshake(socket, 'pad');
+    const clientVars = await handshake(socket, 'pad');
     assert.equal(clientVars.type, 'CLIENT_VARS');
     assert.equal(clientVars.data.readonly, false);
     // The hook now answers read-only. The join below carries an author token the access check
@@ -659,7 +709,7 @@ describe(`${__filename} (socket re-check)`, function () {
     socket.emit('message', {
       component: 'pad', type: 'CLIENT_READY', padId: 'pad', sessionID: null, token: 'x',
     });
-    const first = await common.waitForSocketEvent(socket, 'message', 5000);
+    const first = await waitForMessage(socket, isDenialOrDisconnect);
     assert.ok(first?.accessStatus === 'deny' || first?.disconnect === 'unauth',
         `unexpected reply: ${JSON.stringify(first)}`);
     if (first?.disconnect == null) {
@@ -681,7 +731,7 @@ describe(`${__filename} (socket re-check)`, function () {
     assert(readOnlyManager.isReadOnlyId(readOnlyId));
     const res = await grantPad('pad', 'create');
     socket = await common.connect(res);
-    const clientVars = await common.handshake(socket, 'pad');
+    const clientVars = await handshake(socket, 'pad');
     assert.equal(clientVars.type, 'CLIENT_VARS');
     assert.equal(clientVars.data.readonly, false);
     // The hook refuses the real pad path and allows the read-only one.
@@ -691,7 +741,7 @@ describe(`${__filename} (socket re-check)`, function () {
     socket.emit('message', {
       component: 'pad', type: 'CLIENT_READY', padId: readOnlyId, sessionID: null, token: 'x',
     });
-    const first = await common.waitForSocketEvent(socket, 'message', 5000);
+    const first = await waitForMessage(socket, isDenialOrDisconnect);
     assert.ok(first?.accessStatus === 'deny' || first?.disconnect === 'unauth',
         `unexpected reply: ${JSON.stringify(first)}`);
     if (first?.disconnect == null) {
@@ -746,7 +796,7 @@ describe(`${__filename} (socket re-check)`, function () {
             .get('/p/pad').auth(name, password).expect(200);
         const s = await common.connect(res);
         sockets.push(s);
-        assert.equal((await common.handshake(s, 'pad')).type, 'CLIENT_VARS');
+        assert.equal((await handshake(s, 'pad')).type, 'CLIENT_VARS');
       }
       backups.maxSweepSockets = padMessageHandler.maxSweepSockets;
       padMessageHandler.maxSweepSockets = 2;
@@ -776,12 +826,12 @@ describe(`${__filename} (socket re-check)`, function () {
         (_hookName:string, _ctx:any, cb:Function) => cb([false]))];
     const res = await adminAgent.get('/p/pad').expect(403);
     socket = await common.connect(res);
-    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+    assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
     // No grant was written: the authorize hook is only asked about a pad the session holds a grant
     // for, so an empty record shows that the socket path created none.
     const seen:MapArrayType<any>[] = [];
     recordingHook(seen);
-    assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+    assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
     assert.deepEqual(seen, []);
   });
 
@@ -805,7 +855,7 @@ describe(`${__filename} (socket re-check)`, function () {
     const res = await grantPad('pad', 'create');
     socket = await common.connect(res);
     // A hook that reads these fields must not throw: a throwing hook counts as a refusal.
-    const clientVars = await common.handshake(socket, 'pad');
+    const clientVars = await handshake(socket, 'pad');
     assert.equal(clientVars.type, 'CLIENT_VARS');
     const socketSeen = seen[seen.length - 1];
     assert.ok(socketSeen != null, `the hook was not asked: ${JSON.stringify(seen)}`);
@@ -851,7 +901,7 @@ describe(`${__filename} (socket re-check)`, function () {
             [makeHook('authorize', (_hookName:string, _ctx:any, _cb:Function) => {})];
         socket = await common.connect(res);
         const startedAt = Date.now();
-        assert.deepEqual(await common.handshake(socket, 'pad'), {accessStatus: 'deny'});
+        assert.deepEqual(await handshake(socket, 'pad'), {accessStatus: 'deny'});
         assert.ok(Date.now() - startedAt < 5000, 'the join did not resolve within the timeout');
       });
 });
