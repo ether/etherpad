@@ -1250,11 +1250,11 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
               text: {
                 type: "string"
               },
-              authorID: {
+              authorId: {
                 type: "string"
               },
             },
-            required: ["padID", "text", "authorID"]
+            required: ["padID", "text", "authorId"]
           }
         }
       }
@@ -1280,11 +1280,11 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
               force: {
                 type: "string"
               },
-              authorID: {
+              authorId: {
                 type: "string"
               }
             },
-            required: ["sourceID", "destinationID", "force", "authorID"]
+            required: ["sourceID", "destinationID", "force", "authorId"]
           }
         }
       }
@@ -1310,7 +1310,7 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
               text: {
                 type: "string"
               },
-              authorID: {
+              authorId: {
                 type: "string"
               }
             },
@@ -1342,7 +1342,7 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
                 type: "string"
               }
             },
-            required: ["padName"]
+            required: ["padID"]
           }
         }
       }
@@ -1454,9 +1454,9 @@ export const expressCreateServer = async (hookName: string, {app}: ArgsExpressTy
     // parse fields from request
     const {headers, params, query} = req;
 
-    // read form data if method was POST
+    // read the request body for the methods whose mappings declare one
     let formData: MapArrayType<any> = {};
-    if (method.toLowerCase() === 'post' || method.toLowerCase() === "delete") {
+    if (method === POST || method === DELETE || method === PATCH) {
       // Media types are case-insensitive (RFC 9110 section 8.3.1) and express.json()
       // matches them that way, so compare lowercased. Otherwise a body sent as
       // e.g. "Application/JSON" is already consumed by express.json() and

@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import {promises as fs} from 'fs';
 import path from 'path';
 import settings from '../utils/Settings';
+import {MAX_CONCURRENT_DOCX_IMPORTS, MAX_DOCX_IMPORTS_PER_CLIENT} from '../utils/ImportDocxLimits';
 const {Formidable, errors: formidableErrors} = require('formidable');
 import {drainRequest, guardPartHandling} from '../utils/multipartForm';
 import os from 'os';
@@ -155,6 +156,60 @@ const SOFFICE_ONLY_IMPORT_FORMATS = new Set(['.pdf', '.odt', '.doc', '.rtf']);
 
 const tmpDirectory = os.tmpdir();
 
+// The native DOCX path holds the whole expanded document in memory while it
+// converts and while the pad content is built, so those conversions run one at
+// a time: several at once would multiply that memory and block the event loop
+// together. Imports of other formats are not affected.
+let nativeDocxQueue: Promise<void> = Promise.resolve();
+
+let nativeDocxWaiting = 0;
+
+// Number of native .docx imports running or waiting per client address. On top
+// of the global bound below, so one client cannot fill the whole queue with its
+// own uploads; up to MAX_DOCX_IMPORTS_PER_CLIENT of them are allowed, because
+// users behind one proxy or one NAT share an address.
+const nativeDocxClients = new Map<string, number>();
+
+/**
+ * Runs `task` after whatever came before it, so only one runs at a time. The
+ * queue moves on whatever the outcome, so one failing import cannot hold up
+ * the ones behind it. An import arriving when `MAX_CONCURRENT_DOCX_IMPORTS` are
+ * already running or waiting, or when the same client address (`clientKey`)
+ * already has `MAX_DOCX_IMPORTS_PER_CLIENT` of them running or waiting, is
+ * refused at once.
+ */
+const runOneAtATime = <T>(task: () => Promise<T>, clientKey: string): Promise<T> => {
+  if (nativeDocxWaiting >= MAX_CONCURRENT_DOCX_IMPORTS) {
+    logger.warn(`Native DOCX import refused: ${nativeDocxWaiting} conversions are ` +
+        `already running or waiting, limit is ${MAX_CONCURRENT_DOCX_IMPORTS}`);
+    throw new ImportError('convertFailed', 'too many docx imports at once');
+  }
+  const running = nativeDocxClients.get(clientKey) ?? 0;
+  if (running >= MAX_DOCX_IMPORTS_PER_CLIENT) {
+    logger.warn(`Native DOCX import refused: this client already has ${running} running ` +
+        `or waiting, limit is ${MAX_DOCX_IMPORTS_PER_CLIENT}`);
+    throw new ImportError('convertFailed', 'too many docx imports from this client');
+  }
+  nativeDocxWaiting++;
+  nativeDocxClients.set(clientKey, running + 1);
+  const release = () => {
+    nativeDocxWaiting--;
+    const left = (nativeDocxClients.get(clientKey) ?? 1) - 1;
+    if (left > 0) nativeDocxClients.set(clientKey, left); else nativeDocxClients.delete(clientKey);
+  };
+  const result = nativeDocxQueue.then(task).then(
+      (value: T) => {
+        release();
+        return value;
+      },
+      (err: any) => {
+        release();
+        throw err;
+      });
+  nativeDocxQueue = result.then(() => undefined, () => undefined);
+  return result;
+};
+
 /**
  * do a requested import
  * @param {Object} req the request object
@@ -268,37 +323,45 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
     // hand .docx files to mammoth, which produces HTML — then we feed that
     // through the existing setPadHTML pipeline.
     if (settings.soffice == null && fileEnding === '.docx') {
-      const buf = await fs.readFile(srcFile);
-      const {docxBufferToHtml} = require('../utils/ImportDocxNative');
-      const {separateAdjacentHeadingBlocks} = require('../utils/ExportSanitizeHtml');
-      let nativeHtml: string;
-      try {
-        nativeHtml = await docxBufferToHtml(buf);
-        // When the plugin hook is missing, contentcollector treats h1-h6
-        // as inline and adjacent headings merge into a single pad line.
-        // Insert <br> between them as a defensive workaround. Skipped when
-        // the plugin already registers the tags (otherwise the <br> becomes
-        // an extra blank line per heading transition).
-        if (!headingsAreBlocks) {
-          nativeHtml = separateAdjacentHeadingBlocks(nativeHtml);
+      return await runOneAtATime(async () => {
+        const buf = await fs.readFile(srcFile);
+        const {docxBufferToHtml, DocxLimitError} = require('../utils/ImportDocxNative');
+        const {separateAdjacentHeadingBlocks} = require('../utils/ExportSanitizeHtml');
+        let nativeHtml: string;
+        try {
+          nativeHtml = await docxBufferToHtml(buf);
+          // When the plugin hook is missing, contentcollector treats h1-h6
+          // as inline and adjacent headings merge into a single pad line.
+          // Insert <br> between them as a defensive workaround. Skipped when
+          // the plugin already registers the tags (otherwise the <br> becomes
+          // an extra blank line per heading transition).
+          if (!headingsAreBlocks) {
+            nativeHtml = separateAdjacentHeadingBlocks(nativeHtml);
+          }
+        } catch (err: any) {
+          // A docx over one of the uncompressed-size limits is reported with
+          // the existing maxFileSize status ("File too big...").
+          if (err instanceof DocxLimitError) {
+            logger.warn(`Native DOCX import rejected: ${err.message}`);
+            throw new ImportError('maxFileSize');
+          }
+          logger.warn(`Native DOCX import failed: ${err.stack || err}`);
+          throw new ImportError('convertFailed');
         }
-      } catch (err: any) {
-        logger.warn(`Native DOCX import failed: ${err.stack || err}`);
-        throw new ImportError('convertFailed');
-      }
-      const pad = await padManager.getPad(padId, '\n', authorId);
-      try {
-        await importHtml.setPadHTML(pad, nativeHtml, authorId);
-      } catch (err: any) {
-        logger.warn(`Error importing native DOCX HTML: ${err.stack || err}`);
-        throw new ImportError('convertFailed');
-      }
-      padManager.unloadPad(padId);
-      const reloaded = await padManager.getPad(padId, '\n', authorId);
-      padManager.unloadPad(padId);
-      await padMessageHandler.updatePadClients(reloaded);
-      rm(srcFile);
-      return false;
+        const pad = await padManager.getPad(padId, '\n', authorId);
+        try {
+          await importHtml.setPadHTML(pad, nativeHtml, authorId);
+        } catch (err: any) {
+          logger.warn(`Error importing native DOCX HTML: ${err.stack || err}`);
+          throw new ImportError('convertFailed');
+        }
+        padManager.unloadPad(padId);
+        const reloaded = await padManager.getPad(padId, '\n', authorId);
+        padManager.unloadPad(padId);
+        await padMessageHandler.updatePadClients(reloaded);
+        rm(srcFile);
+        return false;
+      }, typeof req?.ip === 'string' ? req.ip : '');
     }
 
     // Without soffice, the legacy office formats (pdf, odt, doc, rtf) have

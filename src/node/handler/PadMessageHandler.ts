@@ -73,6 +73,160 @@ const NO_CREDENTIALS = Object.freeze({session: Object.freeze({}), headers: Objec
 /** The request whose session/cookies may be used for this socket. */
 const credentialRequest = (socket: any): SocketClientRequest =>
   (ambientCredentialsTrusted(socket) ? socket.client.request : NO_CREDENTIALS) as any;
+// How often an already-open socket re-runs the authorize hook for its pad. Bounded so that a grant
+// the hook would now refuse stops being acted on quickly, without calling the hook on every
+// message (a keystroke-heavy editor sends many messages per second). Exported so tests can lower it.
+exports.authzRecheckIntervalMs = 10 * 1000;
+
+// How often the server re-checks the pads of sockets that send no messages, so that an idle editor
+// also loses access when the hook starts refusing it. Exported so tests can lower it; a value <= 0
+// disables the periodic sweep.
+exports.authzSweepIntervalMs = 30 * 1000;
+
+// Upper bound on the number of sockets one sweep looks at, so that a server with many sockets does
+// not run hooks for all of them at once. Exported so tests can lower it.
+exports.maxSweepSockets = 1000;
+
+let authzSweepTimer:any = null;
+
+// The cache key of a re-check: the real pad ID plus the ID the client asked for. The hook decides from
+// the pad's HTTP path, so an answer for one requested ID says nothing about another (a read-only join
+// asks for the read-only ID).
+const authzCacheKey = (padId:string, requestedPadId:string) => `${padId}\u0000${requestedPadId}`;
+
+// Monotonic sequence number handed out with every check stamp. Two checks stamped inside the same
+// millisecond would otherwise compare equal on their time alone, and the sweep below would fall back
+// to the order the sockets happen to be held in, which can skip a socket twice in a row.
+let authzCheckSeq = 0;
+
+// Records when the pad this socket is committed to was last re-checked.
+const stampAuthzCheck = (thisSession:any, padId:string, requestedPadId:string) => {
+  thisSession.authzCheck = {key: authzCacheKey(padId, requestedPadId), at: Date.now(),
+    seq: ++authzCheckSeq};
+};
+// Drops the recorded check. A join that does not commit leaves none behind, so that the next message
+// re-checks the pad the socket is committed to instead of relying on a check of another pad.
+const clearAuthzCheck = (thisSession:any) => {
+  thisSession.authzCheck = null;
+};
+
+// Re-runs the authorization decision for one pad of this socket (see webaccess.reauthorizePad), which
+// can only lower or delete the grant the session holds for it, so securityManager.checkAccess below
+// decides with a fresh grant.
+//
+// The result is cached per pad and requested ID: CLIENT_READY always re-checks the pad it joins and
+// leaves the timer of the pad the socket is committed to alone; other messages re-check the committed
+// pad at most once per authzRecheckIntervalMs. A re-check that is already running for that pair is
+// awaited instead of started again. Returns the level now stored ('create'/'readOnly'), false when the re-check refused,
+// or null when nothing was decided (authorization not required, no stored grant).
+// `stamp` says whether a completed re-check counts as the check of the pad the socket is committed
+// to. A join that is refused or superseded must not stamp it: otherwise the next message would be
+// covered by a check whose pad was never joined.
+const recheckPadAuthorization = async (socket:any, thisSession:any, padId:string, force:boolean,
+    requestedPadId?:string, stamp:boolean = true) => {
+  if (!padId || !settings.requireAuthentication || !settings.requireAuthorization) return null;
+  const reqPadId = requestedPadId ?? thisSession.auth?.padID ?? padId;
+  const key = authzCacheKey(padId, reqPadId);
+  const inFlight = thisSession.authzInFlight;
+  if (inFlight != null && inFlight.key === key) return await inFlight.promise;
+  const lastCheck = thisSession.authzCheck;
+  if (!force && lastCheck != null && lastCheck.key === key &&
+      Date.now() - lastCheck.at < exports.authzRecheckIntervalMs) return null;
+  const promise = (async () => {
+    try {
+      return await webaccess.reauthorizePad(credentialRequest(socket), padId, reqPadId);
+    } catch (err:any) {
+      messageLogger.error(`Error while re-checking pad authorization: ${err.stack || err}`);
+      // A re-check that could not be completed refuses access rather than deciding nothing.
+      return false;
+    }
+  })();
+  thisSession.authzInFlight = {key, promise};
+  try {
+    const level = await promise;
+    // Set after the decision, so that messages arriving while the hook runs are not covered by it.
+    if (stamp) thisSession.authzCheck = {key, at: Date.now(), seq: ++authzCheckSeq};
+    return level;
+  } finally {
+    if (thisSession.authzInFlight?.promise === promise) thisSession.authzInFlight = null;
+  }
+};
+
+// Whether a fresh level is below what this socket acts on: a refusal while the socket is joined, or a
+// read-only level while the socket has edit rights ('modify' stays writable).
+const authzLevelBelowSession = (level:string|false|null, thisSession:any):boolean =>
+  level === false || (level === 'readOnly' && !thisSession.readonly);
+
+// Takes a socket out of the room of the pad it is committed to and disconnects it. Used when a
+// re-check of that pad refuses access or downgrades it to read-only.
+const disconnectFromPad = (socket:any, padId:string) => {
+  if (padId != null) socket.leave(padId);
+  socket.emit('message', {disconnect: 'unauth'});
+  socket.disconnect(true);
+};
+
+// Re-checks the pad of every joined socket whose committed-pad check is older than
+// exports.authzSweepIntervalMs, so that a socket sending no messages also loses access. Bounded work:
+// at most exports.maxSweepSockets sockets per round, oldest check first, one re-check at a time.
+// Exported so tests can call it directly.
+exports.sweepPadAuthorizations = async () => {
+  if (!settings.requireAuthentication || !settings.requireAuthorization) return;
+  if (socketio == null) return;
+  // Sockets without a committed pad take no slot, and the ones that are due are checked oldest first,
+  // so that a steady stream of active sockets cannot keep the idle ones out of the sweep.
+  const due:MapArrayType<any>[] = [];
+  for (const s of socketio.sockets?.sockets?.values?.() ?? []) {
+    const thisSession = sessioninfos[s.id];
+    if (thisSession == null || thisSession.padId == null) continue;
+    const lastCheck = thisSession.authzCheck;
+    if (lastCheck != null && lastCheck.key === authzCacheKey(thisSession.padId,
+        thisSession.auth?.padID ?? thisSession.padId) &&
+        Date.now() - lastCheck.at < exports.authzSweepIntervalMs) continue;
+    // No check yet counts as the oldest.
+    due.push({socket: s, thisSession, at: lastCheck?.at ?? 0, seq: lastCheck?.seq ?? 0});
+  }
+  // Oldest check first; within one millisecond the most recently stamped socket goes last, so that a
+  // socket just stamped by an earlier round of this sweep is not picked again before the others.
+  due.sort((a, b) => (a.at - b.at) || (a.seq - b.seq));
+  for (const entry of due.slice(0, exports.maxSweepSockets)) {
+    const s = entry.socket;
+    const thisSession = entry.thisSession;
+    // Capture the committed pad before the await: the socket may have moved on meanwhile.
+    const padId = thisSession.padId;
+    const requestedPadId = thisSession.auth?.padID ?? padId;
+    // force: the sweep applies its own interval above, and the per-message interval must not hide
+    // the re-check from it.
+    const level = await recheckPadAuthorization(s, thisSession, padId, true, requestedPadId);
+    if (sessioninfos[s.id] !== thisSession || thisSession.padId !== padId) continue;
+    if (authzLevelBelowSession(level, thisSession)) disconnectFromPad(s, padId);
+  }
+};
+
+// Keeps the periodic sweep running. The timer is unref'd, so it never keeps the process alive, and it
+// reads the current interval on every round.
+const scheduleAuthzSweep = () => {
+  if (authzSweepTimer != null) return;
+  const interval = exports.authzSweepIntervalMs;
+  if (!(interval > 0)) return;
+  authzSweepTimer = setTimeout(async () => {
+    authzSweepTimer = null;
+    try {
+      await exports.sweepPadAuthorizations();
+    } catch (err:any) {
+      messageLogger.error(`Error while sweeping pad authorizations: ${err.stack || err}`);
+    }
+    scheduleAuthzSweep();
+  }, interval);
+  authzSweepTimer.unref?.();
+};
+
+exports.startAuthzSweep = () => scheduleAuthzSweep();
+
+exports.stopAuthzSweep = () => {
+  if (authzSweepTimer == null) return;
+  clearTimeout(authzSweepTimer);
+  authzSweepTimer = null;
+};
 const { checkValidRev } = require('../utils/checkValidRev');
 const {sanitizeChatMessageText, sanitizeChatMessageCustomMetadata} =
   require('../utils/chatMessageLimits');
@@ -262,6 +416,8 @@ const padChannels = new Channels((ch, {socket, message}) => handleUserChanges(so
  */
 exports.setSocketIO = (socket_io:any) => {
   socketio = socket_io;
+  // Idle sockets are re-checked periodically as well (see sweepPadAuthorizations).
+  scheduleAuthzSweep();
 };
 
 /**
@@ -553,13 +709,14 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
     // this socket are still being processed against the previously authorized
     // pad, and this pad has not been access-checked. They are committed below,
     // after checkAccess() grants access.
+    // `readonly` is filled in below, after the authorization re-check, so that a downgrade to
+    // read-only already applies to this join.
     pending = {
       auth: pendingAuth,
       embed,
       padId: padIds.padId,
       readOnlyPadId: padIds.readOnlyPadId,
-      readonly:
-          padIds.readonly || !webaccess.userCanModify(pendingAuth.padID, credentialRequest(socket)),
+      readonly: padIds.readonly,
     };
   }
   // Outside of the checks done by this function, message.padId must not be accessed because it is
@@ -587,17 +744,55 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
   const messagePadId: string = pending ? pending.padId : thisSession.padId;
   const messageReadOnlyPadId: string =
       pending ? pending.readOnlyPadId : thisSession.readOnlyPadId;
-  const messageReadonly: boolean = pending ? pending.readonly : thisSession.readonly;
+  let messageReadonly: boolean = pending ? pending.readonly : thisSession.readonly;
 
   const {session: {user} = {}} = credentialRequest(socket);
+  // Re-check this socket's grant for the pad before the access check below, so that a grant the
+  // authorize hook would now refuse is not acted on by a socket that is already open. A join does not
+  // stamp the committed pad's timer here; it is stamped once the join commits (below), so that a
+  // refused or superseded join cannot cover later messages with its check.
+  const isJoin = message.type === 'CLIENT_READY';
+  const recheckedLevel = await recheckPadAuthorization(socket, thisSession, messagePadId, isJoin,
+      auth.padID, !isJoin);
+  if (thisSession.padId != null && thisSession.padId === messagePadId &&
+      authzLevelBelowSession(recheckedLevel, thisSession)) {
+    // The re-check of the pad this socket is committed to came back below what the socket acts on:
+    // take it out of the room, whether or not this message was a join.
+    disconnectFromPad(socket, messagePadId);
+    throw new Error('access denied');
+  }
+  if (isJoin && recheckedLevel === false) {
+    // The re-check refused this join: refuse without consulting the session map, which a concurrent
+    // re-check may have written back with a stale level.
+    clearAuthzCheck(thisSession);
+    socket.emit('message', {accessStatus: 'deny'});
+    throw new Error('access denied');
+  }
+  if (pending) {
+    // Decide the access mode only now, so that a downgrade to read-only applies to this join. Use
+    // the level the re-check returned when it says read-only, whatever the session map holds.
+    if (recheckedLevel === 'readOnly') {
+      pending.readonly = true;
+    } else {
+      pending.readonly = pending.readonly ||
+          !webaccess.userCanModify(pending.auth.padID, credentialRequest(socket));
+    }
+    messageReadonly = pending.readonly;
+  }
   const {accessStatus, authorID} =
       await securityManager.checkAccess(auth.padID, auth.sessionID, auth.token, user);
   if (accessStatus !== 'grant') {
+    // The join did not commit: leave no check behind for the messages that follow.
+    if (pending) clearAuthzCheck(thisSession);
     socket.emit('message', {accessStatus});
     throw new Error('access denied');
   }
   if (sessioninfos[socket.id] !== thisSession) throw new Error('client disconnected');
-  if (pending && joinGeneration! < (thisSession.joinGeneration || 0)) return;
+  if (pending && joinGeneration! < (thisSession.joinGeneration || 0)) {
+    // This join was superseded by a newer one: it commits nothing.
+    clearAuthzCheck(thisSession);
+    return;
+  }
   if (thisSession.author != null && thisSession.author !== authorID) {
     socket.emit('message', {disconnect: 'rejected'});
     throw new Error([
@@ -626,6 +821,8 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
     thisSession.padId = pending.padId;
     thisSession.readOnlyPadId = pending.readOnlyPadId;
     thisSession.readonly = pending.readonly;
+    // The join committed: from now on this check covers the pad the socket is committed to.
+    stampAuthzCheck(thisSession, pending.padId, auth.padID);
     if (previousSession && previousSession.padId !== pending.padId) {
       // The socket has already left the old room, so a failing author lookup or userLeave hook
       // must not abort the new join and strand the socket outside both rooms.
@@ -1212,6 +1409,14 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
     const joinGeneration = sessioninfo.joinGeneration;
 
     while (sessioninfo.rev < pad.getHeadRevisionNumber()) {
+      // Defensive: every iteration must either advance sessioninfo.rev by exactly 1 or leave the
+      // loop. A revision that is not a safe integer cannot produce a meaningful next revision, so
+      // stop delivering to this socket instead of throwing for everybody on the pad.
+      if (!Number.isSafeInteger(sessioninfo.rev)) {
+        messageLogger.warn(`Stopping NEW_CHANGES delivery to socket ${socket.id}: ` +
+                           'session revision is not a safe integer');
+        return;
+      }
       const r = sessioninfo.rev + 1;
       let revision = revCache[r];
       if (!revision) {
@@ -1224,6 +1429,13 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
       // An overlapping updatePadClients() call may have sent this revision during the DB read.
       // Sending it again would also move sessioninfo.rev backwards.
       if (sessioninfo.rev !== r - 1) continue;
+
+      // Same reasoning: without the revision there is no message to build for this socket.
+      if (revision == null) {
+        messageLogger.warn(`Stopping NEW_CHANGES delivery to socket ${socket.id}: ` +
+                           `revision ${r} is not available`);
+        return;
+      }
 
       const author = revision.meta.author;
       const revChangeset = revision.changeset;
@@ -1417,6 +1629,36 @@ const handleClientReady = async (
                     (user && user.username ? ` username:${user.username}` : ''));
   /* eslint-enable prefer-template */
 
+  // The revision a reconnecting client claims to already have is client-supplied input. Only an
+  // integer within [0, head] can be used as the start of a catch-up range; anything else (a string,
+  // a non-integer, a negative number, a value above head, or no value at all) is refused here.
+  // Falling back to the full join path below is not an option for a real browser: pad.ts only
+  // accepts CLIENT_VARS before its first load, so on a reconnect a second CLIENT_VARS would be
+  // queued and dropped by collab_client.js, leaving the client stuck in the pending-revision state
+  // socketReconnecting() put it in. Emitting the existing 'rejected' disconnect instead shows the
+  // modal that offers a reload, and a fresh page load performs a normal (non-reconnect) join.
+  const clientRev = message.client_rev;
+  const validClientRev = typeof clientRev === 'number' && Number.isSafeInteger(clientRev) &&
+      clientRev >= 0 && clientRev <= pad.getHeadRevisionNumber();
+  if (message.reconnect && !validClientRev) {
+    messageLogger.warn(`Refusing CLIENT_READY reconnect from socket ${socket.id}: ` +
+                       'client_rev is not an integer within [0, head]');
+    // Refuse before joining the room and before any revision baseline is adopted. Reset the
+    // session record the same way the duplicate-author kick above does, so that this socket ends up
+    // in the state of a socket that never sent a CLIENT_READY: the pad context committed by
+    // handleMessage() for this message (auth, padId, readonly, ...) is dropped with it, so a later
+    // CHAT_MESSAGE or USER_CHANGES on this socket is refused as a pre-CLIENT_READY message instead
+    // of being handled against that pad. A later valid CLIENT_READY on the same socket still works,
+    // because it stages its own pending context. Like the other disconnect paths in this file
+    // (userdup, badChangeset, rateLimited) the socket itself stays connected; the client reacts to
+    // the message.
+    const previousPadId = sessionInfo.padId;
+    sessioninfos[socket.id] = {};
+    if (previousPadId != null) socket.leave(previousPadId);
+    socket.emit('message', {disconnect: 'rejected'});
+    return;
+  }
+
   if (message.reconnect) {
     // If this is a reconnect, we don't have to send the client the ClientVars again
     // Join the pad and start receiving updates
@@ -1431,7 +1673,7 @@ const handleClientReady = async (
     const revisionsNeeded = [];
     const changesets:MapArrayType<any> = {};
 
-    let startNum = message.client_rev! + 1;
+    let startNum = clientRev! + 1;
     let endNum = pad.getHeadRevisionNumber() + 1;
 
     const headNum = pad.getHeadRevisionNumber();
