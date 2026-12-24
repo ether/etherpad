@@ -430,8 +430,8 @@ For the editor container, you can also make it full width by adding `full-width-
 | `8388608` (8 MB)
 
 | `IMPORT_MAX_DOCX_XML_TAGS`
-| maximum number of XML elements an imported .docx may hold across all of its parts. Bounds the memory used by the conversion, which grows with the element count. Lower it on servers with a small heap.
-| `1000000`
+| maximum number of XML element start tags an imported .docx may hold across all of its parts (closing tags are not counted). Bounds the memory used by the conversion, which grows with the element count. Lower it on servers with a small heap.
+| `500000`
 
 | `IMPORT_EXPORT_MAX_REQ_PER_IP`
 | maximum number of import/export calls per IP.

@@ -885,16 +885,17 @@
   "importMaxDocxTextLength": "${IMPORT_MAX_DOCX_TEXT_LENGTH:8388608}", // 8 * 1024 * 1024
 
   /*
-   * The maximum number of XML elements an imported .docx may hold across all
-   * of its parts. The memory used by the conversion grows with the number of
-   * elements, not only with the size of the file, so a small document.xml
-   * made of many runs is bounded here as well.
+   * The maximum number of XML element start tags an imported .docx may hold
+   * across all of its parts (closing tags are not counted). The memory used
+   * by the conversion grows with the number of elements, not only with the
+   * size of the file, so a small document.xml made of many runs is bounded
+   * here as well.
    *
    * A server started with a much smaller heap than Node's default (~2 GB)
    * needs lower values; on such a heap even a normal large document may not
-   * fit. Count is specified in elements. Default is 1 million.
+   * fit. Count is specified in elements (start tags). Default is 500000.
    */
-  "importMaxDocxXmlTags": "${IMPORT_MAX_DOCX_XML_TAGS:1000000}", // 1000000
+  "importMaxDocxXmlTags": "${IMPORT_MAX_DOCX_XML_TAGS:500000}", // 500000
 
   /*
    * The maximum allowed size for a single form-encoded or multipart HTTP API

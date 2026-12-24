@@ -278,6 +278,56 @@ describe(__filename, function () {
     });
   });
 
+  describe('line count limit', function () {
+    // A `<w:br/>` carries no text but becomes a line of the pad, so the number
+    // of lines the converted HTML holds is bounded as well.
+    before(function () {
+      settings.importMaxUncompressedSize = settingsBackup.importMaxUncompressedSize;
+      settings.importMaxDocumentXmlSize = settingsBackup.importMaxDocumentXmlSize;
+    });
+
+    it('refuses a document with more line breaks than the cap', async function () {
+      const body = `<w:p>${'<w:r><w:br/></w:r>'.repeat(MAX_DOCX_PARAGRAPHS + 1)}</w:p>`;
+      const buf = await buildDocx(body);
+      const padId = 'testDocxTooManyLines';
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(buf);
+      try {
+        const started = Date.now();
+        const res = await agent.post(`/p/${padId}/import`).attach('file', file);
+        const elapsed = Date.now() - started;
+        assert.strictEqual(res.status, 400, `expected 400, got ${res.status}`);
+        assert.strictEqual(res.body.message, 'maxFileSize');
+        assert.ok(elapsed < 5000, `import took ${elapsed}ms`);
+        const pad = await padManager.getPad(padId);
+        assert.strictEqual(pad.text(), 'KEEPME\n', `pad was modified: ${pad.text()}`);
+      } finally {
+        await fs.unlink(file).catch(() => undefined);
+      }
+    });
+
+    it('imports a document with a few line breaks as separate lines', async function () {
+      const buf = await buildDocx(
+          '<w:p><w:r><w:t xml:space="preserve">a</w:t><w:br/>' +
+          '<w:t>b</w:t></w:r></w:p>');
+      const html = await docxBufferToHtml(buf);
+      assert.match(html, /<p>a<br \/>b<\/p>/, html);
+
+      const padId = 'testDocxFewLineBreaks';
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(buf);
+      try {
+        const res = await agent.post(`/p/${padId}/import`).attach('file', file)
+            .expect(200);
+        assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
+        const pad = await padManager.getPad(padId);
+        assert.match(pad.text(), /^a\nb$/m, `pad text: ${JSON.stringify(pad.text())}`);
+      } finally {
+        await fs.unlink(file).catch(() => undefined);
+      }
+    });
+  });
+
   describe('documents under the limits', function () {
     before(function () {
       settings.importMaxUncompressedSize = settingsBackup.importMaxUncompressedSize;
@@ -423,10 +473,11 @@ describe(__filename, function () {
     it('refuses the same in another XML part of the package', async function () {
       settings.importMaxDocxXmlTags = TAG_LIMIT;
       // word/document.xml stays tiny; the runs live in word/footnotes.xml,
-      // which is parsed as well.
+      // which is parsed as well. Twelve hundred runs are 2400 element start
+      // tags, above the limit below.
       const footnotes = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
           '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-          `<w:footnote id="1">${RUN.repeat(500)}</w:footnote></w:footnotes>`;
+          `<w:footnote id="1">${RUN.repeat(1200)}</w:footnote></w:footnotes>`;
       const buf = await buildPackage({
         'word/document.xml': documentXml(paragraph('Tiny')),
         'word/footnotes.xml': footnotes,
@@ -440,6 +491,27 @@ describe(__filename, function () {
         assert.strictEqual(res.body.message, 'maxFileSize');
         const pad = await padManager.getPad(padId);
         assert.strictEqual(pad.text(), 'KEEPME\n', `pad was modified: ${pad.text()}`);
+      } finally {
+        await fs.unlink(file).catch(() => undefined);
+        settings.importMaxDocxXmlTags = settingsBackup.importMaxDocxXmlTags;
+      }
+    });
+
+    it('counts element start tags only, not closing tags', async function () {
+      settings.importMaxDocxXmlTags = 100;
+      // Forty runs hold 80 element start tags, 83 with the paragraph and the
+      // document/body wrappers, while the same part holds 166 '<' bytes once
+      // the closing tags are counted. Only the starts count towards the limit.
+      const buf = await buildDocx(`<w:p>${RUN.repeat(40)}</w:p>`);
+      const padId = 'testDocxElementStartsOnly';
+      await seedPad(padId, 'KEEPME\n');
+      const file = await writeTmp(buf);
+      try {
+        const res = await agent.post(`/p/${padId}/import`).attach('file', file)
+            .expect(200);
+        assert.strictEqual(res.body.code, 0, JSON.stringify(res.body));
+        const pad = await padManager.getPad(padId);
+        assert.ok(pad.text().includes('a'.repeat(40)), `pad text: ${pad.text()}`);
       } finally {
         await fs.unlink(file).catch(() => undefined);
         settings.importMaxDocxXmlTags = settingsBackup.importMaxDocxXmlTags;

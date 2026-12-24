@@ -1044,15 +1044,16 @@ const settings: SettingsType = {
  */
   importMaxDocxTextLength: 8 * 1024 * 1024,
   /*
- * The maximum number of XML elements an imported .docx may hold across all of
- * its parts. The memory used by the conversion grows with the number of
- * elements, not only with the size of the file, so a small document.xml made
- * of many runs is bounded here as well. Default is 1 million elements, which
- * covers a real document.xml of ~15-20 MB. A server started with a much
- * smaller heap than Node's default (~2 GB) needs lower values; on such a heap
- * even a normal large document may not fit.
+ * The maximum number of XML element start tags an imported .docx may hold
+ * across all of its parts (closing tags are not counted). The memory used by
+ * the conversion grows with the number of elements, not only with the size of
+ * the file, so a small document.xml made of many runs is bounded here as
+ * well. Default is 500 thousand elements, which covers a real document.xml of
+ * ~16 MB. A server started with a much smaller heap than Node's default
+ * (~2 GB) needs lower values; on such a heap even a normal large document may
+ * not fit.
  */
-  importMaxDocxXmlTags: 1000000,
+  importMaxDocxXmlTags: 500000,
   /*
  * The maximum allowed size for a single form-encoded or multipart HTTP API
  * request body. Endpoints of the HTTP API read form fields only and never

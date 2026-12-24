@@ -42,8 +42,10 @@ export class DocxLimitError extends Error {
 }
 
 /**
- * Upper bound on the number of paragraphs (`<w:p>` elements) taken out of a
- * single document.xml. A constant rather than a setting because there is no
+ * Upper bound on the number of lines an imported .docx may produce: the
+ * paragraphs (`<w:p>` elements) of a single document.xml, and the lines the
+ * converted HTML holds (block elements and `<br>`), which is what the pad
+ * content is built from. A constant rather than a setting because there is no
  * meaningful per-instance value: real documents are orders of magnitude
  * below it, and the limit exists only to stop a pathological file from
  * occupying the event loop. Raise `importMaxDocumentXmlSize`/
@@ -69,8 +71,15 @@ const toBytes = (content: any): Uint8Array => {
   return new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
 };
 
-// '<' - the first byte of every XML element.
+// '<' - the first byte of every XML tag.
 const TAG_START_BYTE = 0x3c;
+// Bytes that follow '<' in something that is not an element start: '</' closes
+// an element, '<?' opens a processing instruction and '<!' a declaration or a
+// comment. Only element starts are counted.
+const NOT_ELEMENT_START_BYTES = [0x2f /* / */, 0x3f /* ? */, 0x21 /* ! */];
+
+const isNotElementStart = (c: number): boolean =>
+    NOT_ELEMENT_START_BYTES.indexOf(c) !== -1;
 
 /**
  * Whether a part is XML that mammoth parses into an element tree (.xml parts
@@ -82,26 +91,42 @@ const isXmlPart = (name: string): boolean => {
 };
 
 /**
- * Number of elements a chunk of XML holds, i.e. the number of '<' bytes in
- * it. Counted per chunk while the data flows through, so nothing is kept.
+ * Number of element start tags a chunk of XML holds, i.e. the '<' bytes that
+ * open an element (closing tags, processing instructions and comments do not
+ * count). Counted per chunk while the data flows through, so nothing is kept.
+ *
+ * A '<' as the last byte of a chunk cannot be classified on its own: the byte
+ * deciding it is the first byte of the next chunk, so `counters.pendingOpen`
+ * carries it over.
  */
-const countTagStarts = (bytes: Uint8Array): number => {
+const countElementStarts = (bytes: Uint8Array, counters: PackageCounters): number => {
   let count = 0;
   let pos = 0;
+  if (counters.pendingOpen) {
+    counters.pendingOpen = false;
+    if (bytes.length === 0) return count;
+    if (!isNotElementStart(bytes[0])) count++;
+    pos = 1;
+  }
   for (;;) {
     const i = bytes.indexOf(TAG_START_BYTE, pos);
     if (i < 0) return count;
-    count++;
+    if (i + 1 === bytes.length) {
+      counters.pendingOpen = true;
+      return count;
+    }
+    if (!isNotElementStart(bytes[i + 1])) count++;
     pos = i + 1;
   }
 };
 
 /**
- * Running totals shared by every entry of one package. The tag total is
+ * Running totals shared by every entry of one package. The element total is
  * package-wide because mammoth parses more parts than word/document.xml.
  */
 interface PackageCounters {
-  tags: number;
+  elements: number;
+  pendingOpen: boolean;
 }
 
 /**
@@ -114,7 +139,7 @@ interface PackageCounters {
  * `budget` bytes have been seen. At most one chunk beyond the budget is ever
  * held, whatever the headers say, and the event loop keeps running between
  * chunks. For an XML part the same pass also adds the element count to
- * `counters.tags`, stopping as soon as `tagBudget` has been passed.
+ * `counters.elements`, stopping as soon as `tagBudget` has been passed.
  */
 const measureInflatedSize = (compressed: Uint8Array, budget: number, name: string,
     countTags: boolean, tagBudget: number, counters: PackageCounters): Promise<number> =>
@@ -124,8 +149,8 @@ const measureInflatedSize = (compressed: Uint8Array, budget: number, name: strin
     stream.on('data', (chunk: Buffer) => {
       total += chunk.length;
       if (countTags) {
-        counters.tags += countTagStarts(chunk);
-        if (counters.tags > tagBudget) {
+        counters.elements += countElementStarts(chunk, counters);
+        if (counters.elements > tagBudget) {
           stream.destroy();
           reject(new DocxLimitError(
               `docx has more than ${tagBudget} XML elements across its parts`));
@@ -156,7 +181,7 @@ const inflatedSizeOfEntry = async (name: string, entry: any, budget: number,
   if (magic === STORED_MAGIC) {
     // A stored entry is its own uncompressed content.
     const size = content ? content.byteLength : declared;
-    if (countTags && content) counters.tags += countTagStarts(toBytes(content));
+    if (countTags && content) counters.elements += countElementStarts(toBytes(content), counters);
     return size;
   }
   if (magic !== DEFLATE_MAGIC || !content) {
@@ -179,7 +204,7 @@ const inflatedSizeOfEntry = async (name: string, entry: any, budget: number,
  * (`importMaxUncompressedSize`) and document.xml alone
  * (`importMaxDocumentXmlSize`) are bounded.
  *
- * The same pass also counts the XML elements of every XML part
+ * The same pass also counts the XML element start tags of every XML part
  * (`importMaxDocxXmlTags`): the memory mammoth needs grows with the number of
  * elements it builds a tree for, not only with the size of the file, so a
  * small document.xml holding many runs has to be refused as well.
@@ -188,7 +213,7 @@ const checkDocxLimits = async (buffer: Buffer): Promise<void> => {
   const totalLimit = settings.importMaxUncompressedSize;
   const documentXmlLimit = settings.importMaxDocumentXmlSize;
   const tagLimit = settings.importMaxDocxXmlTags;
-  const counters: PackageCounters = {tags: 0};
+  const counters: PackageCounters = {elements: 0, pendingOpen: false};
   const zip = await JSZip.loadAsync(buffer);
   const names: string[] = Object.keys(zip.files);
 
@@ -218,7 +243,7 @@ const checkDocxLimits = async (buffer: Buffer): Promise<void> => {
     const size = await inflatedSizeOfEntry(name, entry, budget, isXmlPart(name), tagLimit,
         counters);
     actualTotal += size;
-    if (counters.tags > tagLimit) {
+    if (counters.elements > tagLimit) {
       throw new DocxLimitError(
           `docx has more than ${tagLimit} XML elements across its parts`);
     }
@@ -330,44 +355,72 @@ const applyAlignmentToHtml = (html: string, aligns: Array<string|null>): string 
   });
 };
 
+// Tags whose start ends a line of the pad: `<br>` breaks the current line and
+// the rest are block elements the content collector starts a new line for.
+const LINE_TAGS = new Set([
+  'br', 'div', 'li', 'p', 'pre', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+]);
+
+interface HtmlCounts {
+  chars: number;
+  lines: number;
+}
+
 /**
- * Number of characters of text an HTML string carries, i.e. everything that
- * is not inside a tag. Attribute values are skipped along with the tags, so
- * the base64 data URIs of embedded images do not count towards the limit.
+ * Characters of text and lines an HTML string holds. The characters are
+ * everything that is not inside a tag; attribute values are skipped along
+ * with the tags, so the base64 data URIs of embedded images do not count
+ * towards the limit. Each `<br>` counts as one character, since it becomes a
+ * newline in the pad.
  *
- * One pass over the input, stopping as soon as `limit` has been passed.
+ * One pass over the input, stopping as soon as either limit has been passed.
  */
-const countTextChars = (html: string, limit: number): number => {
-  let count = 0;
+const countHtmlLinesAndChars = (html: string, charLimit: number,
+    lineLimit: number): HtmlCounts => {
+  let chars = 0;
+  let lines = 0;
   let pos = 0;
   while (pos < html.length) {
     const open = html.indexOf('<', pos);
     if (open < 0) {
-      count += html.length - pos;
+      chars += html.length - pos;
       break;
     }
-    count += open - pos;
-    if (count > limit) return count;
-    // Skip the tag. A '>' inside a quoted attribute value does not end it,
-    // and nothing between '<' and '>' is counted.
+    chars += open - pos;
+    if (chars > charLimit || lines > lineLimit) return {chars, lines};
+    // Skip the tag, remembering its name. A '>' inside a quoted attribute
+    // value does not end it, and nothing between '<' and '>' is counted.
     let i = open + 1;
     let quote = '';
+    let nameEnd = -1;
     while (i < html.length) {
       const c = html[i];
       if (quote !== '') {
         if (c === quote) quote = '';
       } else if (c === '"' || c === "'") {
         quote = c;
+      } else if (nameEnd < 0 && (c === '>' || c === '/' || c === ' ' ||
+          c === '\t' || c === '\n' || c === '\r')) {
+        nameEnd = i;
+        if (c === '>') {
+          i++;
+          break;
+        }
       } else if (c === '>') {
         i++;
         break;
       }
       i++;
     }
+    const name = html.slice(open + 1, nameEnd < 0 ? i : nameEnd).toLowerCase();
+    if (LINE_TAGS.has(name)) {
+      lines++;
+      if (name === 'br') chars++;
+    }
     pos = i;
-    if (count > limit) return count;
+    if (chars > charLimit || lines > lineLimit) return {chars, lines};
   }
-  return count;
+  return {chars, lines};
 };
 
 export const docxBufferToHtml = async (buffer: Buffer): Promise<string> => {
@@ -391,12 +444,17 @@ export const docxBufferToHtml = async (buffer: Buffer): Promise<string> => {
   );
   let html: string = result.value || '';
   // Bound what reaches setPadHTML: the memory used by the changeset build
-  // grows with the length of the pad text, not with the size of the upload.
+  // grows with the length of the pad text and with the number of its lines,
+  // not with the size of the upload.
   const textLimit = settings.importMaxDocxTextLength;
-  const textChars = countTextChars(html, textLimit);
-  if (textChars > textLimit) {
+  const counts = countHtmlLinesAndChars(html, textLimit, MAX_DOCX_PARAGRAPHS);
+  if (counts.chars > textLimit) {
     throw new DocxLimitError(
-        `docx produces ${textChars} characters of text, limit is ${textLimit}`);
+        `docx produces ${counts.chars} characters of text, limit is ${textLimit}`);
+  }
+  if (counts.lines > MAX_DOCX_PARAGRAPHS) {
+    throw new DocxLimitError(
+        `docx produces ${counts.lines} lines, limit is ${MAX_DOCX_PARAGRAPHS}`);
   }
   html = applyAlignmentToHtml(html, aligns);
   return html;
