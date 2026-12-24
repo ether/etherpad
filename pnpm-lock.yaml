@@ -423,6 +423,9 @@ importers:
       jsonwebtoken:
         specifier: ^9.0.3
         version: 9.0.3
+      jszip:
+        specifier: ^3.10.2
+        version: 3.10.2
       jwt-decode:
         specifier: ^4.0.0
         version: 4.0.0
