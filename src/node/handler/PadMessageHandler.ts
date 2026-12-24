@@ -1212,6 +1212,14 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
     const joinGeneration = sessioninfo.joinGeneration;
 
     while (sessioninfo.rev < pad.getHeadRevisionNumber()) {
+      // Defensive: every iteration must either advance sessioninfo.rev by exactly 1 or leave the
+      // loop. A revision that is not a safe integer cannot produce a meaningful next revision, so
+      // stop delivering to this socket instead of throwing for everybody on the pad.
+      if (!Number.isSafeInteger(sessioninfo.rev)) {
+        messageLogger.warn(`Stopping NEW_CHANGES delivery to socket ${socket.id}: ` +
+                           'session revision is not a safe integer');
+        return;
+      }
       const r = sessioninfo.rev + 1;
       let revision = revCache[r];
       if (!revision) {
@@ -1221,6 +1229,13 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
       // A join can replace the revision baseline while this DB read is in flight, even on this pad.
       if (sessioninfos[socket.id] !== sessioninfo || sessioninfo.padId !== pad.id ||
           sessioninfo.joinGeneration !== joinGeneration) return;
+
+      // Same reasoning: without the revision there is no message to build for this socket.
+      if (revision == null) {
+        messageLogger.warn(`Stopping NEW_CHANGES delivery to socket ${socket.id}: ` +
+                           `revision ${r} is not available`);
+        return;
+      }
 
       const author = revision.meta.author;
       const revChangeset = revision.changeset;
@@ -1414,6 +1429,36 @@ const handleClientReady = async (
                     (user && user.username ? ` username:${user.username}` : ''));
   /* eslint-enable prefer-template */
 
+  // The revision a reconnecting client claims to already have is client-supplied input. Only an
+  // integer within [0, head] can be used as the start of a catch-up range; anything else (a string,
+  // a non-integer, a negative number, a value above head, or no value at all) is refused here.
+  // Falling back to the full join path below is not an option for a real browser: pad.ts only
+  // accepts CLIENT_VARS before its first load, so on a reconnect a second CLIENT_VARS would be
+  // queued and dropped by collab_client.js, leaving the client stuck in the pending-revision state
+  // socketReconnecting() put it in. Emitting the existing 'rejected' disconnect instead shows the
+  // modal that offers a reload, and a fresh page load performs a normal (non-reconnect) join.
+  const clientRev = message.client_rev;
+  const validClientRev = typeof clientRev === 'number' && Number.isSafeInteger(clientRev) &&
+      clientRev >= 0 && clientRev <= pad.getHeadRevisionNumber();
+  if (message.reconnect && !validClientRev) {
+    messageLogger.warn(`Refusing CLIENT_READY reconnect from socket ${socket.id}: ` +
+                       'client_rev is not an integer within [0, head]');
+    // Refuse before joining the room and before any revision baseline is adopted. Reset the
+    // session record the same way the duplicate-author kick above does, so that this socket ends up
+    // in the state of a socket that never sent a CLIENT_READY: the pad context committed by
+    // handleMessage() for this message (auth, padId, readonly, ...) is dropped with it, so a later
+    // CHAT_MESSAGE or USER_CHANGES on this socket is refused as a pre-CLIENT_READY message instead
+    // of being handled against that pad. A later valid CLIENT_READY on the same socket still works,
+    // because it stages its own pending context. Like the other disconnect paths in this file
+    // (userdup, badChangeset, rateLimited) the socket itself stays connected; the client reacts to
+    // the message.
+    const previousPadId = sessionInfo.padId;
+    sessioninfos[socket.id] = {};
+    if (previousPadId != null) socket.leave(previousPadId);
+    socket.emit('message', {disconnect: 'rejected'});
+    return;
+  }
+
   if (message.reconnect) {
     // If this is a reconnect, we don't have to send the client the ClientVars again
     // Join the pad and start receiving updates
@@ -1428,7 +1473,7 @@ const handleClientReady = async (
     const revisionsNeeded = [];
     const changesets:MapArrayType<any> = {};
 
-    let startNum = message.client_rev! + 1;
+    let startNum = clientRev! + 1;
     let endNum = pad.getHeadRevisionNumber() + 1;
 
     const headNum = pad.getHeadRevisionNumber();
