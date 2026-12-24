@@ -417,6 +417,22 @@ For the editor container, you can also make it full width by adding `full-width-
 | maximum allowed file size when importing a pad, in bytes.
 | `52428800` (50 MB)
 
+| `IMPORT_MAX_UNCOMPRESSED_SIZE`
+| maximum total size of the uncompressed contents of an imported .docx, in bytes. Must not be smaller than `IMPORT_MAX_FILE_SIZE`.
+| `209715200` (200 MB)
+
+| `IMPORT_MAX_DOCUMENT_XML_SIZE`
+| maximum size of the uncompressed word/document.xml of an imported .docx, in bytes.
+| `33554432` (32 MB)
+
+| `IMPORT_MAX_DOCX_TEXT_LENGTH`
+| maximum number of characters of text an imported .docx may produce, counted after conversion and before the pad content is built.
+| `8388608` (8 MB)
+
+| `IMPORT_MAX_DOCX_XML_TAGS`
+| maximum number of XML elements an imported .docx may hold across all of its parts. Bounds the memory used by the conversion, which grows with the element count. Lower it on servers with a small heap.
+| `1000000`
+
 | `IMPORT_EXPORT_MAX_REQ_PER_IP`
 | maximum number of import/export calls per IP.
 | `10`

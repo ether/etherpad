@@ -269,7 +269,7 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
     // through the existing setPadHTML pipeline.
     if (settings.soffice == null && fileEnding === '.docx') {
       const buf = await fs.readFile(srcFile);
-      const {docxBufferToHtml} = require('../utils/ImportDocxNative');
+      const {docxBufferToHtml, DocxLimitError} = require('../utils/ImportDocxNative');
       const {separateAdjacentHeadingBlocks} = require('../utils/ExportSanitizeHtml');
       let nativeHtml: string;
       try {
@@ -283,6 +283,12 @@ const doImport = async (req:any, res:any, padId:string, authorId:string) => {
           nativeHtml = separateAdjacentHeadingBlocks(nativeHtml);
         }
       } catch (err: any) {
+        // A docx over one of the uncompressed-size limits is reported with
+        // the existing maxFileSize status ("File too big...").
+        if (err instanceof DocxLimitError) {
+          logger.warn(`Native DOCX import rejected: ${err.message}`);
+          throw new ImportError('maxFileSize');
+        }
         logger.warn(`Native DOCX import failed: ${err.stack || err}`);
         throw new ImportError('convertFailed');
       }

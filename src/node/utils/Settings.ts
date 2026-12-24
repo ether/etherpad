@@ -367,6 +367,10 @@ export type SettingsType = {
     burstPoints?: number,
   },
   importMaxFileSize: number,
+  importMaxUncompressedSize: number,
+  importMaxDocumentXmlSize: number,
+  importMaxDocxTextLength: number,
+  importMaxDocxXmlTags: number,
   apiMaxBodySize: number,
   enableAdminUITests: boolean,
   lowerCasePadIds: boolean,
@@ -1018,6 +1022,37 @@ const settings: SettingsType = {
  * File size is specified in bytes. Default is 50 MB.
  */
   importMaxFileSize: 50 * 1024 * 1024,
+  /*
+ * The maximum total size, in bytes, of the uncompressed contents of an
+ * imported .docx. A docx is a zip and its XML compresses very well, so the
+ * compressed upload size (importMaxFileSize) says little about what is
+ * expanded in memory. Images inside a docx barely compress, so this must not
+ * be set below importMaxFileSize. Default is 200 MB.
+ */
+  importMaxUncompressedSize: 200 * 1024 * 1024,
+  /*
+ * The maximum size, in bytes, of the uncompressed word/document.xml of an
+ * imported .docx. Bounds the document text itself, separately from the rest
+ * of the package (styles, images, ...). Default is 32 MB.
+ */
+  importMaxDocumentXmlSize: 32 * 1024 * 1024,
+  /*
+ * The maximum number of characters of text an imported .docx may produce,
+ * counted after conversion and before the pad content is built. Most of a
+ * real document.xml is markup, so this is far more text than a normal
+ * document holds. Default is 8 MB of characters.
+ */
+  importMaxDocxTextLength: 8 * 1024 * 1024,
+  /*
+ * The maximum number of XML elements an imported .docx may hold across all of
+ * its parts. The memory used by the conversion grows with the number of
+ * elements, not only with the size of the file, so a small document.xml made
+ * of many runs is bounded here as well. Default is 1 million elements, which
+ * covers a real document.xml of ~15-20 MB. A server started with a much
+ * smaller heap than Node's default (~2 GB) needs lower values; on such a heap
+ * even a normal large document may not fit.
+ */
+  importMaxDocxXmlTags: 1000000,
   /*
  * The maximum allowed size for a single form-encoded or multipart HTTP API
  * request body. Endpoints of the HTTP API read form fields only and never
