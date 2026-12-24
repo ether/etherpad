@@ -814,6 +814,46 @@ describe(`${__filename} (socket re-check)`, function () {
     }
   });
 
+  // The same three sockets, but every check is stamped at one and the same time, so the stamps alone
+  // cannot order them: the sweep has to fall back on the order the checks were written in.
+  it('the sweep orders checks stamped in the same millisecond by stamp order', async function () {
+    await newPad('pad');
+    settings.users = {u1: {password: 'pw-1'}, u2: {password: 'pw-2'}, u3: {password: 'pw-3'}};
+    const asked:string[] = [];
+    plugins.hooks.authorize = [makeHook('authorize', (_hookName:string, ctx:any, cb:Function) => {
+      asked.push(ctx.req?.session?.user?.username ?? '<none>');
+      return cb(['create']);
+    })];
+    const sockets:any[] = [];
+    const realNow = Date.now;
+    const t0 = realNow();
+    try {
+      // One frozen clock: the join stamps and the stamps the sweeps write are all equal.
+      (Date as any).now = () => t0;
+      for (const [name, password] of [['u1', 'pw-1'], ['u2', 'pw-2'], ['u3', 'pw-3']]) {
+        const res = await supertest.agent(common.baseUrl!)
+            .get('/p/pad').auth(name, password).expect(200);
+        const s = await common.connect(res);
+        sockets.push(s);
+        assert.equal((await handshake(s, 'pad')).type, 'CLIENT_VARS');
+      }
+      backups.maxSweepSockets = padMessageHandler.maxSweepSockets;
+      padMessageHandler.maxSweepSockets = 2;
+      asked.length = 0;
+      await padMessageHandler.sweepPadAuthorizations();
+      assert.equal(new Set(asked).size, 2,
+          `one sweep looked at more sockets than the limit: ${JSON.stringify(asked)}`);
+      asked.length = 0;
+      await padMessageHandler.sweepPadAuthorizations();
+      assert.ok(asked.includes('u3'),
+          `the socket left out by the first sweep was never re-checked: ${JSON.stringify(asked)}`);
+    } finally {
+      (Date as any).now = realNow;
+      padMessageHandler.maxSweepSockets = backups.maxSweepSockets;
+      for (const s of sockets) s.close();
+    }
+  });
+
   it('an admin without a stored grant gets no grant from the socket path', async function () {
     await newPad('pad');
     settings.users = {admin: {password: 'admin-password', is_admin: true}};

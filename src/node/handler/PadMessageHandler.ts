@@ -94,9 +94,15 @@ let authzSweepTimer:any = null;
 // asks for the read-only ID).
 const authzCacheKey = (padId:string, requestedPadId:string) => `${padId}\u0000${requestedPadId}`;
 
+// Monotonic sequence number handed out with every check stamp. Two checks stamped inside the same
+// millisecond would otherwise compare equal on their time alone, and the sweep below would fall back
+// to the order the sockets happen to be held in, which can skip a socket twice in a row.
+let authzCheckSeq = 0;
+
 // Records when the pad this socket is committed to was last re-checked.
 const stampAuthzCheck = (thisSession:any, padId:string, requestedPadId:string) => {
-  thisSession.authzCheck = {key: authzCacheKey(padId, requestedPadId), at: Date.now()};
+  thisSession.authzCheck = {key: authzCacheKey(padId, requestedPadId), at: Date.now(),
+    seq: ++authzCheckSeq};
 };
 // Drops the recorded check. A join that does not commit leaves none behind, so that the next message
 // re-checks the pad the socket is committed to instead of relying on a check of another pad.
@@ -139,7 +145,7 @@ const recheckPadAuthorization = async (socket:any, thisSession:any, padId:string
   try {
     const level = await promise;
     // Set after the decision, so that messages arriving while the hook runs are not covered by it.
-    if (stamp) thisSession.authzCheck = {key, at: Date.now()};
+    if (stamp) thisSession.authzCheck = {key, at: Date.now(), seq: ++authzCheckSeq};
     return level;
   } finally {
     if (thisSession.authzInFlight?.promise === promise) thisSession.authzInFlight = null;
@@ -177,9 +183,11 @@ exports.sweepPadAuthorizations = async () => {
         thisSession.auth?.padID ?? thisSession.padId) &&
         Date.now() - lastCheck.at < exports.authzSweepIntervalMs) continue;
     // No check yet counts as the oldest.
-    due.push({socket: s, thisSession, at: lastCheck?.at ?? 0});
+    due.push({socket: s, thisSession, at: lastCheck?.at ?? 0, seq: lastCheck?.seq ?? 0});
   }
-  due.sort((a, b) => a.at - b.at);
+  // Oldest check first; within one millisecond the most recently stamped socket goes last, so that a
+  // socket just stamped by an earlier round of this sweep is not picked again before the others.
+  due.sort((a, b) => (a.at - b.at) || (a.seq - b.seq));
   for (const entry of due.slice(0, exports.maxSweepSockets)) {
     const s = entry.socket;
     const thisSession = entry.thisSession;
