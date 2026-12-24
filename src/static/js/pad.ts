@@ -235,6 +235,7 @@ const getMyViewOverrides = () => {
       showAuthorColors: padcookie.getPref('showAuthorshipColors'),
       showLineNumbers: padcookie.getPref('showLineNumbers'),
       rtlIsTrue: padcookie.getPref('rtlIsTrue'),
+      fullWidthEditor: padcookie.getPref('fullWidthEditor'),
       padFontFamily: padcookie.getPref('padFontFamily'),
       fadeInactiveAuthorColors: padcookie.getPref('fadeInactiveAuthorColors'),
     },
@@ -708,6 +709,11 @@ const pad = {
         .prop('checked', effectiveOptions.view?.fadeInactiveAuthorColors !== false);
     $('#options-linenoscheck').prop('checked', effectiveOptions.view?.showLineNumbers !== false);
     $('#options-rtlcheck').prop('checked', !!effectiveOptions.view?.rtlIsTrue);
+    $('#options-fullwidthcheck').prop(
+        'checked',
+        effectiveOptions.view?.fullWidthEditor != null
+          ? !!effectiveOptions.view.fullWidthEditor
+          : $('html').hasClass('full-width-editor'));
     $('#viewfontmenu').val(effectiveOptions.view?.padFontFamily || '');
     // Fall back to the detected language rather than hardcoded English when the
     // user has not explicitly chosen one, so the dropdown matches the rendered
@@ -1037,6 +1043,9 @@ const pad = {
   applyOptionsChange: () => {
     const effectiveOptions = pad.getEffectivePadOptions();
     padeditor.setViewOptions(effectiveOptions.view || {});
+    if (effectiveOptions.view?.fullWidthEditor != null) {
+      skinVariants.setFullWidthEditor(!!effectiveOptions.view.fullWidthEditor);
+    }
     pad.applyShowChat(effectiveOptions.showChat !== false);
     if (effectiveOptions.showChat !== false) {
       if (effectiveOptions.lang) pad.applyLanguage(effectiveOptions.lang);
