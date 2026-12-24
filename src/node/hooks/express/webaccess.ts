@@ -102,14 +102,89 @@ const setPadAuthorization = (user:any, padId:string, level:string|boolean):strin
   return normalized;
 };
 
-// Re-run the authorization decision for one pad against the session's current user and store the
-// result in user.padAuthorizations (deleting the entry when access is denied). Used by the
-// socket.io message path so that a grant the authorize hook would now refuse does not outlive the
-// refusal on an already-connected socket. The decision matches what authorize() makes for
-// /p/<encoded padId> over HTTP.
-// Returns the level now stored for the pad ('create'/'readOnly'), false when access is denied, or
-// null when nothing was decided (no session user, or authorization is not required).
-exports.reauthorizePad = async (req:any, padId:string):Promise<string|false|null> => {
+// How long a hook call on the socket path may take before it counts as a refusal. There is no HTTP
+// response to wait for, so a hook that never answers must not stall the socket forever. The HTTP path
+// has no such limit. Exported so tests can lower it.
+exports.authzHookTimeoutMs = 5 * 1000;
+
+// Sentinel for "the hook did not answer within exports.authzHookTimeoutMs".
+const HOOK_TIMEOUT = Symbol('authzHookTimeout');
+let lastHookTimeoutLog = 0;
+
+// Races a hook call against exports.authzHookTimeoutMs. A hook that has not answered in time counts as
+// a refusal; the call itself keeps running, but its result is no longer used.
+const withAuthzHookTimeout = async (p:Promise<any>):Promise<any> => {
+  let timer:any = null;
+  try {
+    return await Promise.race([p, new Promise((resolve) => {
+      timer = setTimeout(() => resolve(HOOK_TIMEOUT), exports.authzHookTimeoutMs);
+    })]);
+  } finally {
+    if (timer != null) clearTimeout(timer);
+  }
+};
+
+// Authorization levels, weakest first. A re-check on the socket path may only lower a stored grant
+// or delete it; it never creates one and never raises a level.
+const AUTHZ_LEVELS = ['readOnly', 'modify', 'create'];
+
+// The weaker of two authorization levels ('readOnly' < 'modify' < 'create'), or false when either
+// side denies.
+const weakerAuthzLevel = (a:string, b:string|false):string|false => {
+  const normalizedB = exports.normalizeAuthzLevel(b);
+  if (!normalizedB) return false;
+  return AUTHZ_LEVELS.indexOf(a) <= AUTHZ_LEVELS.indexOf(normalizedB) ? a : normalizedB;
+};
+
+// The path a browser puts in the address bar for this pad ID. encodeURIComponent() escapes more than
+// a browser does inside a path segment ($ & + , ; = : @ are left as they are), so those are put back.
+// This is the value an authorize hook sees as req.path/resource over HTTP; the socket path presents
+// the same one so that a hook cannot tell the two apart.
+const padHttpPath = (padId:string):string => `/p/${encodeURIComponent(padId).replace(
+    /%(24|26|2B|2C|3B|3D|3A|40)/gi, (_m, hex:string) => String.fromCharCode(parseInt(hex, 16)))}`;
+
+// Logs a hook that did not answer in time, at most every 10s so that a slow plugin cannot fill the
+// log through the sockets.
+const logHookTimeout = (hookName:string) => {
+  if (Date.now() - lastHookTimeoutLog < 10 * 1000) return;
+  lastHookTimeoutLog = Date.now();
+  httpLogger.warn(`The ${hookName} hook did not answer within ${exports.authzHookTimeoutMs}ms; ` +
+                  'treating the pad as refused.');
+};
+
+// A socket.io connection has no HTTP request: its request is the engine.io handshake, whose path is
+// unrelated to the pad. Build a request that looks like the browser's request for the pad, so hooks
+// that read req.path/req.url/req.params see the pad. Object.create() keeps session, headers, ip and
+// the rest inherited from the handshake request. The properties are defined rather than assigned
+// because express defines some of them as accessors on its prototype.
+const padRequestFacade = (handshakeReq:any, requestedPadId:string):any => {
+  const path = padHttpPath(requestedPadId);
+  const req = Object.create(handshakeReq);
+  for (const [name, value] of Object.entries({path, url: path, originalUrl: path, method: 'GET',
+    params: {pad: requestedPadId}})) {
+    Object.defineProperty(req, name, {value, enumerable: true, configurable: true, writable: true});
+  }
+  return req;
+};
+
+// Re-runs the authorization decision for one pad against the session's current user. Used by the
+// socket.io message path so that a grant the authorize hook would now refuse stops being acted on by
+// an already-connected socket.
+//
+// Revoking only: below the two branches that are unchanged (an admin, and authentication turned off)
+// the hooks are called when, and only when, the session already holds a grant for this pad (the entry
+// securityManager.checkAccess reads). With no stored grant nothing is decided and no hook runs, so the
+// socket path can neither create a grant nor raise one; with a stored grant the weaker of the stored
+// and the fresh level is kept, and a refusal deletes the entry. Because it can only lower or delete,
+// what it writes to this connection's copy of the session can never be a grant that HTTP did not give.
+//
+// `padId` is the real pad ID (the key the grant is stored under); `requestedPadId` is the ID the
+// client asked for, which is what the pad's HTTP path is built from (a read-only join asks for the
+// read-only ID).
+// Returns the level now stored for the pad ('create'/'readOnly'), false when the re-check refused, or
+// null when nothing was decided (no session user, no stored grant, or authorization not required).
+exports.reauthorizePad = async (req:any, padId:string,
+    requestedPadId:string = padId):Promise<string|false|null> => {
   const user = req?.session?.user;
   if (user == null) return null;
   if (user.is_admin) return setPadAuthorization(user, padId, 'create');
@@ -118,22 +193,58 @@ exports.reauthorizePad = async (req:any, padId:string):Promise<string|false|null
     // Authorization is off: leave any stored grant untouched.
     return null;
   }
-  let level:string|boolean;
+  const stored = user.padAuthorizations != null ?
+      exports.normalizeAuthzLevel(user.padAuthorizations[padId]) : false;
+  if (!stored) {
+    // No grant for this pad: there is nothing to revoke, and calling the hooks here could create a
+    // grant that no HTTP request ever granted.
+    return null;
+  }
+  const resource = padHttpPath(requestedPadId);
+  const hookReq = padRequestFacade(req, requestedPadId);
+  let level:string|boolean = stored;
   try {
-    level = await aCallFirst0('authorize',
-        {req, res: NULL_RES, next: NULL_NEXT, resource: `/p/${encodeURIComponent(padId)}`});
+    // preAuthorize decides before authentication; on the socket path the user is already
+    // authenticated, so an explicit result here replaces the authorize hook. A plugin that only calls
+    // next() provides no result, which counts as no decision.
+    const hookContext = {req: hookReq, res: NULL_RES, next: NULL_NEXT, resource};
+    const preAuthorizeResults:any = await withAuthzHookTimeout(aCallFirst('preAuthorize', hookContext));
+    if (preAuthorizeResults === HOOK_TIMEOUT) {
+      logHookTimeout('preAuthorize');
+      level = false;
+    } else if (preAuthorizeResults.length > 0) {
+      // Same rule as checkAccess step 1 over HTTP: an explicit result permits when every entry is
+      // truthy (so a plugin may permit with e.g. 'yes' or 1), and any falsy entry refuses. A truthy
+      // result keeps the stored level; it never raises it.
+      if (!preAuthorizeResults.every((x: any) => x)) level = false;
+    } else {
+      const authorizeResult:any =
+          await withAuthzHookTimeout(aCallFirst0('authorize', hookContext));
+      if (authorizeResult === HOOK_TIMEOUT) {
+        logHookTimeout('authorize');
+        level = false;
+      } else {
+        level = authorizeResult;
+      }
+    }
   } catch (err:any) {
     httpLogger.error(`Error in authorize hook: ${err.stack || err.toString()}`);
     level = false;
   }
-  // The update stays on this connection's copy of the session and is deliberately not written back
-  // to the store: a socket has no HTTP response, and req.session here is the copy loaded at the
-  // handshake. Saving it later could overwrite what the HTTP side changed meanwhile (grants for
-  // other pads, a re-authenticated session.user) or even resurrect a session that was destroyed or
-  // expired since. Nothing needs the write: every CLIENT_READY re-runs the hook, and each HTTP
-  // request decides for itself.
-  const result = setPadAuthorization(user, padId, level);
-  return result;
+  const fresh = exports.normalizeAuthzLevel(level);
+  if (!fresh) {
+    // The update stays on this connection's copy of the session and is deliberately not written back
+    // to the store: a socket has no HTTP response, and req.session here is the copy loaded at the
+    // handshake. Saving it later could overwrite what the HTTP side changed meanwhile (grants for
+    // other pads, a re-authenticated session.user) or even resurrect a session that was destroyed or
+    // expired since. Nothing needs the write: each HTTP request decides for itself.
+    setPadAuthorization(user, padId, false);
+    httpLogger.debug(`Revoke-only re-check cleared the authorization for pad ${padId}`);
+    return false;
+  }
+  const kept = weakerAuthzLevel(stored, fresh);
+  setPadAuthorization(user, padId, kept);
+  return kept;
 };
 
 exports.userCanModify = (padId: string, req: SocketClientRequest) => {
