@@ -96,14 +96,6 @@ describe(__filename, function () {
     };
   };
 
-  /** A session handle for a socket whose join was refused; the author is known server-side only. */
-  const refusedSession = (client: any, rev: number) => ({
-    socket: client.socket,
-    msgs: client.msgs,
-    rev,
-    author: padMessageHandler.sessioninfos[client.socket.id].author,
-  });
-
   /** Builds a changeset that appends `text` in front of the trailing newline of `padText`. */
   const appendChangeset = (padText: string, text: string) => {
     const oldLen = padText.length;
@@ -127,38 +119,67 @@ describe(__filename, function () {
     return msg.data.newRev;
   };
 
-  /**
-   * Sends a USER_CHANGES from the given session and returns the server's answer (the ACCEPT_COMMIT
-   * message, a disconnect message, or null on timeout). Only messages that arrive after the call
-   * are considered, so an earlier disconnect of the same socket is not mistaken for the answer.
-   */
-  const tryEdit = async (session: any, text: string): Promise<any> => {
-    const apool = {numToAttrib: {0: ['author', session.author]}, nextNum: 1};
-    const changeset = appendChangeset(pad.text(), text);
-    const outcome = new Promise<any>((resolve) => {
-      const handler = (msg: any) => {
-        if (msg.disconnect == null && msg.data?.type !== 'ACCEPT_COMMIT') return;
-        clearTimeout(timer);
-        session.socket.off('message', handler);
-        resolve(msg);
-      };
-      const timer = setTimeout(() => {
-        session.socket.off('message', handler);
-        resolve(null);
-      }, 5000);
-      session.socket.on('message', handler);
+  /** Builds a USER_CHANGES payload that appends `text` to the current pad text. */
+  const userChangesMessage = (rev: number, text: string) => ({
+    component: 'pad',
+    type: 'COLLABROOM',
+    data: {
+      type: 'USER_CHANGES',
+      baseRev: rev,
+      changeset: appendChangeset(pad.text(), text),
+      apool: {numToAttrib: {0: ['author', 'unknown']}, nextNum: 1},
+    },
+  });
+
+  /** Sends a message and returns the ack error info (null when the server accepted it). */
+  const sendRaw = async (socket: any, message: any): Promise<any> => {
+    return await new Promise((resolve) => {
+      socket.emit('message', message, (errInfo: any) => resolve(errInfo ?? null));
     });
-    await common.sendUserChanges(session.socket, {baseRev: session.rev, changeset, apool});
-    return await outcome;
   };
 
-  /** Asserts that an edit from the given session is not accepted by the server. */
-  const expectRefusedEdit = async (session: any, text: string) => {
-    const outcome = await tryEdit(session, text);
-    assert.ok(outcome != null, 'the server did not answer the edit at all');
-    assert.notEqual(outcome.data?.type, 'ACCEPT_COMMIT',
-                    `edit was accepted: ${JSON.stringify(outcome)}`);
-    assert.ok(outcome.disconnect != null, `unexpected answer: ${JSON.stringify(outcome)}`);
+  /** Builds a CHAT_MESSAGE payload. */
+  const chatMessage = (text: string) => ({
+    component: 'pad',
+    type: 'COLLABROOM',
+    data: {type: 'CHAT_MESSAGE', message: {text}},
+  });
+
+  /** Waits until a message matching pred appears at or after msgs[fromIndex]. */
+  const waitForNew = async (
+      msgs: any[], pred: (msg: any) => boolean, fromIndex = 0, timeoutMs = 10000): Promise<any> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      for (let i = fromIndex; i < msgs.length; i++) {
+        if (pred(msgs[i])) return msgs[i];
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error(`timed out waiting for a new matching message (got ${msgs.length} messages)`);
+  };
+
+  /** Asserts that the pad holds no chat message and that nothing was broadcast to the observer. */
+  const expectNoChat = async (observer: any) => {
+    await expectNone(observer.msgs, (m) => m.data?.type === 'CHAT_MESSAGE');
+    assert.deepEqual(await pad.getChatMessages(0, 10), []);
+    assert.equal(pad.chatHead, -1);
+  };
+
+  /**
+   * Asserts that an edit from the given socket is refused: it must not be committed (no
+   * ACCEPT_COMMIT) and the pad must stay exactly as it was. The server may either answer with an
+   * error (the socket has no session any more) or with a disconnect message.
+   */
+  const expectRefusedEdit = async (client: any, text: string) => {
+    const headBefore = pad.getHeadRevisionNumber();
+    const textBefore = pad.text();
+    const errInfo = await sendRaw(client.socket, userChangesMessage(headBefore, text));
+    // Give a wrongly accepted changeset time to land before asserting on the pad state.
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(pad.getHeadRevisionNumber(), headBefore, 'the refused socket changed the pad');
+    assert.equal(pad.text(), textBefore, 'the refused socket changed the pad text');
+    const accepted = client.msgs.some((m: any) => m.data?.type === 'ACCEPT_COMMIT');
+    assert.ok(!accepted || errInfo != null, `edit was accepted: ${JSON.stringify(errInfo)}`);
   };
 
   describe('reconnect with an unusable client_rev', function () {
@@ -189,7 +210,7 @@ describe(__filename, function () {
             m.data?.type === 'CLIENT_RECONNECT');
 
         // The refused socket cannot commit an edit afterwards.
-        await expectRefusedEdit(refusedSession(reconnected, head), 'nope');
+        await expectRefusedEdit(reconnected, 'nope');
 
         // Other clients on the pad keep working.
         const writer = await join();
@@ -209,7 +230,7 @@ describe(__filename, function () {
       assert.equal(disconnect.disconnect, 'rejected');
       await expectNone(reconnected.msgs, (m) => m.type === 'CLIENT_VARS' ||
           m.data?.type === 'CLIENT_RECONNECT');
-      await expectRefusedEdit(refusedSession(reconnected, head), 'nope');
+      await expectRefusedEdit(reconnected, 'nope');
 
       const writer = await join();
       assert.equal(await edit(writer, 'hello'), pad.getHeadRevisionNumber());
@@ -242,6 +263,87 @@ describe(__filename, function () {
 
       const writer = await join();
       assert.equal(await edit(writer, 'hello'), pad.getHeadRevisionNumber());
+      await padMessageHandler.updatePadClients(pad);
+    });
+  });
+
+  describe('a refused reconnect leaves no pad session behind', function () {
+    it('drops the pad context of a socket whose reconnect was refused', async function () {
+      this.timeout(30000);
+      const reconnected = await clientReady({reconnect: true, client_rev: '5'});
+      const disconnect = await waitFor(reconnected.msgs, (m) => m.disconnect != null);
+      assert.equal(disconnect.disconnect, 'rejected');
+      // The session record is reset, like the one of a socket that never sent a CLIENT_READY.
+      assert.deepEqual(padMessageHandler.sessioninfos[reconnected.socket.id], {});
+
+      // Another client is on the pad and would receive a broadcast chat message.
+      const observer = await join();
+
+      // A chat message from the refused socket is neither stored nor broadcast.
+      const err = await sendRaw(reconnected.socket, chatMessage('from a refused socket'));
+      assert.ok(err != null, 'the server handled a CHAT_MESSAGE without a session');
+      await expectNoChat(observer);
+
+      // An edit from the refused socket does not change the pad.
+      await expectRefusedEdit(reconnected, 'nope');
+
+      // Other clients keep working.
+      assert.equal(await edit(observer, 'hello'), pad.getHeadRevisionNumber());
+      await padMessageHandler.updatePadClients(pad);
+    });
+
+    it('drops the pad context of a socket that had joined successfully before', async function () {
+      this.timeout(30000);
+      const {socket, msgs} = await join();
+      const observer = await join();
+
+      // A second CLIENT_READY on the same socket claiming an unusable revision is refused ...
+      const badRev = await common.sendMessage(socket, {
+        component: 'pad',
+        type: 'CLIENT_READY',
+        padId,
+        sessionID: null,
+        token: padutils.generateAuthorToken(),
+        reconnect: true,
+        client_rev: 'x',
+      }).then(() => null, (err: any) => err);
+      const disconnect = await waitFor(msgs, (m) => m.disconnect != null);
+      assert.equal(disconnect.disconnect, 'rejected');
+      assert.equal(badRev, null, `the refused CLIENT_READY answered with ${badRev}`);
+      assert.equal(msgs.filter((m) => m.type === 'CLIENT_VARS').length, 1);
+      assert.deepEqual(padMessageHandler.sessioninfos[socket.id], {});
+
+      // ... so neither chat nor edits from that socket reach the pad any more.
+      const err = await sendRaw(socket, chatMessage('from a former member'));
+      assert.ok(err != null, 'the server handled a CHAT_MESSAGE without a session');
+      await expectNoChat(observer);
+      await expectRefusedEdit({socket, msgs}, 'nope');
+
+      // A later valid CLIENT_READY on the same socket joins normally again.
+      const varsBefore = msgs.filter((m) => m.type === 'CLIENT_VARS').length;
+      await common.sendMessage(socket, {
+        component: 'pad',
+        type: 'CLIENT_READY',
+        padId,
+        sessionID: null,
+        token: padutils.generateAuthorToken(),
+      });
+      const clientVars = await waitForNew(msgs, (m) => m.type === 'CLIENT_VARS', varsBefore);
+      assert.equal(clientVars.data.collab_client_vars.rev, pad.getHeadRevisionNumber());
+
+      // And that rejoined socket can write again (only messages after the rejoin are considered,
+      // so the earlier 'rejected' of this socket is not mistaken for the answer).
+      const rev = clientVars.data.collab_client_vars.rev;
+      const author = padMessageHandler.sessioninfos[socket.id].author;
+      const fromIndex = msgs.length;
+      const apool = {numToAttrib: {0: ['author', author]}, nextNum: 1};
+      await Promise.all([
+        waitForNew(msgs, (m) => m.data?.type === 'ACCEPT_COMMIT', fromIndex),
+        common.sendUserChanges(socket, {
+          baseRev: rev, changeset: appendChangeset(pad.text(), 'hello'), apool}),
+      ]);
+      const commit = msgs.slice(fromIndex).find((m: any) => m.data?.type === 'ACCEPT_COMMIT');
+      assert.equal(commit.data.newRev, pad.getHeadRevisionNumber());
       await padMessageHandler.updatePadClients(pad);
     });
   });

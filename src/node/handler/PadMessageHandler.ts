@@ -1443,12 +1443,18 @@ const handleClientReady = async (
   if (message.reconnect && !validClientRev) {
     messageLogger.warn(`Refusing CLIENT_READY reconnect from socket ${socket.id}: ` +
                        'client_rev is not an integer within [0, head]');
-    // Refuse before joining the room and before any revision baseline is adopted. Like the other
-    // disconnect paths in this file (userdup, badChangeset, rateLimited) the socket itself is left
-    // connected; the client reacts to the message. handleMessage() has already removed this socket
-    // from the previous pad room, so drop the baseline a former join may have left behind: without
-    // it a later USER_CHANGES on this socket cannot match a session revision either.
-    sessionInfo.rev = undefined;
+    // Refuse before joining the room and before any revision baseline is adopted. Reset the
+    // session record the same way the duplicate-author kick above does, so that this socket ends up
+    // in the state of a socket that never sent a CLIENT_READY: the pad context committed by
+    // handleMessage() for this message (auth, padId, readonly, ...) is dropped with it, so a later
+    // CHAT_MESSAGE or USER_CHANGES on this socket is refused as a pre-CLIENT_READY message instead
+    // of being handled against that pad. A later valid CLIENT_READY on the same socket still works,
+    // because it stages its own pending context. Like the other disconnect paths in this file
+    // (userdup, badChangeset, rateLimited) the socket itself stays connected; the client reacts to
+    // the message.
+    const previousPadId = sessionInfo.padId;
+    sessioninfos[socket.id] = {};
+    if (previousPadId != null) socket.leave(previousPadId);
     socket.emit('message', {disconnect: 'rejected'});
     return;
   }
