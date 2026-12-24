@@ -3,6 +3,7 @@
 const assert = require('assert').strict;
 const common = require('../common');
 const exportEtherpad = require('../../../node/utils/ExportEtherpad');
+const importEtherpad = require('../../../node/utils/ImportEtherpad');
 const padManager = require('../../../node/db/PadManager');
 const plugins = require('../../../static/js/pluginfw/plugin_defs');
 import readOnlyManager from '../../../node/db/ReadOnlyManager';
@@ -103,6 +104,20 @@ describe(__filename, function () {
       // The serialized pad must also reflect the bounded head so that
       // re-importing reconstructs the pad at the requested rev.
       assert.equal(data[`pad:${padId}`].head, bound);
+    });
+
+    it('limits exported saved revisions to revNum so the file can be imported', async function () {
+      const pad = await padManager.getPad(padId);
+      await addRevs(pad, 4);
+      for (const rev of [1, 2, 3]) await pad.addSavedRevision(rev, 'a.saver');
+      const data = await exportEtherpad.getPadRaw(padId, null, 2);
+      const importPadId = common.randomString();
+      await importEtherpad.setPadRaw(importPadId, JSON.stringify(data));
+      const importedPad = await padManager.getPad(importPadId);
+      assert.equal(importedPad.head, 2);
+      assert.deepEqual(importedPad.getSavedRevisionsList(), [1, 2]);
+      // The exported pad itself keeps all of them.
+      assert.deepEqual(pad.getSavedRevisionsList(), [1, 2, 3]);
     });
 
     it('limits exported chat to messages posted by revNum', async function () {
