@@ -975,7 +975,7 @@ exports.createDiffHTML = async (padID: string, startRev: number, endRev: number)
   try {
     padDiff = new PadDiff(pad, startRev, endRev);
   } catch (e:any) {
-    throw {stop: e.message};
+    throw new CustomError(e.message, 'apierror');
   }
 
   const html = await padDiff.getHtml();
