@@ -107,7 +107,10 @@ exports.deleteSession = async (sessionID:string) => {
   // SessionManager.findAuthorID splits it.
   await padMessageHandler.recheckPadAccess((padId:string, auth:{sessionID:string|null}) => {
     if (!padId.startsWith(groupPrefix)) return false;
-    const sessionIDs = (auth.sessionID ?? '').replace(/^"|"$/g, '').split(',');
+    // Split and limited the same way SessionManager.findAuthorID considers the cookie.
+    const sessionIDs = [...new Set((auth.sessionID ?? '').replace(/^"|"$/g, '').split(','))]
+        .filter((id) => id !== '')
+        .slice(0, sessionManager.maxSessionIDsPerConnection);
     return sessionIDs.includes(sessionID);
   });
 };

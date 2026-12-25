@@ -306,4 +306,76 @@ describe(__filename, function () {
       sockB?.close();
     }
   });
+
+  it('a socket swept long ago is checked before a socket that joined later', async function () {
+    // A joins and is swept once; its session is then deleted without the API wrapper (no immediate
+    // re-check). B joins afterwards and has never been swept. One round must still check A first:
+    // a never-swept socket sorts by its join time, not ahead of everything else.
+    const sessA = (await API.createSession(groupID!, authorID!, Math.floor(Date.now() / 1000) +
+        3600)).sessionID;
+    // A different author, so that B joining the same pad does not look like a duplicate user.
+    const authorID2 = (await API.createAuthor('test2')).authorID;
+    const sessB = (await API.createSession(groupID!, authorID2, Math.floor(Date.now() / 1000) +
+        3600)).sessionID;
+    backups.maxSweepSockets = padMessageHandler.maxSweepSockets;
+    padMessageHandler.maxSweepSockets = 1;
+    let sockA:any = null;
+    let sockB:any = null;
+    let collA:any = null;
+    try {
+      sockA = await common.connect();
+      collA = collector(sockA);
+      sockA.emit('message', {
+        component: 'pad', type: 'CLIENT_READY', padId: padID, sessionID: sessA,
+        token: padutils.generateAuthorToken(),
+      });
+      assert.equal((await collA.waitFor((m:any) => m?.type === 'CLIENT_VARS' ||
+          m?.accessStatus != null)).type, 'CLIENT_VARS', 'join was refused');
+      await padMessageHandler.sweepPadAuthorizations();
+      // Delete A's session directly, so that only the sweep can withdraw access.
+      await sessionManager.deleteSession(sessA);
+      await sleep(5);
+      // B joins after A's sweep and is never swept.
+      sockB = await common.connect();
+      const collB = collector(sockB);
+      sockB.emit('message', {
+        component: 'pad', type: 'CLIENT_READY', padId: padID, sessionID: sessB,
+        token: padutils.generateAuthorToken(),
+      });
+      await sleep(5);
+      await padMessageHandler.sweepPadAuthorizations();
+      assert.ok(await collA.waitFor(isDisconnect), 'A was not disconnected by the sweep');
+      assert.ok(!isDisconnect(collB.msgs[collB.msgs.length - 1]), 'B was disconnected');
+    } finally {
+      padMessageHandler.maxSweepSockets = backups.maxSweepSockets;
+      sockA?.close();
+      sockB?.close();
+    }
+  });
+
+  it('only the first few session IDs of a connection are considered', async function () {
+    const limit = sessionManager.maxSessionIDsPerConnection;
+    assert.ok(limit > 0, 'the session ID limit must be positive');
+    const valid = (await API.createSession(groupID!, authorID!, Math.floor(Date.now() / 1000) +
+        3600)).sessionID;
+    // Joins with `valid` at position `pos` in a list of unknown session IDs and says whether the
+    // join was granted.
+    const joinWithList = async (pos:number) => {
+      const ids:string[] = [];
+      for (let i = 0; i < pos; i++) ids.push(`s.unknown${i}${Date.now()}${Math.random()}`);
+      ids.push(valid);
+      const s = await common.connect();
+      const c = collector(s);
+      s.emit('message', {
+        component: 'pad', type: 'CLIENT_READY', padId: padID, sessionID: ids.join(','),
+        token: padutils.generateAuthorToken(),
+      });
+      const reply = await c.waitFor((m:any) => m?.type === 'CLIENT_VARS' || m?.accessStatus != null);
+      c.detach();
+      s.close();
+      return reply.type === 'CLIENT_VARS';
+    };
+    assert.ok(await joinWithList(limit - 1), 'a session inside the limit was not granted');
+    assert.ok(!(await joinWithList(limit)), 'a session beyond the limit was granted');
+  });
 });

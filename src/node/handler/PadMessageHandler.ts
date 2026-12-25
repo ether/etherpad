@@ -181,8 +181,9 @@ exports.sweepPadAuthorizations = async () => {
     if (lastCheck != null && lastCheck.key === authzCacheKey(thisSession.padId,
         thisSession.auth?.padID ?? thisSession.padId) &&
         Date.now() - lastCheck.at < exports.authzSweepIntervalMs) continue;
-    // No check yet counts as the oldest.
-    const swept = thisSession.sweptAt;
+    // A never-swept socket sorts by its join time, so that sockets joining later cannot push an
+    // idle socket out of every round.
+    const swept = thisSession.sweptAt ?? thisSession.joinedAt;
     due.push({socket: s, thisSession, at: lastCheck?.at ?? 0, seq: lastCheck?.seq ?? 0,
       sweptAt: swept?.at ?? 0, sweptSeq: swept?.seq ?? 0});
   }
@@ -895,6 +896,8 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
     thisSession.readonly = pending.readonly;
     // The join committed: from now on this check covers the pad the socket is committed to.
     stampAuthzCheck(thisSession, pending.padId, auth.padID);
+    // When the socket joined, so that a never-swept socket does not sort ahead of one swept long ago.
+    thisSession.joinedAt = {at: Date.now(), seq: ++authzCheckSeq};
     if (previousSession && previousSession.padId !== pending.padId) {
       // The socket has already left the old room, so a failing author lookup or userLeave hook
       // must not abort the new join and strand the socket outside both rooms.
