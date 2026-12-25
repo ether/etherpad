@@ -14,5 +14,7 @@ If you're making a big change, please explain what problem it solves:
 
 ### UI changes
 
+<!-- A check fails this pull request when it changes UI files (src/static/**, src/templates/**, admin/**, ui/**, src/locales/en.json) unless the second box below is ticked. If your PR does not change any UI file, no box is needed. -->
+
 - [ ] This PR doesn't add or change anything users see or interact with.
 - [ ] This PR changes the UI, and I clicked through it myself in a browser and I'm happy with the UI/UX. If an AI tool wrote any of it, only tick this after you've tried it yourself.
