@@ -501,6 +501,36 @@ describe(__filename, function () {
     });
   });
 
+  describe('sweep timer', function () {
+    it('waits the whole sweepIntervalHours when it is longer than a timer can hold', async function () {
+      // 30 days is more than setTimeout() can hold (2^31-1 ms, about 24.8 days).
+      settings.padRetention = {enabled: true, deleteAfterDays: 30, sweepIntervalHours: 30 * 24};
+      // No pads and no records, so a sweep does no real database work while
+      // the timers are fake.
+      const listStub = sinon.stub(padManager, 'listAllPads')
+          .callsFake(async () => ({padIDs: [] as string[]}));
+      const pagedStub = sinon.stub(db, 'findKeysPaged').callsFake(async () => [] as string[]);
+      const clock = sinon.useFakeTimers({now: Date.now(), toFake: ['setTimeout', 'clearTimeout']});
+      try {
+        padRetention.start();
+        await clock.tickAsync(60 * 1000);
+        assert.equal(listStub.callCount, 1, 'first sweep');
+        // A delay too long for the timer would run the next sweep after 1 ms.
+        await clock.tickAsync(10);
+        assert.equal(listStub.callCount, 1, 'sweep started again right away');
+        await clock.tickAsync(30 * DAY_MS - 10 - 1);
+        assert.equal(listStub.callCount, 1, 'sweep started before the interval was up');
+        await clock.tickAsync(1);
+        assert.equal(listStub.callCount, 2, 'no sweep once the interval was up');
+      } finally {
+        padRetention.stop();
+        clock.restore();
+        pagedStub.restore();
+        listStub.restore();
+      }
+    });
+  });
+
   describe('CLIENT_READY', function () {
     const openPad = async (padId: string) => {
       const res = await agent.get(`/p/${padId}`).expect(200);
