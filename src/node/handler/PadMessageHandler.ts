@@ -170,7 +170,6 @@ const disconnectFromPad = (socket:any, padId:string) => {
 // at most exports.maxSweepSockets sockets per round, oldest check first, one re-check at a time.
 // Exported so tests can call it directly.
 exports.sweepPadAuthorizations = async () => {
-  if (!settings.requireAuthentication || !settings.requireAuthorization) return;
   if (socketio == null) return;
   // Sockets without a committed pad take no slot, and the ones that are due are checked oldest first,
   // so that a steady stream of active sockets cannot keep the idle ones out of the sweep.
@@ -183,22 +182,89 @@ exports.sweepPadAuthorizations = async () => {
         thisSession.auth?.padID ?? thisSession.padId) &&
         Date.now() - lastCheck.at < exports.authzSweepIntervalMs) continue;
     // No check yet counts as the oldest.
-    due.push({socket: s, thisSession, at: lastCheck?.at ?? 0, seq: lastCheck?.seq ?? 0});
+    const swept = thisSession.sweptAt;
+    due.push({socket: s, thisSession, at: lastCheck?.at ?? 0, seq: lastCheck?.seq ?? 0,
+      sweptAt: swept?.at ?? 0, sweptSeq: swept?.seq ?? 0});
   }
-  // Oldest check first; within one millisecond the most recently stamped socket goes last, so that a
-  // socket just stamped by an earlier round of this sweep is not picked again before the others.
-  due.sort((a, b) => (a.at - b.at) || (a.seq - b.seq));
+  // Order by the sweep's own visit stamp first (never-swept counts as the oldest), so that a socket
+  // whose authzCheck was cleared by a refused join cannot monopolise every round; the authzCheck
+  // order only breaks ties. Within one millisecond the most recently stamped socket goes last, so
+  // that a socket just stamped by an earlier round of this sweep is not picked again before the
+  // others.
+  due.sort((a, b) => (a.sweptAt - b.sweptAt) || (a.sweptSeq - b.sweptSeq) ||
+      (a.at - b.at) || (a.seq - b.seq));
   for (const entry of due.slice(0, exports.maxSweepSockets)) {
     const s = entry.socket;
     const thisSession = entry.thisSession;
-    // Capture the committed pad before the await: the socket may have moved on meanwhile.
+    // Record the visit whatever the outcome, so that the next round moves on to another socket.
+    thisSession.sweptAt = {at: Date.now(), seq: ++authzCheckSeq};
+    // Capture the committed pad and the credentials before the await: the socket may have moved on
+    // meanwhile.
     const padId = thisSession.padId;
-    const requestedPadId = thisSession.auth?.padID ?? padId;
+    const auth = thisSession.auth;
+    const requestedPadId = auth?.padID ?? padId;
     // force: the sweep applies its own interval above, and the per-message interval must not hide
     // the re-check from it.
     const level = await recheckPadAuthorization(s, thisSession, padId, true, requestedPadId);
     if (sessioninfos[s.id] !== thisSession || thisSession.padId !== padId) continue;
-    if (authzLevelBelowSession(level, thisSession)) disconnectFromPad(s, padId);
+    if (authzLevelBelowSession(level, thisSession)) {
+      disconnectFromPad(s, padId);
+      continue;
+    }
+    // The hook did not refuse: still re-run the access check with the values the socket joined with,
+    // so that a withdrawn session or a made-private group pad stops the updates too. resolveAuthor
+    // false: the sweep only uses accessStatus and must not bump the author record.
+    try {
+      const {session: {user} = {}} = credentialRequest(s);
+      const {accessStatus} = await securityManager.checkAccess(auth.padID, auth.sessionID,
+          auth.token, user, {resolveAuthor: false});
+      if (sessioninfos[s.id] !== thisSession || thisSession.padId !== padId) continue;
+      // Credentials replaced during the await (a new CLIENT_READY on this socket): skip, so that a
+      // denial decided on stale credentials does not disconnect a socket that now has access.
+      if (thisSession.auth !== auth) continue;
+      if (accessStatus !== 'grant') {
+        disconnectFromPad(s, padId);
+        continue;
+      }
+      // Nothing stamped the committed pad above (authorization not required): stamp it now, so that
+      // the next round starts with another socket instead of picking the same oldest ones again.
+      if (level == null) stampAuthzCheck(thisSession, padId, requestedPadId);
+    } catch (err:any) {
+      messageLogger.error(`Error while sweeping pad access: ${err.stack || err}`);
+      // A check that could not be completed leaves the socket alone; the next round retries it.
+    }
+  }
+};
+
+// Re-runs the access check right away for every joined socket whose committed pad matches
+// `padIdFilter`, one at a time. Used when access is withdrawn without a message from the socket
+// (a deleted session, a pad turned private). Errors are logged and never escape to the caller.
+// Exported so callers outside this module can trigger it.
+exports.recheckPadAccess = async (padIdFilter:(padId:string, auth:{padID:string, sessionID:string|null, token:string}) => boolean) => {
+  if (socketio == null) return;
+  for (const s of socketio.sockets?.sockets?.values?.() ?? []) {
+    const thisSession = sessioninfos[s.id];
+    if (thisSession == null || thisSession.padId == null) continue;
+    // Capture the committed pad and the credentials before the await: the socket may have moved on
+    // meanwhile.
+    const padId = thisSession.padId;
+    const auth = thisSession.auth;
+    if (!padIdFilter(padId, auth)) continue;
+    try {
+      const {session: {user} = {}} = credentialRequest(s);
+      const {accessStatus} = await securityManager.checkAccess(auth.padID, auth.sessionID,
+          auth.token, user, {resolveAuthor: false});
+      if (sessioninfos[s.id] !== thisSession || thisSession.padId !== padId) continue;
+      // Credentials replaced during the await: skip, so that a denial decided on stale credentials
+      // does not disconnect a socket that now has access.
+      if (thisSession.auth !== auth) continue;
+      if (accessStatus !== 'grant') {
+        disconnectFromPad(s, padId);
+      }
+    } catch (err:any) {
+      messageLogger.error(`Error while re-checking pad access: ${err.stack || err}`);
+      // A check that could not be completed leaves the socket alone.
+    }
   }
 };
 
@@ -785,6 +851,12 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
     // The join did not commit: leave no check behind for the messages that follow.
     if (pending) clearAuthzCheck(thisSession);
     socket.emit('message', {accessStatus});
+    if (!pending && thisSession.padId === messagePadId && thisSession.auth === auth) {
+      // Access to the pad this socket is already in was withdrawn: take it out of the room, so that
+      // it stops receiving updates. A refused join must not evict the socket from another pad, and a
+      // socket whose credentials were replaced mid-message keeps its new access.
+      disconnectFromPad(socket, messagePadId);
+    }
     throw new Error('access denied');
   }
   if (sessioninfos[socket.id] !== thisSession) throw new Error('client disconnected');

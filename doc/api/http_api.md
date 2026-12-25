@@ -326,6 +326,8 @@ Sessions can be created between a group and an author. This allows an author to 
 
 creates a new session. validUntil is an unix timestamp in seconds
 
+When validUntil passes, open pad connections that rely on the session are disconnected by the server's periodic re-check, normally within a minute (longer on a server with many open connections).
+
 *Example returns:*
 * `{code: 0, message:"ok", data: {sessionID: "s.s8oes9dhwrvt0zif"}}`
 * `{code: 1, message:"groupID doesn't exist", data: null}`
@@ -337,6 +339,8 @@ creates a new session. validUntil is an unix timestamp in seconds
 * API >= 1
 
 deletes a session
+
+Open pad connections that relied on this session are re-checked and disconnected straight away on the server that handles the call.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
@@ -699,6 +703,8 @@ returns the id of the pad mapped to the given read-only id. The query parameter 
 * API >= 1
 
 sets a boolean for the public status of a group pad
+
+Setting it to false disconnects open connections to the pad that have no valid session for its group.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
