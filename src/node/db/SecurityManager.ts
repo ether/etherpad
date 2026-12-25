@@ -57,7 +57,8 @@ const DENY = Object.freeze({accessStatus: 'deny'});
  * @param {Object} userSettings
  * @return {DENY|{accessStatus: String, authorID: String}}
  */
-exports.checkAccess = async (padID:string, sessionCookie:string, token:string, userSettings:UserSettingsObject) => {
+exports.checkAccess = async (padID:string, sessionCookie:string, token:string, userSettings:UserSettingsObject,
+    opts:{resolveAuthor?:boolean} = {}) => {
   if (!padID) {
     authLogger.debug('access denied: missing padID');
     return DENY;
@@ -125,9 +126,11 @@ exports.checkAccess = async (padID:string, sessionCookie:string, token:string, u
 
   // Resolve the author only once access is granted, so a denied request does
   // not leave an author record behind.
+  // resolveAuthor false skips the author lookup (and its DB writes): callers that only use
+  // accessStatus, such as the periodic sweep, must not touch the author record.
   const grant = async () => ({
     accessStatus: 'grant',
-    authorID: sessionAuthorID || await authorManager.getAuthorId(token, userSettings),
+    ...(opts.resolveAuthor === false ? {} : {authorID: sessionAuthorID || await authorManager.getAuthorId(token, userSettings)}),
   });
 
   if (!padID.includes('$')) {
