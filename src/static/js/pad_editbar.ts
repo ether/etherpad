@@ -180,6 +180,18 @@ exports.padeditbar = new class {
     this._lastTrigger = null;
     this._openedPopup = false;
     this._lastKeyboardState = '';
+    // The numbers published by the last update, so that the re-sampling below
+    // can tell whether anything moved at all.
+    this._lastPublishedGeometry = '';
+    // ...and the one before it, so re-sampling can tell whether anything moved.
+    this._previousPublishedGeometry = '';
+    // The one pending animation frame of an update, if there is one.
+    this._keyboardInsetFrame = null;
+    // Timestamp until which the geometry is re-sampled every frame (see
+    // startKeyboardInsetResampling), and how many frames in a row published
+    // nothing new.
+    this._resampleUntil = 0;
+    this._resampleStableFrames = 0;
   }
 
   init() {
@@ -254,8 +266,35 @@ exports.padeditbar = new class {
     // anything pinned with `bottom: 0` ends up behind it. Track it here and let
     // CSS move the mobile bottom bar above the keyboard (see toolbar.css).
     this.updateKeyboardInset();
-    window.visualViewport?.addEventListener('resize', () => this.updateKeyboardInset());
-    window.visualViewport?.addEventListener('scroll', () => this.updateKeyboardInset());
+    // Publish synchronously on every event, so that anything reading the
+    // geometry right after one sees it; the re-sampling only adds frames on
+    // top of that, it does not replace it.
+    // A resize means something is being laid out — most often the on-screen
+    // keyboard coming in, which iOS animates over several frames and reports
+    // only part way through. Re-sample for a while afterwards so the final
+    // geometry is published even when no further event ever arrives.
+    window.visualViewport?.addEventListener('resize', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
+    // A pan moves the visible area without changing what the bars leave for
+    // the editor, so it never brings the caret back; it still has to be
+    // followed, or the pinned bars lag behind the pan.
+    window.visualViewport?.addEventListener('scroll', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
+    // Same for the two events that happen outside the Visual Viewport API but
+    // mean the same thing: the window was resized, or focus went somewhere
+    // that raises a keyboard.
+    $(window).on('resize', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
+    $(document).on('focusin', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
 
     this._registerDefaultCommands();
 
@@ -477,7 +516,16 @@ exports.padeditbar = new class {
     // ask whether the line is on screen *before* publishing anything below:
     // that is the last moment the geometry it was measured against can still
     // be seen.
-    const state = `${inset}:${viewportTop}:${editbarHeight}:${actionBarHeight}`;
+    //
+    // Only what can take the line out of sight belongs in that comparison: how
+    // much keyboard there is, and how tall the two bars are. Where the visible
+    // area sits, and how much of the window the keyboard hides behind a pan,
+    // do not — a pan leaves the band the editor gets exactly as it was (the
+    // body is pinned at --viewport-top with the bars), yet counting one as a
+    // change dragged the pad back to the caret every time the user scrolled
+    // away from it, because iOS fires visualViewport 'scroll' for every pan,
+    // including the ones that only reach the pad's scroll limit. #8597.
+    const state = `${covered}:${editbarHeight}:${actionBarHeight}`;
     const changed = state !== this._lastKeyboardState;
     const bringCaretBack = changed && covered > 0 && caretIsOnScreen();
     if (changed) this._lastKeyboardState = state;
@@ -493,9 +541,60 @@ exports.padeditbar = new class {
     document.body.style.setProperty('--editbar-height', `${editbarHeight}px`);
     document.body.style.setProperty('--actionbar-height', `${actionBarHeight}px`);
     document.body.classList.toggle('keyboard-open', covered > 0);
+    this._lastPublishedGeometry = `${inset}:${viewportTop}:${editbarHeight}:${actionBarHeight}`;
     if (bringCaretBack && padeditor?.ace) {
       padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView(false));
     }
+  }
+
+  // Run an update on the next animation frame, at most one pending at a time.
+  // Events arrive in bursts (a pan fires 'scroll' every frame, a resize several
+  // times while the keyboard animates in) and each update measures the layout,
+  // so they are coalesced rather than run once per event.
+  scheduleKeyboardInsetUpdate() {
+    if (this._keyboardInsetFrame !== null) return;
+    this._keyboardInsetFrame = requestAnimationFrame(() => {
+      this._keyboardInsetFrame = null;
+      this.updateKeyboardInset();
+      this._continueKeyboardInsetResampling();
+    });
+  }
+
+  // Keep re-sampling the geometry every frame for about a second after
+  // something started moving it. iOS Safari fires visualViewport 'resize' while
+  // the keyboard, its suggestion strip and the accessory bar are still
+  // animating in, and often fires nothing at all once that has finished — so
+  // sampling only on events publishes the first, too small, height and leaves
+  // the bottom bar behind the keyboard until the next event happens to come.
+  // Stops early once the published numbers have been stable for a while.
+  startKeyboardInsetResampling(durationMs = 1000) {
+    this._resampleUntil = Date.now() + durationMs;
+    this._resampleStableFrames = 0;
+    this.scheduleKeyboardInsetUpdate();
+  }
+
+  _continueKeyboardInsetResampling() {
+    if (this._resampleUntil === 0) return;
+    const now = Date.now();
+    if (now >= this._resampleUntil) {
+      this._resampleUntil = 0;
+      this._resampleStableFrames = 0;
+      return;
+    }
+    if (this._lastPublishedGeometry === this._previousPublishedGeometry) {
+      this._resampleStableFrames += 1;
+      // Nothing moved for ten frames in a row: whatever was animating has
+      // settled, and there is no point in spending a frame per tick on it.
+      if (this._resampleStableFrames >= 10) {
+        this._resampleUntil = 0;
+        this._resampleStableFrames = 0;
+        return;
+      }
+    } else {
+      this._resampleStableFrames = 0;
+    }
+    this._previousPublishedGeometry = this._lastPublishedGeometry;
+    this.scheduleKeyboardInsetUpdate();
   }
 
   checkAllIconsAreDisplayedInToolbar() {
