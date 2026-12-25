@@ -1,65 +1,101 @@
 #!/usr/bin/env bash
-# Tests bin/checkPrTemplate.sh against a set of pull request descriptions.
-# Exits non-zero if any case gives the wrong result.
+# Tests bin/checkPrTemplate.sh. Exits non-zero if any case gives a wrong result.
 
 set -uo pipefail
 
-MY_DIR=$(cd "${0%/*}" && pwd -P) || exit 1
-CHECKER="${MY_DIR}/checkPrTemplate.sh"
+here=$(cd "$(dirname "$0")" && pwd)
+checker="$here/checkPrTemplate.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
-SECTION='### UI changes
+BODY_A="""### UI changes
 
-- [ ] This PR doesn'"'"'t add or change anything users see or interact with.
-- [ ] This PR changes the UI, and I clicked through it myself in a browser and I'"'"'m happy with the UI/UX.'
+- [x] This PR doesn't add or change anything users see or interact with.
+- [ ] This PR changes the UI, and I clicked through it myself in a browser and I'm happy with the UI/UX."""
+
+BODY_B="""### UI changes
+
+- [ ] This PR doesn't add or change anything users see or interact with.
+- [x] This PR changes the UI, and I clicked through it myself in a browser and I'm happy with the UI/UX."""
+
+BODY_NONE="""### UI changes
+
+- [ ] This PR doesn't add or change anything users see or interact with.
+- [ ] This PR changes the UI, and I clicked through it myself in a browser and I'm happy with the UI/UX."""
+
+BODY_EMPTY=''
+BODY_NO_SECTION='Some description without the section.'
+BODY_COMMENT_ONLY="""<!--
+- [x] This PR changes the UI, and I clicked through it myself
+-->
+### UI changes
+
+- [ ] This PR doesn't add or change anything users see or interact with.
+- [ ] This PR changes the UI, and I clicked through it myself in a browser."""
+
+BODY_STAR_X="""### UI changes
+
+- [ ] This PR doesn't add or change anything users see or interact with.
+* [X] This PR changes the UI, and I clicked through it myself in a browser."""
+
+BODY_CRLF=$(printf '%s\n' "$BODY_B" | awk '{ printf "%s\r\n", $0 }')
+
+UI_FILES="$tmp/ui.txt"
+cat > "$UI_FILES" <<'LIST'
+src/static/js/pad.js
+README.md
+LIST
+
+NO_UI_FILES="$tmp/noui.txt"
+printf 'docs/readme.md\ntsconfig.json\n' > "$NO_UI_FILES"
+
+TEST_ONLY="$tmp/tests.txt"
+printf 'src/tests/frontend/x.spec.ts\nadmin/tests/a.test.ts\n' > "$TEST_ONLY"
+
+EN_JSON="$tmp/en.json"
+printf 'src/locales/en.json\n' > "$EN_JSON"
+
+FR_JSON="$tmp/fr.json"
+printf 'src/locales/fr.json\n' > "$FR_JSON"
 
 failures=0
 
-# run <name> <expected exit status> <body>
+# run <name> <expected: pass|fail> <changed-files-file-or-MISSING> <body>
 run() {
-  local name=$1 expected=$2 body=$3 actual
-  PR_BODY="$body" bash "$CHECKER" >/dev/null 2>&1
-  actual=$?
-  if [ "$actual" -eq "$expected" ]; then
-    echo "ok   - $name"
+  local name=$1 expected=$2 files=$3 body=$4 out status
+  if [ "$files" = MISSING ]; then
+    out=$(PR_BODY="$body" CHANGED_FILES_FILE="$tmp/does-not-exist.txt" bash "$checker" 2>&1)
   else
-    echo "FAIL - $name (expected exit $expected, got $actual)"
+    out=$(PR_BODY="$body" CHANGED_FILES_FILE="$files" bash "$checker" 2>&1)
+  fi
+  status=$?
+  local actual=fail
+  [ "$status" -eq 0 ] && actual=pass
+  if [ "$actual" != "$expected" ]; then
+    echo "FAIL: $name (expected $expected, got $actual)"
+    echo "$out" | sed 's/^/      /'
     failures=$((failures + 1))
+  else
+    echo "ok:   $name ($actual)"
   fi
 }
 
-run "first box ticked" 0 '### UI changes
+run "no UI files, empty body" pass "$NO_UI_FILES" "$BODY_EMPTY"
+run "no UI files, no section" pass "$NO_UI_FILES" "$BODY_NO_SECTION"
+run "UI file, second box ticked" pass "$UI_FILES" "$BODY_B"
+run "UI file, first box only" fail "$UI_FILES" "$BODY_A"
+run "UI file, none ticked" fail "$UI_FILES" "$BODY_NONE"
+run "UI file, section deleted" fail "$UI_FILES" "$BODY_NO_SECTION"
+run "UI file, tick only inside HTML comment" fail "$UI_FILES" "$BODY_COMMENT_ONLY"
+run "only test files changed" pass "$TEST_ONLY" "$BODY_EMPTY"
+run "src/locales/en.json changed, no tick" fail "$EN_JSON" "$BODY_NONE"
+run "src/locales/fr.json only" pass "$FR_JSON" "$BODY_EMPTY"
+run "UI file, '* [X]' capital X style" pass "$UI_FILES" "$BODY_STAR_X"
+run "UI file, CRLF body with second box" pass "$UI_FILES" "$BODY_CRLF"
+run "CHANGED_FILES_FILE missing" fail MISSING "$BODY_B"
 
-- [x] This PR doesn'"'"'t add or change anything users see or interact with.
-- [ ] This PR changes the UI, and I clicked through it myself in a browser.'
-
-run "second box ticked" 0 "$(printf '%s\n' "$SECTION" \
-  | sed "s/^- \[ \] This PR changes/- [x] This PR changes/")"
-
-run "both boxes ticked" 1 "$(printf '%s\n' "$SECTION" \
-  | sed 's/^- \[ \]/- [x]/')"
-
-run "no box ticked" 1 "$SECTION"
-
-run "section deleted" 1 "Just a description of my change."
-
-run "empty body" 1 ""
-
-run "ticked box only inside an HTML comment" 1 '<!--
-'"$SECTION"'
--->
-
-A description without any checkbox.'
-
-run "* [X] style with capital X" 0 '* [ ] This PR doesn'"'"'t add or change anything users see or interact with.
-* [X] This PR changes the UI, and I clicked through it myself in a browser.'
-
-run "Windows line endings" 0 "$(printf '%s\r\n%s\r\n' \
-  '- [x] This PR doesn'"'"'t add or change anything users see or interact with.' \
-  '- [ ] This PR changes the UI, and I clicked through it myself in a browser.')"
-
-if [ "$failures" -ne 0 ]; then
+if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed."
   exit 1
 fi
-
 echo "All cases passed."

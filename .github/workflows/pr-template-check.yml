@@ -11,7 +11,7 @@ name: PR template check
 # tamper with the check. That is safe here because this job only reads the
 # pull request description via an environment variable, never checks out or
 # executes any code from the pull request head, uses no secrets, and has
-# contents: read permissions only.
+# contents: read and pull-requests: read permissions only (no write access).
 on:
   pull_request_target:
     types:
@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - name: Skip bots
         id: skip
@@ -53,9 +54,19 @@ jobs:
           sparse-checkout: bin/checkPrTemplate.sh
           sparse-checkout-cone-mode: false
 
+      - name: List the changed files
+        if: steps.skip.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
+            --jq '.[].filename' > "$RUNNER_TEMP/changed-files.txt"
+
       - name: Check the UI changes boxes
         if: steps.skip.outputs.skip != 'true'
         env:
           # Same reason as above: the description is user-controlled text.
           PR_BODY: ${{ github.event.pull_request.body }}
+          CHANGED_FILES_FILE: ${{ runner.temp }}/changed-files.txt
         run: bash bin/checkPrTemplate.sh
