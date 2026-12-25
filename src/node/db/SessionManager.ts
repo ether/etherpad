@@ -38,7 +38,7 @@ const authorManager = require('./AuthorManager');
  */
 // At most this many distinct session IDs per connection are looked up, so that one socket cannot
 // make every access re-check pay for a huge list.
-exports.maxSessionIDsPerConnection = 10;
+exports.maxSessionIDsPerConnection = 100;
 
 exports.findAuthorID = async (groupID:string, sessionCookie: string) => {
   if (!sessionCookie) return undefined;
