@@ -304,16 +304,21 @@ test('the keyboard inset follows a final height that arrives many frames after t
         // Wait on wall clock, not a fixed frame count: the resampling window is
         // 1000ms of wall clock, so a frame-counted wait overshoots it on a slow
         // runner (30 frames take ~1s at 30fps) and the silent change then lands
-        // after sampling has stopped. Stay clearly past the ten unchanged frames
-        // an older heuristic gave up on (~170ms at 60fps) while staying well
-        // inside the window: at least 12 frames and at least 250ms, capped at
-        // 500ms so a slow runner cannot drift out of the window either.
+        // after sampling has stopped. Both conditions must hold before the
+        // silent change: at least 12 frames (clearly past the ten unchanged
+        // frames an older heuristic gave up on, ~170ms at 60fps) AND at least
+        // 250ms elapsed. The 5000ms cap only stops the test hanging; hitting it
+        // first is a failure, not something to carry on past.
         const startedAt = Date.now();
         let frames = 0;
-        while (Date.now() - startedAt < 500) {
+        while (!(frames >= 12 && Date.now() - startedAt >= 250)) {
+          if (Date.now() - startedAt > 5000) {
+            throw new Error(
+                `keyboard inset wait timed out after ${frames} frames and ` +
+                `${Date.now() - startedAt}ms without reaching 12 frames and 250ms`);
+          }
           await new Promise((resolve) => requestAnimationFrame(resolve));
           frames++;
-          if (frames >= 12 && Date.now() - startedAt >= 250) break;
         }
         setSilently({height: window.innerHeight - keyboardHeight});
       }, KEYBOARD_HEIGHT);
