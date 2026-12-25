@@ -98,6 +98,13 @@ const touchPad = async (page: Page, type: 'touchstart'|'touchmove') => page.eval
   outerDoc.dispatchEvent(new Event(kind, {bubbles: true}));
 }, type);
 
+// A pointer going down somewhere on the page itself — the toolbar, or the
+// space around the editor — rather than inside the pad. Dispatched on the
+// top-level document, which is where such a gesture lands.
+const pointerDownOnPage = async (page: Page) => page.evaluate(() => {
+  document.dispatchEvent(new Event('pointerdown', {bubbles: true}));
+});
+
 // Where a pad line sits in window coordinates. The lines live in the ace_inner
 // iframe nested inside ace_outer, so the two frames' rectangles have to be
 // walked up to end up in the same coordinates as everything else here.
@@ -270,4 +277,67 @@ test('the keyboard inset follows a keyboard that finishes animating in silently'
           getComputedStyle(document.body).getPropertyValue('--keyboard-inset'), 10)),
           {timeout: 3000, message: '--keyboard-inset reaches the final keyboard height'})
           .toBe(KEYBOARD_HEIGHT);
+    });
+
+
+// The keyboard reports its height in steps, and the step that matters can
+// arrive silently long after the movement has looked finished: iOS animates
+// the keyboard, then its suggestion strip, then the accessory bar, and often
+// announces none of the later ones. Sampling that stops as soon as a few frames
+// agree therefore publishes an intermediate height and leaves the bottom bar
+// behind the keyboard for good.
+test('the keyboard inset follows a final height that arrives many frames after the resize',
+    async ({page}) => {
+      await fillPad(page);
+
+      // The keyboard starts coming in — this is the `resize` event — and the
+      // rest of the animation happens with no event at all, well past the ten
+      // frames a "nothing moved" heuristic would have waited for (~170ms at
+      // 60fps, against a one second sampling window).
+      await page.evaluate(async (keyboardHeight) => {
+        const set = (window as unknown as {__setFakeViewport: (changes: FakeViewport) => void})
+            .__setFakeViewport;
+        const setSilently =
+            (window as unknown as {__setFakeViewportSilently: (c: FakeViewport) => void})
+                .__setFakeViewportSilently;
+        set({height: window.innerHeight - 120});
+        const framesToWait = 30;
+        for (let frame = 0; frame < framesToWait; frame++) {
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        }
+        setSilently({height: window.innerHeight - keyboardHeight});
+      }, KEYBOARD_HEIGHT);
+
+      // The final geometry is published even though nothing announced it, and
+      // not a moment before the change happened.
+      await expect.poll(async () => page.evaluate(() => parseInt(
+          getComputedStyle(document.body).getPropertyValue('--keyboard-inset'), 10)),
+          {timeout: 3000, message: '--keyboard-inset reaches the final keyboard height'})
+          .toBe(KEYBOARD_HEIGHT);
+    });
+
+// The other half of symptom 1, for the gestures that do not happen inside the
+// editor: a pan started on the toolbar, or the editor's scrollbar dragged with
+// a mouse. Both are the user taking over, so both have to beat a reveal that
+// is still waiting for its timer.
+test('a pointer down on the page cancels the caret reveal the keyboard just queued',
+    async ({page}) => {
+      await fillPad(page);
+      // Put the caret on a middle line, not the last one.
+      const lines = page.frameLocator('iframe[name="ace_outer"]')
+          .frameLocator('iframe[name="ace_inner"]').locator('#innerdocbody > div');
+      await lines.nth(24).click();
+      // Low in the window: perfectly visible while the keyboard is closed, and
+      // exactly where the keyboard will cover once it opens.
+      await scrollLineToWindowY(page, 'line 25', 600);
+      const before = await editorScrollY(page);
+
+      await setKeyboardHeight(page, KEYBOARD_HEIGHT);
+      // The pointer goes down outside the editor while the reveal is still
+      // waiting for its timer.
+      await page.waitForTimeout(60);
+      await pointerDownOnPage(page);
+      await page.waitForTimeout(800);
+
+      expect(await editorScrollY(page)).toBe(before);
     });

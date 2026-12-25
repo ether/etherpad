@@ -180,18 +180,11 @@ exports.padeditbar = new class {
     this._lastTrigger = null;
     this._openedPopup = false;
     this._lastKeyboardState = '';
-    // The numbers published by the last update, so that the re-sampling below
-    // can tell whether anything moved at all.
-    this._lastPublishedGeometry = '';
-    // ...and the one before it, so re-sampling can tell whether anything moved.
-    this._previousPublishedGeometry = '';
     // The one pending animation frame of an update, if there is one.
     this._keyboardInsetFrame = null;
     // Timestamp until which the geometry is re-sampled every frame (see
-    // startKeyboardInsetResampling), and how many frames in a row published
-    // nothing new.
+    // startKeyboardInsetResampling).
     this._resampleUntil = 0;
-    this._resampleStableFrames = 0;
   }
 
   init() {
@@ -281,8 +274,11 @@ exports.padeditbar = new class {
     // the editor, so it never brings the caret back; it still has to be
     // followed, or the pinned bars lag behind the pan.
     window.visualViewport?.addEventListener('scroll', () => {
-      this.updateKeyboardInset();
-      this.startKeyboardInsetResampling();
+      // Only the coalesced frame update: a pan cannot keep changing silently
+      // the way a keyboard animating in can, and measuring twice per event —
+      // once here, once on the frame the resampler schedules — would put two
+      // layout reads into every frame of a drag.
+      this.scheduleKeyboardInsetUpdate();
     });
     // Same for the two events that happen outside the Visual Viewport API but
     // mean the same thing: the window was resized, or focus went somewhere
@@ -541,7 +537,6 @@ exports.padeditbar = new class {
     document.body.style.setProperty('--editbar-height', `${editbarHeight}px`);
     document.body.style.setProperty('--actionbar-height', `${actionBarHeight}px`);
     document.body.classList.toggle('keyboard-open', covered > 0);
-    this._lastPublishedGeometry = `${inset}:${viewportTop}:${editbarHeight}:${actionBarHeight}`;
     if (bringCaretBack && padeditor?.ace) {
       padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView(false));
     }
@@ -566,34 +561,23 @@ exports.padeditbar = new class {
   // animating in, and often fires nothing at all once that has finished — so
   // sampling only on events publishes the first, too small, height and leaves
   // the bottom bar behind the keyboard until the next event happens to come.
-  // Stops early once the published numbers have been stable for a while.
+  // Samples for the whole window rather than stopping as soon as a few frames
+  // agree: iOS reports the keyboard's height in steps, and the step that
+  // matters (the final one, with the suggestion strip and the accessory bar in
+  // place) can arrive silently well after the movement has looked finished.
+  // Stopping on "nothing changed for a while" then leaves the bottom bar
+  // behind the keyboard for good, until some later event happens to come.
   startKeyboardInsetResampling(durationMs = 1000) {
     this._resampleUntil = Date.now() + durationMs;
-    this._resampleStableFrames = 0;
     this.scheduleKeyboardInsetUpdate();
   }
 
   _continueKeyboardInsetResampling() {
     if (this._resampleUntil === 0) return;
-    const now = Date.now();
-    if (now >= this._resampleUntil) {
+    if (Date.now() >= this._resampleUntil) {
       this._resampleUntil = 0;
-      this._resampleStableFrames = 0;
       return;
     }
-    if (this._lastPublishedGeometry === this._previousPublishedGeometry) {
-      this._resampleStableFrames += 1;
-      // Nothing moved for ten frames in a row: whatever was animating has
-      // settled, and there is no point in spending a frame per tick on it.
-      if (this._resampleStableFrames >= 10) {
-        this._resampleUntil = 0;
-        this._resampleStableFrames = 0;
-        return;
-      }
-    } else {
-      this._resampleStableFrames = 0;
-    }
-    this._previousPublishedGeometry = this._lastPublishedGeometry;
     this.scheduleKeyboardInsetUpdate();
   }
 

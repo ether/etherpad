@@ -53,6 +53,9 @@ class Scroll {
     this.doc = this.outerWin.contentDocument!;
     this.rootDocument = document;
     this._watchUserGestures(this.doc);
+    // The top-level page too: a pan that starts on the toolbar or on the page
+    // around the editor is a takeover just as much as one inside the pad.
+    this._watchUserGestures(this.rootDocument);
   }
 
   // A queued caret reveal loses to the user. It runs 150ms after something
@@ -64,12 +67,15 @@ class Scroll {
   //
   // Only gestures count here, never 'scroll': the pad scrolls itself
   // programmatically (the typing paths, the reveal itself), and cancelling on
-  // those would defeat the reveal entirely.
+  // those would defeat the reveal entirely. Pointer events are included so
+  // that a mouse drag — the editor's scrollbar, a selection dragged out of the
+  // visible area — counts as well; 'pointerdown' covers touch, pen and mouse
+  // alike, so it does not double up with the touch listeners above.
   _watchUserGestures(doc: Document | null) {
     if (!doc || this.gestureWatchedDocs.has(doc)) return;
     this.gestureWatchedDocs.add(doc);
     const cancel = () => this.cancelPendingCaretReveal();
-    ['touchstart', 'touchmove', 'wheel'].forEach((type) => {
+    ['touchstart', 'touchmove', 'wheel', 'pointerdown'].forEach((type) => {
       doc.addEventListener(type, cancel, {passive: true});
     });
   }
