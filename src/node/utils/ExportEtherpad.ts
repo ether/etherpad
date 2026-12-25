@@ -81,14 +81,21 @@ exports.getPadRaw = async (padId:string, readOnlyId:string, revNum?: number) => 
   // rewritten so the import side reconstructs the pad at the requested rev.
   // toJSON() returns a plain object suitable for spreading; the live Pad
   // instance is kept for the exportEtherpad hook below.
+  // Tolerate corrupt stored data: savedRevisions can be missing/null or hold
+  // non-object entries in hand-written or partially cleaned pad records.
+  const rawSavedRevisions: any = pad.getSavedRevisions();
+  const boundSavedRevisions: any[] = (Array.isArray(rawSavedRevisions) ? rawSavedRevisions : [])
+      .filter((r: any) => r != null && typeof r === 'object' && r.revNum <= effectiveHead);
   const serializedPad = (isRevBound || boundChat)
       ? {
         ...(pad.toJSON()),
         ...(isRevBound ? {
           head: effectiveHead,
           atext: boundAtext,
-          // The import rejects saved revisions above head.
-          savedRevisions: pad.getSavedRevisions().filter((r: any) => r.revNum <= effectiveHead),
+          // The import rejects saved revisions above head. A stored pad record
+          // may carry a broken savedRevisions value (null, or an array with
+          // null holes), so tolerate it instead of throwing on export.
+          savedRevisions: boundSavedRevisions,
         } : {}),
         ...(boundChat ? {chatHead: boundChat.length - 1} : {}),
       }
