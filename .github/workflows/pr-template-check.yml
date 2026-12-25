@@ -1,0 +1,61 @@
+name: PR template check
+
+# Fails a pull request whose description does not tick exactly one of the two
+# boxes in the "### UI changes" section of .github/PULL_REQUEST_TEMPLATE.md.
+#
+# This uses pull_request_target on purpose: with plain pull_request the
+# workflow file and bin/checkPrTemplate.sh would run from the pull request's
+# own branch, so a contributor could edit the checker (or the workflow) in
+# their PR to always pass. pull_request_target runs the workflow file and the
+# checked-out code from the BASE branch instead, so the contributor cannot
+# tamper with the check. That is safe here because this job only reads the
+# pull request description via an environment variable, never checks out or
+# executes any code from the pull request head, uses no secrets, and has
+# contents: read permissions only.
+on:
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+
+jobs:
+  # Only reads the pull request description, so it needs nothing but read
+  # access. Bots and drafts are skipped: they have no human to ask for a tick.
+  pr-template:
+    name: PR template
+    if: ${{ github.event.pull_request.draft == false }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Skip bots
+        id: skip
+        env:
+          # The author's login is user-controlled text, so it is passed through
+          # an environment variable and never interpolated into a run: script.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          case "$PR_AUTHOR" in
+            *'[bot]') echo 'skip=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo 'skip=false' >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Check out the checker
+        if: steps.skip.outputs.skip != 'true'
+        uses: actions/checkout@v7
+        # Never set ref to the pull request's head sha/branch here: that would
+        # run attacker-controlled code. The default (base branch) checkout is
+        # what makes pull_request_target safe.
+        with:
+          sparse-checkout: bin/checkPrTemplate.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Check the UI changes boxes
+        if: steps.skip.outputs.skip != 'true'
+        env:
+          # Same reason as above: the description is user-controlled text.
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: bash bin/checkPrTemplate.sh
