@@ -40,6 +40,9 @@ class Scroll {
   // The keyboard reveal queued below, so that a second one replaces it instead
   // of piling up behind it.
   private pendingCaretReveal: ReturnType<typeof setTimeout>|null = null;
+  // The editor documents the user-gesture listeners below are already on, so
+  // that they are not added twice when the inner document is replaced.
+  private readonly gestureWatchedDocs = new WeakSet<Document>();
 
   constructor(outerWin: HTMLIFrameElement) {
     // @ts-ignore
@@ -49,6 +52,39 @@ class Scroll {
     this.outerWin = outerWin;
     this.doc = this.outerWin.contentDocument!;
     this.rootDocument = document;
+    this._watchUserGestures(this.doc);
+    // The top-level page too: a pan that starts on the toolbar or on the page
+    // around the editor is a takeover just as much as one inside the pad.
+    this._watchUserGestures(this.rootDocument);
+  }
+
+  // A queued caret reveal loses to the user. It runs 150ms after something
+  // outside the editor changed the visible area (an on-screen keyboard coming
+  // in), and by then the user may have taken over the pad — dragging it up to
+  // read earlier text, which iOS Safari turns into a page pan as often as into
+  // a pad scroll. Scrolling for the caret then looks like the pad jumping back
+  // by itself, every single time.
+  //
+  // Only gestures count here, never 'scroll': the pad scrolls itself
+  // programmatically (the typing paths, the reveal itself), and cancelling on
+  // those would defeat the reveal entirely. Pointer events are included so
+  // that a mouse drag — the editor's scrollbar, a selection dragged out of the
+  // visible area — counts as well; 'pointerdown' covers touch, pen and mouse
+  // alike, so it does not double up with the touch listeners above.
+  _watchUserGestures(doc: Document | null) {
+    if (!doc || this.gestureWatchedDocs.has(doc)) return;
+    this.gestureWatchedDocs.add(doc);
+    const cancel = () => this.cancelPendingCaretReveal();
+    ['touchstart', 'touchmove', 'wheel', 'pointerdown'].forEach((type) => {
+      doc.addEventListener(type, cancel, {passive: true});
+    });
+  }
+
+  cancelPendingCaretReveal() {
+    if (this.pendingCaretReveal !== null) {
+      clearTimeout(this.pendingCaretReveal);
+      this.pendingCaretReveal = null;
+    }
   }
 
   // `outerWin` is the ace_outer *iframe element*, not a window — this module is
@@ -344,7 +380,10 @@ class Scroll {
       // One reveal at a time: the bars can change size repeatedly while they
       // are being laid out, and each queued callback would scroll for a
       // selection that has since moved.
-      if (this.pendingCaretReveal !== null) clearTimeout(this.pendingCaretReveal);
+      this.cancelPendingCaretReveal();
+      // The inner document can be replaced after load, so it is watched from
+      // here too rather than only once at construction time.
+      this._watchUserGestures(innerDoc);
       this.pendingCaretReveal = setTimeout(() => {
         this.pendingCaretReveal = null;
         // The timer runs 150ms after whatever changed the layout, by which

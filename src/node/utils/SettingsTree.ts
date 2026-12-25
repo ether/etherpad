@@ -1,4 +1,7 @@
+import log4js from 'log4js';
 import {MapArrayType} from "../types/MapType";
+
+const logger = log4js.getLogger('settings');
 
 export class SettingsTree {
   private children: Map<string, SettingsNode>;
@@ -32,10 +35,21 @@ export class SettingsNode {
   constructor(key: string, value?:  string | number | boolean | null | undefined) {
     this.key = key;
     this.value = value;
-    this.children = {}
+    this.children = Object.create(null)
   }
 
   public addChild(path: string[], value: string) {
+    // Validate the whole path first, so that a rejected variable never leaves
+    // partially built nodes behind.
+    // `key in Object.prototype` covers `__proto__`, `constructor`,
+    // `toString`, ... ; `prototype` is an own property of functions only.
+    for (const key of path) {
+      if (key === 'prototype' || key in Object.prototype) {
+        logger.warn(`Ignoring environment variable "${path.join('__')}" ` +
+            `(invalid settings key "${key}")`);
+        return;
+      }
+    }
     let currentNode:SettingsNode = this;
     for (let i = 0; i < path.length; i++) {
       const key = path[i];
@@ -54,7 +68,7 @@ export class SettingsNode {
         /*
         Else move to the child node
         */
-        currentNode = currentNode.getChild(key);
+        currentNode = currentNode.getChild(key)!;
       }
     }
   }
@@ -62,7 +76,7 @@ export class SettingsNode {
 
   public collectFromLeafsUpwards() {
     let collected:MapArrayType<any> = {};
-    for (const key in this.children) {
+    for (const key of Object.keys(this.children)) {
       const child = this.children[key];
       if (child.hasChildren()) {
         collected[key] = child.collectFromLeafsUpwards();
@@ -103,10 +117,10 @@ export class SettingsNode {
   }
 
   public getChild(key: string) {
-    return this.children[key];
+    return Object.hasOwn(this.children, key) ? this.children[key] : undefined;
   }
 
   public hasChild(key: string) {
-    return this.children[key] !== undefined;
+    return Object.hasOwn(this.children, key);
   }
 }

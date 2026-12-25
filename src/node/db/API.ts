@@ -97,7 +97,23 @@ exports.padUsersCount = padMessageHandler.padUsersCount;
  ******************** */
 
 exports.createSession = sessionManager.createSession;
-exports.deleteSession = sessionManager.deleteSession;
+// Deleting a session withdraws access to the group's pads right away, so that sockets already in
+// those pads do not keep receiving updates until the next sweep.
+exports.deleteSession = async (sessionID:string) => {
+  const sessionInfo = await sessionManager.getSessionInfo(sessionID);
+  await sessionManager.deleteSession(sessionID);
+  const groupPrefix = `${sessionInfo.groupID}$`;
+  // Only re-check sockets whose cookie actually contains the deleted session ID, split the same way
+  // SessionManager.findAuthorID splits it.
+  await padMessageHandler.recheckPadAccess((padId:string, auth:{sessionID:string|null}) => {
+    if (!padId.startsWith(groupPrefix)) return false;
+    // Split and limited the same way SessionManager.findAuthorID considers the cookie.
+    const sessionIDs = [...new Set((auth.sessionID ?? '').replace(/^"|"$/g, '').split(','))]
+        .filter((id) => id !== '')
+        .slice(0, sessionManager.maxSessionIDsPerConnection);
+    return sessionIDs.includes(sessionID);
+  });
+};
 exports.getSessionInfo = sessionManager.getSessionInfo;
 exports.listSessionsOfGroup = sessionManager.listSessionsOfGroup;
 exports.listSessionsOfAuthor = sessionManager.listSessionsOfAuthor;
@@ -847,6 +863,11 @@ exports.setPublicStatus = async (padID: string, publicStatus: boolean|string) =>
   }
 
   await pad.setPublicStatus(publicStatus);
+
+  // A public group pad turned private must stop reaching sockets that are already in it.
+  if (!publicStatus) {
+    await padMessageHandler.recheckPadAccess((otherPadId:string) => otherPadId === padID);
+  }
 };
 
 /**

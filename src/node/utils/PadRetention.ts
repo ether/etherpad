@@ -340,7 +340,20 @@ export const checkOnOpen = async (padId: string, now: number = Date.now()): Prom
 let timer: NodeJS.Timeout | null = null;
 let sweepRunning: Promise<unknown> | null = null;
 
+// The longest delay setTimeout() can hold (about 24.8 days). Node runs a
+// longer one after 1 ms instead, so sweepIntervalHours above ~596 would start
+// the next sweep as soon as the last one ended, over and over.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 const schedule = (cfg: RetentionConfig, delay: number) => {
+  if (delay > MAX_TIMER_MS) {
+    // Wait in pieces a timer can hold, and sweep once the whole delay is up.
+    timer = setTimeout(() => {
+      if (active === cfg) schedule(cfg, delay - MAX_TIMER_MS);
+    }, MAX_TIMER_MS);
+    timer.unref();
+    return;
+  }
   timer = setTimeout(async () => {
     sweepRunning = sweep(cfg, () => active !== cfg).catch((err) => logger.error(`sweep failed: ${err.stack || err}`));
     await sweepRunning;

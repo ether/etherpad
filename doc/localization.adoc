@@ -11,12 +11,14 @@ We rely on https://translatewiki.net to handle the translation process for us, s
 4. Choose a target language, you'd like to translate our interface to, and hit `Fetch`
 5. Start translating!
 
-Translations will be send back to us regularly and will eventually appear in the next release.
+Translations are sent back to us regularly and will eventually appear in the next release.
+
+Please do not hand-edit the non-English files in `src/locales/` in a pull request: they are overwritten by the regular translatewiki sync. New or changed strings start as keys in `src/locales/en.json` (the source of truth, including the admin UI strings), and translations for every other language — for example `zh-hans` and `zh-hant` — are contributed on translatewiki and flow back automatically.
 
 === Implementation
 
 ==== Server-side
-`/src/locales` contains files for all supported languages which contain the translated strings. Translation files are simple `*.json` files and look like this:
+`/src/locales` contains files for all supported languages which contain the translated strings. `en.json` is the source file; the others are synced from translatewiki. Translation files are simple `*.json` files and look like this:
 
 [source,json]
 ----

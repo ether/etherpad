@@ -319,12 +319,14 @@ This endpoint is **disabled by default** and is gated on `gdprAuthorErasure.enab
 * `{code: 1, message:"authorID is required", data: null}`
 
 ### Session
-Sessions can be created between a group and an author. This allows an author to access more than one group. The sessionID will be set as a cookie to the client and is valid until a certain date. The session cookie can also contain multiple comma-separated sessionIDs, allowing a user to edit pads in different groups at the same time. Only users with a valid session for this group, can access group pads. You can create a session after you authenticated the user at your web application, to give them access to the pads. You should save the sessionID of this session and delete it after the user logged out.
+Sessions can be created between a group and an author. This allows an author to access more than one group. The sessionID will be set as a cookie to the client and is valid until a certain date. The session cookie can also contain multiple comma-separated sessionIDs, allowing a user to edit pads in different groups at the same time. Only users with a valid session for this group, can access group pads. At most 100 session IDs per connection are considered. You can create a session after you authenticated the user at your web application, to give them access to the pads. You should save the sessionID of this session and delete it after the user logged out.
 
 #### createSession(groupID, authorID, validUntil)
 * API >= 1
 
 creates a new session. validUntil is an unix timestamp in seconds
+
+When validUntil passes, open pad connections that rely on the session are disconnected by the server's periodic re-check, normally within a minute (longer on a server with many open connections).
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {sessionID: "s.s8oes9dhwrvt0zif"}}`
@@ -337,6 +339,8 @@ creates a new session. validUntil is an unix timestamp in seconds
 * API >= 1
 
 deletes a session
+
+Open pad connections that relied on this session are re-checked and disconnected straight away on the server that handles the call.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
@@ -699,6 +703,8 @@ returns the id of the pad mapped to the given read-only id. The query parameter 
 * API >= 1
 
 sets a boolean for the public status of a group pad
+
+Setting it to false disconnects open connections to the pad that have no valid session for its group.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
