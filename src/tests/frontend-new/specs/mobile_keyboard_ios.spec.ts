@@ -301,9 +301,19 @@ test('the keyboard inset follows a final height that arrives many frames after t
             (window as unknown as {__setFakeViewportSilently: (c: FakeViewport) => void})
                 .__setFakeViewportSilently;
         set({height: window.innerHeight - 120});
-        const framesToWait = 30;
-        for (let frame = 0; frame < framesToWait; frame++) {
+        // Wait on wall clock, not a fixed frame count: the resampling window is
+        // 1000ms of wall clock, so a frame-counted wait overshoots it on a slow
+        // runner (30 frames take ~1s at 30fps) and the silent change then lands
+        // after sampling has stopped. Stay clearly past the ten unchanged frames
+        // an older heuristic gave up on (~170ms at 60fps) while staying well
+        // inside the window: at least 12 frames and at least 250ms, capped at
+        // 500ms so a slow runner cannot drift out of the window either.
+        const startedAt = Date.now();
+        let frames = 0;
+        while (Date.now() - startedAt < 500) {
           await new Promise((resolve) => requestAnimationFrame(resolve));
+          frames++;
+          if (frames >= 12 && Date.now() - startedAt >= 250) break;
         }
         setSilently({height: window.innerHeight - keyboardHeight});
       }, KEYBOARD_HEIGHT);
