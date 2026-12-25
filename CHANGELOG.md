@@ -1,3 +1,32 @@
+# 3.4.0
+
+3.4.0 fixes one security problem: an open connection to a group pad kept receiving the pad's text and chat after its access had been withdrawn — plus a batch of fixes for revision delivery, `EP__` environment overrides, editing on iPhone, `.etherpad` export and pad retention. The 30 s access sweep also now runs on every server (see Behaviour changes), which is why this is a minor release. Upgrading is strongly recommended.
+
+### Security
+
+- **Group pads — access is re-checked for connections that are already open (#8763).** Access to a group pad — sessions created through the HTTP API, or public group pads — was checked when a connection joined a pad and when it sent a message, but a connection that was already open in the pad and sent nothing was never checked again. It therefore kept receiving the pad's text (every edit) and its chat after its access had been withdrawn: after the HTTP API `deleteSession`, after the session's `validUntil` passed, or after `setPublicStatus(padID, false)` made a public group pad private. New connections were refused correctly, but a connection whose own message was refused also stayed in the pad and kept receiving updates. Anyone who once had access — a session that was later deleted or expired, or a visitor of a pad that was public — could keep the pad open and go on reading it; such a connection could read but not edit. All versions with group pads and sessions are affected, at least 1.8.14 through 3.3.31. `deleteSession` and `setPublicStatus(false)` now re-check the open connections of the affected pads immediately, on the server that handles the API call, and the periodic sweep (every 30 s) re-checks every open connection and so catches expired sessions; it now runs on every server. A connection that is no longer allowed is taken out of the pad and disconnected, and a connection whose own message is refused is taken out of the pad too. Reported by Reyyan Ahmed (@reyyanxahmed).
+
+### Behaviour changes
+
+- **Access checks — the 30 s sweep runs on every server (#8763).** The periodic access sweep now runs on every server, not only when `requireAuthentication` and `requireAuthorization` are both on.
+- **Access checks — plugin hooks run in the sweep (#8763).** `onAccessCheck` plugin hooks also run in the sweep, once per joined connection every 30 s, not only on join and on the connection's own messages.
+- **Access checks — at most 100 distinct session IDs per connection are considered (#8763).** Session IDs are taken from the `sessionID` cookie or the `CLIENT_READY` message; duplicates are ignored.
+
+### Notable fixes
+
+- **Revisions — each client receives every revision once, in order (#8728, thanks @PedroFlores199, fixes #8720).** When several revisions were sent to clients at once, for example by parallel API `appendText` calls, a connected client could receive the same revision twice or out of order; the browser skipped the repeats. Each revision is now sent to each client once, in order.
+- **Settings — nested `EP__` overrides are merged instead of replacing the block (#8750, thanks @PedroFlores199).** An `EP__` environment variable override, for example `EP__ep_comments_page__highlightSelectedText=true`, replaced the whole top-level settings object, so the other settings of that block in `settings.json` were lost; setting an admin user's password this way dropped `is_admin` and the other users. Nested objects are now merged, so a variable changes only its own value; lists are still replaced as a whole.
+- **Settings — `EP__` variables with inherited names are ignored (#8757).** As a follow-up to #8750, `EP__` variables whose path contains `constructor`, `prototype`, `__proto__` or another name inherited from `Object.prototype`, for example `EP__constructor__x` or `EP__toString__x`, stopped Etherpad from starting, and `EP__padOptions__constructor__x` replaced all of `padOptions`. Such variables are now ignored with a log warning naming the variable; other `EP__` variables still apply.
+- **Mobile — scrolling and editing on iPhone no longer jump around (#8760, #8761, issue #8597).** On iPhone, scrolling up while editing snapped back to the cursor, the bottom bar could start hidden behind the keyboard, and the bars jumped. A page slide no longer brings the caret back, the keyboard height is re-measured for about a second after it opens or changes, and touching or scrolling anywhere on the page cancels a pending jump back to the caret.
+- **Export — exporting an earlier revision as `.etherpad` produces an importable file (#8751, thanks @PedroFlores199).** Exporting an earlier revision of a pad as `.etherpad` listed saved revisions after the exported one, so the file could not be imported and gave an internal error. Only saved revisions up to the exported one are now included. Files exported before with this problem still cannot be imported.
+- **Retention — long sweep intervals no longer sweep continuously (#8746, thanks @farisbasha).** Pad retention with a sweep interval above about 596 hours (24.8 days, e.g. 720 for monthly) swept continuously because the timer overflowed. It now waits the full interval.
+- **Documentation — the localization docs say where translations come from (#8747, thanks @VioRibbon).** They now state that translations in `src/locales/` other than `en.json` come from translatewiki.net and must not be edited by hand.
+- **Development — pull requests that change the UI need a manual check (#8759).** A new "PR template" check requires the "I clicked through it myself" box to be ticked.
+
+### Dependencies
+
+Development dependencies updated (#8764): @typescript-eslint 8.77.0, vite 8.4.6, @vitejs/plugin-react 6.4.0, lucide-react 1.95.0 and oxc-minify 0.164.0. These are development dependencies only.
+
 # 3.3.31
 
 3.3.31 fixes three security problems: a reconnect message that could disconnect everyone editing a pad and, together with an API call, stop the server; memory and CPU exhaustion through native .docx import; and pad access that survived a refusal by an authorization plugin — plus a batch of API fixes. Upgrading is strongly recommended.
