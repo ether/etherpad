@@ -73,6 +73,13 @@ Automated tests are not enough for UI. If an AI tool wrote or changed anything a
 - **Fix what they find first.** Layout, placement, wording and "this should be one click" feedback is the point of the click-through. Address it before the PR, not in review.
 - **A Playwright spec is still required** (see Accessibility above). It covers regressions, not whether the UI is any good.
 
+### Say when AI wrote the code — Mandatory
+- The person who opens the PR is responsible for every line. They must have read it and run it, and they answer review questions themselves.
+- Name the tool and, if known, the model in the PR description, and roughly what it was used for, for example "Written with Claude Opus, tests by hand". Plain autocomplete and spelling fixes don't need a mention.
+- If you are an agent, add this yourself without being asked. Also add a Co-Authored-By trailer to each commit if your tool has a standard one.
+- If disclosure seems to be missing, we will ask. PRs may be closed if the question goes unanswered or the author can't explain the code.
+- Disclosure is never a reason to reject a PR.
+
 ### Development Workflow
 - **Branching:** Work in feature branches. Issue PRs against the `develop` branch. Never PR directly to `master`.
 - **Commits:** Maintain a linear history (no merge commits). Use meaningful messages in the format: `submodule: description`.
