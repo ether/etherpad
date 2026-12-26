@@ -79,6 +79,41 @@ describe(__filename, function () {
       assert.equal(ogTag(html, 'og:locale'), 'fr');
     });
 
+    it('does not emit a script subtag as the og:locale region', function () {
+      // zh-hans / zh-hant / ku-latn are shipped locale files; Hans/Hant/Latn
+      // are BCP 47 script subtags, not territories, so zh_HANS is not a
+      // valid Open Graph locale.
+      for (const [renderLang, expected] of [
+        ['zh-hans', 'zh'], ['zh-hant', 'zh'], ['ku-latn', 'ku'],
+      ]) {
+        const html = buildSocialMetaHtml({
+          url: '/', siteName: 'E', title: 'T', description: 'd',
+          imageUrl: '/f', imageAlt: 'a', renderLang,
+        });
+        assert.equal(ogTag(html, 'og:locale'), expected, renderLang);
+      }
+    });
+
+    it('finds the region after a script subtag for og:locale', function () {
+      const html = buildSocialMetaHtml({
+        url: '/', siteName: 'E', title: 'T', description: 'd',
+        imageUrl: '/f', imageAlt: 'a', renderLang: 'zh-Hans-CN',
+      });
+      assert.equal(ogTag(html, 'og:locale'), 'zh_CN');
+    });
+
+    it('does not emit a variant subtag as the og:locale region', function () {
+      // be-tarask and map-bms are shipped locale files; tarask/bms are
+      // BCP 47 variant subtags, not territories.
+      for (const [renderLang, expected] of [['be-tarask', 'be'], ['map-bms', 'map']]) {
+        const html = buildSocialMetaHtml({
+          url: '/', siteName: 'E', title: 'T', description: 'd',
+          imageUrl: '/f', imageAlt: 'a', renderLang,
+        });
+        assert.equal(ogTag(html, 'og:locale'), expected, renderLang);
+      }
+    });
+
     it('twitter:card is always summary', function () {
       const html = buildSocialMetaHtml({
         url: '/', siteName: 'E', title: 'T', description: 'd',
