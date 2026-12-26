@@ -28,6 +28,10 @@ test.describe('Language select and change', function () {
     await languageDropDown.click()
     await page.locator('.nice-select.open').locator('[data-value=de]').click()
     await expect(languageDropDown.locator('.current')).toHaveText('Deutsch')
+    await expect(page.locator('#settings-title')).toHaveText('Einstellungen')
+    await expect(page.getByRole('dialog', {name: 'Einstellungen'})).toBeVisible()
+    await expect(page.locator('button[data-l10n-id="pad.toolbar.settings.title"]'))
+        .toHaveAttribute('title', 'Einstellungen')
 
     // select german
     await page.locator('.buttonicon-bold').evaluate((el) => el.parentElement!.title === 'Fett (Strg-B)');

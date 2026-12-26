@@ -651,7 +651,9 @@ export class Html10n {
         , "value": 1
         , "placeholder": 1
       }
-    if (index > 0 && str.id.substring(index + 1) in attrList) {
+    if (node.hasAttribute('data-l10n-text')) {
+      prop = 'textContent'
+    } else if (index > 0 && str.id.substring(index + 1) in attrList) {
       // an attribute has been specified (example: "my_translation_key.placeholder")
       prop = str.id.substring(index + 1)
     } else { // no attribute: assuming text content by default

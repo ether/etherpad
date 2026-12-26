@@ -52,6 +52,10 @@ to:
 <option data-l10n-id="ep_heading.h1" value="0"></option>
 ```
 
+Keys ending in `.title` normally translate the tooltip. Add `data-l10n-text`
+to display the translation as visible text instead, as in
+`<h1 data-l10n-id="pad.settings.title" data-l10n-text>Settings</h1>`.
+
 In the javascript files of your plugin, change all hardcoded messages/strings...
 
 from:
