@@ -55,10 +55,26 @@ const resolveDescription = (
 const toOgLocale = (renderLang: string): string => {
   // Open Graph wants `xx_XX`. We already negotiate render language from
   // request headers; if it has a region we keep it (lowercased primary,
-  // uppercased region), otherwise we just emit the primary subtag.
+  // uppercased region), otherwise we just emit the primary subtag. The
+  // region is not always the second subtag: in BCP 47 a script subtag
+  // (4 letters, e.g. Hans in zh-hans) or a variant subtag (5-8 characters,
+  // or a digit plus 3, e.g. tarask in be-tarask) can sit where a naive
+  // split would look for the territory, and neither is a valid Open Graph
+  // locale. A region subtag is 2 letters or 3 digits; scanning stops at
+  // the first extension/private-use singleton (1 character).
   const parts = renderLang.split('-');
-  if (parts.length >= 2) return `${parts[0].toLowerCase()}_${parts[1].toUpperCase()}`;
-  return parts[0].toLowerCase();
+  const primary = parts[0].toLowerCase();
+  for (const part of parts.slice(1)) {
+    // Etherpad's shipped sr-ec / sr-el locales use ec/el for the Ekavian
+    // Cyrillic / Latin variants, not territories (EC is Ecuador and EL is
+    // unassigned), so they must not become the region either.
+    if (primary === 'sr' && /^(ec|el)$/i.test(part)) continue;
+    if (/^[a-z]{2}$/i.test(part) || /^[0-9]{3}$/.test(part)) {
+      return `${primary}_${part.toUpperCase()}`;
+    }
+    if (part.length === 1) break;
+  }
+  return primary;
 };
 
 export type SocialMetaOpts = {
