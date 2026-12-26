@@ -300,6 +300,7 @@
   "pad.settings.fadeInactiveAuthorColors": "Fade inactive author colors",
   "pad.settings.linenocheck": "Line numbers",
   "pad.settings.rtlcheck": "Read content from right to left?",
+  "pad.settings.fullWidthEditor": "Full width editor",
   "pad.settings.enforceSettings": "Enforce settings for other users",
   "pad.settings.enforcedNotice": "These settings are locked for you by this pad's creator. Ask the pad creator if you need them changed.",
   "pad.settings.fontType": "Font type:",

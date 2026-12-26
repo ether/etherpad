@@ -80,6 +80,9 @@ const padeditor = (() => {
       padutils.bindCheckboxChange($('#options-rtlcheck'), () => {
         pad.setMyViewOption('rtlIsTrue', padutils.getCheckbox($('#options-rtlcheck')));
       });
+      padutils.bindCheckboxChange($('#options-fullwidthcheck'), () => {
+        pad.setMyViewOption('fullWidthEditor', padutils.getCheckbox($('#options-fullwidthcheck')));
+      });
       $('#viewfontmenu').on('change', () => {
         pad.setMyViewOption('padFontFamily', $('#viewfontmenu').val());
       });
