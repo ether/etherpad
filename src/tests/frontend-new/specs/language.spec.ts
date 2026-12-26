@@ -33,6 +33,18 @@ test.describe('Language select and change', function () {
     await page.locator('.buttonicon-bold').evaluate((el) => el.parentElement!.title === 'Fett (Strg-B)');
   });
 
+  test('uses the gear translation for the visible settings heading', async ({page}) => {
+    await showSettings(page)
+    await langDropdown(page).click()
+    await page.locator('.nice-select.open [data-value="es"]').click()
+    const heading = page.locator('#settings-title')
+    await expect(heading).toHaveText('Configuración')
+    await expect(heading).not.toHaveAttribute('title')
+    await expect(page.getByRole('dialog', {name: 'Configuración'})).toBeVisible()
+    await expect(page.locator('button[data-l10n-id="pad.toolbar.settings.title"]'))
+        .toHaveAttribute('title', 'Configuración')
+  })
+
   test('makes text English', async function ({page}) {
 
     await showSettings(page)
