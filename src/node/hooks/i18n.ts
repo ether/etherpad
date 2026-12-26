@@ -2,6 +2,7 @@
 
 import type {MapArrayType} from "../types/MapType";
 import {I18nPluginDefs} from "../types/I18nPluginDefs";
+import {supplementalLanguages} from '../../static/js/supplementalLanguages';
 
 const languages = require('languages4translatewiki');
 import fs from 'fs';
@@ -32,7 +33,7 @@ const getAllLocales = () => {
       const ext = path.extname(file);
       const locale = path.basename(file, ext).toLowerCase();
 
-      if ((ext === '.json') && languages.isValid(locale)) {
+      if (ext === '.json' && (languages.isValid(locale) || supplementalLanguages.has(locale))) {
         if (!locales2paths[locale]) locales2paths[locale] = [];
         locales2paths[locale].push(file);
       }
@@ -108,7 +109,7 @@ const getAllLocales = () => {
 const getAvailableLangs = (locales:MapArrayType<any>) => {
   const unsorted:MapArrayType<string> = {};
   for (const langcode of Object.keys(locales)) {
-    unsorted[langcode] = languages.getLanguageInfo(langcode);
+    unsorted[langcode] = supplementalLanguages.get(langcode) ?? languages.getLanguageInfo(langcode);
   }
   // Sort by native name so the language dropdown is alphabetical
   const sorted = Object.entries(unsorted).sort(([, a]: any, [, b]: any) =>
