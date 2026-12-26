@@ -114,6 +114,19 @@ describe(__filename, function () {
       }
     });
 
+    it('does not emit sr-ec/sr-el variant codes as the og:locale region', function () {
+      // sr-ec / sr-el are shipped locale files where ec/el mark the Ekavian
+      // Cyrillic / Latin variants; EC is Ecuador and EL is unassigned, so
+      // neither is a territory.
+      for (const renderLang of ['sr-ec', 'sr-el']) {
+        const html = buildSocialMetaHtml({
+          url: '/', siteName: 'E', title: 'T', description: 'd',
+          imageUrl: '/f', imageAlt: 'a', renderLang,
+        });
+        assert.equal(ogTag(html, 'og:locale'), 'sr', renderLang);
+      }
+    });
+
     it('twitter:card is always summary', function () {
       const html = buildSocialMetaHtml({
         url: '/', siteName: 'E', title: 'T', description: 'd',

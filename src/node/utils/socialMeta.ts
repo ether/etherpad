@@ -65,6 +65,10 @@ const toOgLocale = (renderLang: string): string => {
   const parts = renderLang.split('-');
   const primary = parts[0].toLowerCase();
   for (const part of parts.slice(1)) {
+    // Etherpad's shipped sr-ec / sr-el locales use ec/el for the Ekavian
+    // Cyrillic / Latin variants, not territories (EC is Ecuador and EL is
+    // unassigned), so they must not become the region either.
+    if (primary === 'sr' && /^(ec|el)$/i.test(part)) continue;
     if (/^[a-z]{2}$/i.test(part) || /^[0-9]{3}$/.test(part)) {
       return `${primary}_${part.toUpperCase()}`;
     }
