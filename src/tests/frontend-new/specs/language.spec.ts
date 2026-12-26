@@ -73,6 +73,26 @@ test.describe('Language select and change', function () {
     await page.waitForSelector('html[dir="rtl"]')
   });
 
+  test('keeps the desktop settings panel on the same side as the gear', async ({page}) => {
+    await page.setViewportSize({width: 1440, height: 900})
+    await showSettings(page)
+    const gear = page.locator('button[data-l10n-id="pad.toolbar.settings.title"]')
+    const panel = page.locator('#settings')
+    for (const [lang, name, dir] of [['ar', 'العربية', 'rtl'], ['en', 'English', 'ltr']]) {
+      await langDropdown(page).click()
+      await page.locator(`.nice-select.open [data-value="${lang}"]`).click()
+      await expect(langDropdown(page).locator('.current')).toHaveText(name)
+      await expect(page.locator('html')).toHaveAttribute('dir', dir)
+      await expect.poll(async () => {
+        const button = await gear.boundingBox()
+        const popup = await panel.boundingBox()
+        if (!button || !popup) return false
+        const center = button.x + button.width / 2
+        return popup.x <= center && center <= popup.x + popup.width
+      }).toBe(true)
+    }
+  })
+
   test('changes direction when picking an ltr lang', async function ({page}) {
     await showSettings(page)
 
