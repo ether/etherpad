@@ -30,8 +30,8 @@ const isValidPort = (port: string | undefined): boolean =>
  * Accepts a hostname, an IPv4 address, or a bracketed IPv6 literal, each with
  * an optional port in the valid 1-65535 range.
  */
-export const sanitizeHost = (host: string | undefined): string | null => {
-  if (!host || host.length > 255) return null;
+export const sanitizeHost = (host: unknown): string | null => {
+  if (typeof host !== 'string' || !host || host.length > 255) return null;
   const ipv6 = host.match(IPV6_HOST_RE);
   if (ipv6) return isIPv6(ipv6[1]) && isValidPort(ipv6[2]) ? host : null;
   const m = host.match(HOST_RE);
