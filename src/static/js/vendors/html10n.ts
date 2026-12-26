@@ -1,4 +1,5 @@
 import {Func} from "mocha";
+import {supplementalLanguages} from '../supplementalLanguages';
 
 
 type PluralFunc = (n: number) => string
@@ -591,6 +592,8 @@ export class Html10n {
    */
   getDirection() {
     if(!this.language) return
+    const info = supplementalLanguages.get(this.language.toLowerCase())
+    if (info) return info.direction
     const langCode = this.language.indexOf('-') == -1? this.language : this.language.substring(0, this.language.indexOf('-'))
     return this.rtl.indexOf(langCode) == -1? 'ltr' : 'rtl'
   }
