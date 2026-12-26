@@ -56,6 +56,12 @@ describe(__filename, function () {
       assert.equal(checkSocketOrigin(r, {trustProxy: true}).allowed, true);
     });
 
+    it('rejects a zero port in an IPv6 Host header', function () {
+      // The old fallback regex accepted '[::1]:0'; sanitizeHost rejects it.
+      const d = checkSocketOrigin(req({host: '[::1]:0', origin: 'http://[::1]:0'}), {});
+      assert.equal(d.allowed, false);
+    });
+
     it('rejects IPv6-looking Host values that are not valid hosts', function () {
       for (const host of ['[1.2.3.4]', '[:::]', '[::1]:99999', '[fe80::1%eth0]']) {
         // new URL() rejects these, so pair them with a plain http origin.
