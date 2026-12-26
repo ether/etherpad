@@ -99,10 +99,9 @@ const parseAllowList = (list: SocketOriginSettings['allowedOrigins']): string[] 
  */
 const hostMatches = (origin: URL, host: string | undefined): boolean => {
   if (!host || host.length > 255) return false;
-  // Accept hostname[:port] (validated by sanitizeHost) or a bracketed IPv6
-  // literal with an optional port. Anything else (userinfo, paths, CR/LF)
-  // never matches.
-  if (sanitizeHost(host) == null && !/^\[[0-9a-f:.]+\](:\d{1,5})?$/i.test(host)) return false;
+  // sanitizeHost validates hostname[:port] and bracketed IPv6 literals.
+  // Anything else (userinfo, paths, CR/LF) never matches.
+  if (sanitizeHost(host) == null) return false;
   try {
     return new URL(`${origin.protocol}//${host}`).host === origin.host;
   } catch {

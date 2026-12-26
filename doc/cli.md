@@ -134,6 +134,12 @@ over the wire (issues #6194, #7642).
 | `pnpm run --filter bin migrateDirtyDBtoRealDB` | One-shot migration of `var/dirty.db` into the real database configured in `settings.json`. Back up `dirty.db` first; may need more memory (e.g. `node --max-old-space-size=4096`). | none (reads target db from `settings.json`) | stopped |
 | `pnpm run --filter bin importSqlFile <sqlFile>` | Import a SQL dump (rows of `REPLACE INTO store VALUES (...)`) into the configured database. | `<sqlFile>` | stopped |
 
+A SQL dump is trusted completely: importing one is the same as giving its
+author full write access to the database, including every key such as author
+tokens and sessions. The script also prints every key and value it imports to
+the terminal. Only import dumps from sources you trust, and don't keep that
+output in shared logs.
+
 ## Session and pad management
 
 | Tool | Purpose | Args | Etherpad |
