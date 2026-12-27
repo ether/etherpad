@@ -75,6 +75,45 @@ not share it.
 A connection that uses up both is sent `{disconnect: 'rateLimited'}` and has
 to reconnect.
 
+## Login failure rate limiting
+
+Failed logins already wait one second before the answer, but a client that
+opens many connections at once gets one guess per connection.
+`loginFailureRateLimiting` limits the number of failed logins per window:
+
+```json
+"loginFailureRateLimiting": {
+  // duration of the window (milliseconds)
+  "windowMs": 900000,
+  // failed logins allowed per client IP per window (0 = no per-IP limit)
+  "maxPerIp": 100,
+  // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+  "maxPerAccount": 50
+}
+```
+
+Once either limit is reached, logins from that IP, or for that username, are
+answered with HTTP 429 and a `Retry-After` header, without checking the
+password, until the window ends. Successful logins and requests without
+credentials do not count.
+
+This covers HTTP basic auth (pads with `requireAuthentication` and
+`/admin-auth/`, including passwords checked by an `authenticate` plugin), the
+built-in OIDC provider's login form and the HTTP API key. Plugins that read
+credentials from somewhere other than an `Authorization: Basic` header are not
+covered.
+
+Things to know:
+
+- Anyone who knows a username can keep that account from logging in by
+  failing its logins, from a single IP. Set `maxPerAccount` to `0` if that is a
+  bigger risk for you than password guessing.
+- The client IP is Express's `req.ip`. Behind a reverse proxy without
+  `trustProxy: true`, every client has the proxy's IP, so one client's failures
+  block everyone. With `trustProxy: true`, the proxy must overwrite
+  `X-Forwarded-For` rather than append to it, or clients can choose their IP.
+- IPv6 clients are counted per /56 network.
+
 ## Running under a subpath / ingress
 
 Etherpad can be served under a URL-path prefix (for example

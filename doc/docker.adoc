@@ -453,6 +453,18 @@ For the editor container, you can also make it full width by adding `full-width-
 | the call rate for import/export requests will be estimated in this time window (in milliseconds)
 | `90000`
 
+| `LOGIN_FAILURE_RATE_LIMIT_WINDOW`
+| window in which failed logins are counted (in milliseconds). See the login failure rate limiting section of the configuration docs.
+| `900000` (15 minutes)
+
+| `LOGIN_FAILURE_MAX_PER_IP`
+| failed logins allowed per client IP per window. `0` turns the per-IP limit off.
+| `100`
+
+| `LOGIN_FAILURE_MAX_PER_ACCOUNT`
+| failed logins allowed per username per window, from any IP. Anyone who knows a username can use this to keep that account from logging in; `0` turns the limit off.
+| `50`
+
 | `COMMIT_RATE_LIMIT_DURATION`
 | duration of the rate limit window for commits by individual users/IPs (in seconds)                               | `1`
 

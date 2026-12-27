@@ -361,6 +361,11 @@ export type SettingsType = {
     windowMs?: number,
     max: number,
   },
+  loginFailureRateLimiting: {
+    windowMs?: number,
+    maxPerIp?: number,
+    maxPerAccount?: number,
+  },
   commitRateLimiting: {
     duration: number,
     points: number,
@@ -1000,6 +1005,18 @@ const settings: SettingsType = {
     windowMs: 300000,
     // maximum number of requests per IP to allow during the rate limit window
     max: 60,
+  },
+  /*
+ * Failed logins per window, per client IP and per username. See
+ * settings.json.template and doc/configuration.md.
+ */
+  loginFailureRateLimiting: {
+    // duration of the window (milliseconds)
+    windowMs: 900000,
+    // failed logins allowed per client IP per window (0 = no per-IP limit)
+    maxPerIp: 100,
+    // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+    maxPerAccount: 50
   },
   /*
  * From Etherpad 1.9.0 onwards, commits from individual users are rate limited

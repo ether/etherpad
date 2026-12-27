@@ -101,6 +101,15 @@ export const generateJWTTokenAdminFalse = () => {
   return jwt.sign(privateKeyExported!);
 };
 
+// Failed logins from 127.0.0.1 add up across the whole suite, and some specs reload settings (which
+// brings back the defaults), so turn the failed-login limit off before every test. Specs that test
+// the limit set their own values in their own beforeEach, which runs after this one.
+if (typeof beforeEach === 'function') {
+  beforeEach(function () {
+    settings.loginFailureRateLimiting = {maxPerIp: 0, maxPerAccount: 0};
+  });
+}
+
 export const init = async function () {
   if (agentPromise != null) return await agentPromise;
   let agentResolve;
