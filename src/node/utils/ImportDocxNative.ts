@@ -2,19 +2,35 @@
 
 const mammoth = require('mammoth');
 const JSZip = require('jszip');
+import {randomBytes} from 'node:crypto';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {DEFAULT_DOCX_LIMITS} from './ImportDocxLimits';
 
-// mammoth reads the alignment of a paragraph (<w:jc>) but leaves it out of
-// the HTML; it has no equivalent style-mapping for justification. To keep
-// alignment through the round-trip, every aligned paragraph of the parsed
-// document gets a bookmark in front of its content. mammoth writes that
-// bookmark as an empty `<a id="...">` right after the opening tag of the
-// paragraph, where it is replaced with a matching `style="text-align:..."`.
-const ALIGN_MARK = 'ep-align-';
-const ALIGN_MARK_RE = /(?:<(p|h[1-6])>)?<a id="ep-align-(center|right|justify)"><\/a>/g;
+// mammoth leaves some formatting out of its HTML, such as the alignment of a
+// paragraph. To put it back, every paragraph of the parsed document gets a
+// numbered bookmark in front of its content. mammoth writes that bookmark as an
+// empty `<a id="...">` right after the opening tag of the paragraph, where it is
+// replaced with the styles that a plugin (importDocxParagraphStyles hook) returns
+// for that number.
+export interface DocxParagraph {
+  index: number;
+  styleName: string|null;
+  alignment: string|null;
+}
+// The values of the style properties by paragraph index.
+export type DocxStyles = Map<number, {[property: string]: string}>;
+// The style properties that plugins can set, with their values. Everything else
+// that a plugin returns is ignored.
+const PARAGRAPH_STYLES = new Map<string, string[]>([
+  ['text-align', ['left', 'center', 'right', 'justify']],
+]);
+// Upper bound on the length of the values handed to the plugins. They are copied
+// once per paragraph, and Word itself allows 253 characters for a style name.
+const MAX_PARAGRAPH_VALUE_LENGTH = 255;
+
+// Alignment in core, until ep_align sets it through the hook.
 // Word's `w:jc` accepts more values than CSS text-align; map the ones
 // we want to surface and skip the rest. Left is the CSS default.
 const JC_TO_CSS = new Map([
@@ -481,22 +497,37 @@ const checkParagraphCount = async (zip: any, mainPart: string): Promise<void> =>
   }
 };
 
+const paragraphValue = (value: any): string|null =>
+  typeof value === 'string' ? value.slice(0, MAX_PARAGRAPH_VALUE_LENGTH) : null;
+
 /**
- * Puts a bookmark that names the alignment in front of the content of every
- * aligned paragraph of the document body, tables included. The bodies of the
- * notes are not children of the document and keep the default alignment.
+ * Puts a bookmark with a number in front of the content of every paragraph of
+ * the document body, tables included, and returns the paragraphs in the order of
+ * the document. The bodies of the notes are not children of the document and are
+ * left out.
  */
-const markAlignments = (document: any): void => {
+const markParagraphs = (document: any, mark: string): DocxParagraph[] => {
+  const paragraphs: DocxParagraph[] = [];
   const stack: any[] = [document];
   while (stack.length > 0) {
     const node = stack.pop();
     if (node == null || !Array.isArray(node.children)) continue;
     // Pushed before the bookmark is added, so it is not walked itself.
-    for (const child of node.children) stack.push(child);
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
     if (node.type !== 'paragraph') continue;
-    const align = JC_TO_CSS.get(String(node.alignment).toLowerCase());
-    if (align) node.children.unshift({type: 'bookmarkStart', name: `${ALIGN_MARK}${align}`});
+    const index = paragraphs.length;
+    // Usually checkParagraphCount() has refused such a file before it was parsed.
+    if (index >= MAX_DOCX_PARAGRAPHS) {
+      throw new DocxLimitError(`docx has more than ${MAX_DOCX_PARAGRAPHS} paragraphs`);
+    }
+    paragraphs.push({
+      index,
+      styleName: paragraphValue(node.styleName),
+      alignment: paragraphValue(node.alignment),
+    });
+    node.children.unshift({type: 'bookmarkStart', name: `${mark}${index}`});
   }
+  return paragraphs;
 };
 
 /**
@@ -580,11 +611,16 @@ const inspectParsedDocument = (document: any): void => {
   }
 };
 
-// Turns the bookmarks of markAlignments() into styles. Only `<p>` and headings
+// Turns the bookmarks of markParagraphs() into styles. Only `<p>` and headings
 // get one; from any other element, such as `<li>`, the bookmark is just removed.
-const applyAlignmentToHtml = (html: string): string => html.replace(ALIGN_MARK_RE,
-    (_whole: string, tag: string|undefined, align: string) =>
-      tag ? `<${tag} style="text-align:${align}">` : '');
+const applyStyles = (html: string, mark: string, styles: DocxStyles): string =>
+  html.replace(new RegExp(`(?:<(p|h[1-6])>)?<a id="${mark}(\\d+)"></a>`, 'g'),
+      (_whole: string, tag: string|undefined, index: string) => {
+        if (!tag) return '';
+        const style = Object.entries(styles.get(Number(index)) || {})
+            .map(([property, value]) => `${property}:${value}`).join(';');
+        return style ? `<${tag} style="${style}">` : `<${tag}>`;
+      });
 
 // Tags whose start ends a line of the pad: `<br>` breaks the current line and
 // the rest are block elements the content collector starts a new line for.
@@ -657,10 +693,11 @@ const countHtmlLinesAndChars = (html: string, charLimit: number,
 /**
  * Converts one .docx buffer to HTML, applying every limit. Runs inside the
  * conversion worker; it takes the limits as plain numbers and loads nothing
- * from Settings.ts.
+ * from Settings.ts. `getStyles` asks the main thread for the styles of the
+ * paragraphs, because the plugins are loaded there.
  */
-export const convertDocxBuffer = async (buffer: Buffer,
-    limits: DocxConversionLimits): Promise<string> => {
+export const convertDocxBuffer = async (buffer: Buffer, limits: DocxConversionLimits,
+    getStyles: (paragraphs: DocxParagraph[]) => Promise<DocxStyles>): Promise<string> => {
   // Bound what mammoth and the paragraph count are about to inflate. Runs
   // first, before any full inflate of the package. The loaded package is kept
   // for the paragraph count, so it is read once.
@@ -678,6 +715,9 @@ export const convertDocxBuffer = async (buffer: Buffer,
   const imageBudget = Math.min(limits.imageBytes, totalLimit);
   let imageBytes = 0;
   let imageBudgetExceeded = false;
+  // Random, so that no bookmark of the document itself is taken for one of ours.
+  const mark = `ep-${randomBytes(8).toString('hex')}-`;
+  let paragraphs: DocxParagraph[] = [];
   const result = await mammoth.convertToHtml(
     {buffer},
     {
@@ -691,7 +731,7 @@ export const convertDocxBuffer = async (buffer: Buffer,
       includeEmbeddedStyleMap: false,
       transformDocument: (parsed: any) => {
         inspectParsedDocument(parsed);
-        markAlignments(parsed);
+        paragraphs = markParagraphs(parsed, mark);
         return parsed;
       },
       convertImage: mammoth.images.imgElement(async (image: any) => {
@@ -712,7 +752,7 @@ export const convertDocxBuffer = async (buffer: Buffer,
     throw new DocxLimitError(
         `docx reads more than ${imageBudget} bytes of images across its references`);
   }
-  let html: string = result.value || '';
+  const html = applyStyles(result.value || '', mark, await getStyles(paragraphs));
   // The converted HTML is parsed on the main thread, where its cost grows with
   // its length, so it is bounded before it is scanned character by character:
   // twice the text limit covers the markup around the text, base64 images are
@@ -738,7 +778,6 @@ export const convertDocxBuffer = async (buffer: Buffer,
     throw new DocxLimitError(
         `docx produces ${counts.lines} lines, limit is ${MAX_DOCX_PARAGRAPHS}`);
   }
-  html = applyAlignmentToHtml(html);
   return html;
 };
 
@@ -752,6 +791,46 @@ const WORKER_FILE = path.join(__dirname, 'ImportDocxWorker.ts');
 // `importMaxDocxConversionMemory` setting bounds.
 const YOUNG_GENERATION_MB = 32;
 const STACK_MB = 4;
+
+/**
+ * Asks the plugins for the styles of the paragraphs and keeps those that
+ * PARAGRAPH_STYLES allows. A plugin that fails does not stop the import, the
+ * document only loses the formatting of the plugins.
+ */
+const getParagraphStyles = async (paragraphs: DocxParagraph[]): Promise<DocxStyles> => {
+  // Required here and not at the top of the file: the worker does not need them.
+  const log4js = require('log4js');
+  const hooks = require('../../static/js/pluginfw/hooks');
+  const logger = log4js.getLogger('ImportDocxNative');
+  const result: DocxStyles = new Map(paragraphs.map(({index}) => [index, {}]));
+  try {
+    // Every plugin gets the same list, so none of them can change it.
+    paragraphs.forEach(Object.freeze);
+    Object.freeze(paragraphs);
+    let ignored = 0;
+    for (const {index, styles} of
+      await hooks.aCallAll('importDocxParagraphStyles', {paragraphs})) {
+      for (const [property, value] of Object.entries(styles || {})) {
+        const target = result.get(index);
+        if (target && PARAGRAPH_STYLES.get(property)?.includes(value as string)) {
+          target[property] = value as string;
+        } else if (ignored++ === 0) {
+          logger.warn('importDocxParagraphStyles hook returned a style that is not supported: ' +
+              JSON.stringify({index, property, value}).slice(0, 200));
+        }
+      }
+    }
+  } catch (err: any) {
+    logger.error(`importDocxParagraphStyles hook failed: ${err.stack || err}`);
+  }
+  // Core's own alignment, for the paragraphs that no plugin takes care of.
+  for (const {index, alignment} of paragraphs) {
+    const align = JC_TO_CSS.get(String(alignment).toLowerCase());
+    const target = result.get(index)!;
+    if (align && !target['text-align']) target['text-align'] = align;
+  }
+  return result;
+};
 
 /**
  * Runs one conversion in a worker thread and waits for its result.
@@ -805,7 +884,12 @@ const runConversionInWorker = (buffer: Buffer, limits: DocxConversionLimits,
           `docx conversion did not finish within the ${timeLimitMs} ms time limit`));
     }, timeLimitMs);
     worker.on('message', (msg: any) => {
-      if (msg != null && typeof msg.html === 'string') {
+      if (msg != null && Array.isArray(msg.paragraphs)) {
+        // The time limit keeps running, so it covers the plugins as well.
+        getParagraphStyles(msg.paragraphs).then((styles) => {
+          if (!settled) worker.postMessage(styles);
+        }, finish);
+      } else if (msg != null && typeof msg.html === 'string') {
         finish(null, msg.html);
       } else if (msg != null && msg.error != null) {
         const message = String(msg.error.message ?? '');
