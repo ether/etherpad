@@ -85,6 +85,21 @@ describe(__filename, function () {
     expectLocale(localize(undefined, browser, 'en'), code);
   });
 
+  it('prefers a plugin-provided sr locale over sr-ec', function () {
+    index.sr = {'plugin.title': 'Plugin'};
+    try {
+      const html10n = localize('sr', 'en');
+      expect(html10n.getLanguage()).toBe('sr');
+      expect(html10n.get('plugin.title')).toBe('Plugin');
+    } finally {
+      delete index.sr;
+    }
+  });
+
+  it('falls back to sr-ec when no plugin provides sr', function () {
+    expectLocale(localize('sr', 'en'), 'sr-ec');
+  });
+
   it('keeps the menu choice over the browser language after a reload', function () {
     expectLocale(localize('sr-el', 'sr-Cyrl-RS', 'en'), 'sr-el');
     expectLocale(localize('en', 'sr-Cyrl-RS', 'en'), 'en');
@@ -106,6 +121,16 @@ describe(__filename, function () {
     const html10n = localize(code, 'en');
     const authors = (num: number) => html10n.get('timeslider.unnamedauthors', {num});
     expect([1, 2, 5].map(authors)).toEqual([`1 ${one}`, `2 ${other}`, `5 ${other}`]);
+  });
+
+  it('leaves an unterminated plural macro unchanged without excessive backtracking', function () {
+    const html10n = localize('en');
+    const text = '{[ plural(n) ' + 'a: b,'.repeat(30);
+    const start = performance.now();
+    const result = html10n.substMacros('test', text, {n: 2});
+    const elapsed = performance.now() - start;
+    expect(result).toBe(text);
+    expect(elapsed).toBeLessThan(100);
   });
 
   // 21 is singular in Serbian and plural in English, so stale rules show up.

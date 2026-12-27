@@ -723,8 +723,8 @@ export class Html10n {
   }
 
   substMacros(key: string, str:string, args:any) {
-    // Option texts include Cyrillic, for sr-ec among others.
-    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((\s*([a-zA-Z]+): ?([ a-zA-Z\p{Script=Cyrillic}{}]+),?)+)*\s*\]\}/u //.exec('{[ plural(n) other: are {{n}}, one: is ]}')
+    // Keep all options in capture 3 and require a separator so they can't be split ambiguously.
+    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((?:\s*[a-zA-Z]+:[ a-zA-Z\p{Script=Cyrillic}{}]+(?:,|(?=\])))*)\s*\]\}/u
       , match
 
     while(match = regex.exec(str)) {
@@ -933,6 +933,8 @@ class Loader {
     // NOTE: translatewiki.net use all lowercase form by default ('en-gb' insted of 'en-GB')
     function getJsonLangCode(bcp47Lang: string) {
       const jsonLang = bcp47Lang.toLowerCase();
+      // A plugin may provide its own locales/sr.json.
+      if (jsonLang === 'sr' && data[jsonLang]) return jsonLang;
       // BCP 47 => JSON
       const langCodeMap = new Map([
         ['sr', 'sr-ec'],
