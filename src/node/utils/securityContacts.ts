@@ -114,6 +114,15 @@ const normalizeOne = (raw: unknown): string | null => {
  * Turn the configured `securityContact` value (null, a string, or an array of
  * strings) into the list of contact URIs to serve. Invalid entries are dropped
  * and reported back so the caller can warn about them once.
+ *
+ * A single string may also hold several contacts separated by commas or
+ * semicolons: the admin settings field is a one-line text input, so that is
+ * how an operator naturally enters more than one contact there. Without this,
+ * the whole value was rejected as one malformed entry — the admin page kept
+ * showing "No security contact is configured" and security.txt answered 404
+ * even though a contact was plainly set in settings.json (#8767). The value
+ * is tried whole first, so a single URI that legitimately contains a comma
+ * or semicolon (an https:// path or query) is never split apart.
  */
 export const parseSecurityContacts = (value: unknown): SecurityContactsResult => {
   const entries = value == null ? [] : (Array.isArray(value) ? value : [value]);
@@ -121,11 +130,22 @@ export const parseSecurityContacts = (value: unknown): SecurityContactsResult =>
   const rejected: string[] = [];
   for (const entry of entries) {
     const normalized = normalizeOne(entry);
-    if (normalized == null) {
-      rejected.push(typeof entry === 'string' ? entry : JSON.stringify(entry ?? null));
+    if (normalized != null) {
+      contacts.push(normalized);
       continue;
     }
-    contacts.push(normalized);
+    if (typeof entry === 'string' && /[,;]/.test(entry)) {
+      const parts = entry.split(/[,;]/).map((part) => part.trim()).filter(Boolean);
+      if (parts.length > 0) {
+        for (const part of parts) {
+          const partNormalized = normalizeOne(part);
+          if (partNormalized == null) rejected.push(part);
+          else contacts.push(partNormalized);
+        }
+        continue;
+      }
+    }
+    rejected.push(typeof entry === 'string' ? entry : JSON.stringify(entry ?? null));
   }
   return {contacts, rejected};
 };

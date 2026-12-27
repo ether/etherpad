@@ -248,7 +248,9 @@ so that people who find a problem can reach whoever runs the instance. Set
 
 * Each entry is either a plain email address (`admin@example.org`, served as
   `mailto:admin@example.org`) or a URI starting with `mailto:`, `https://` or
-  `tel:`. An array keeps the order you list the entries in.
+  `tel:`. An array keeps the order you list the entries in; a single string
+  may also hold several entries separated by commas or semicolons, which is
+  how several contacts entered in the one-line admin settings field arrive.
 * Entries containing control characters or spaces, anything that is not a plain
   email address or one of those three schemes (`http://` URLs are not allowed by
   RFC 9116), and malformed values such as `admin..ops@example.org` or

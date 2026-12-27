@@ -434,6 +434,31 @@ describe(__filename, function () {
       assert.deepEqual(parseSecurityContacts('  a@b.co  ').contacts, ['mailto:a@b.co']);
     });
 
+    // The admin settings field is a one-line text input, so several contacts
+    // entered there arrive as one comma- or semicolon-separated string.
+    // Rejecting that wholesale left the "No security contact is configured"
+    // notice up and security.txt at 404 despite a set value (#8767).
+    it('accepts comma/semicolon-separated contacts in a single string', function () {
+      assert.deepEqual(
+          parseSecurityContacts('a@b.co, https://example.org/security').contacts,
+          ['mailto:a@b.co', 'https://example.org/security']);
+      assert.deepEqual(parseSecurityContacts('a@b.co;c@d.ef').contacts,
+          ['mailto:a@b.co', 'mailto:c@d.ef']);
+      assert.deepEqual(parseSecurityContacts('a@b.co,').contacts, ['mailto:a@b.co']);
+      assert.equal(hasSecurityContact('a@b.co, c@d.ef'), true);
+    });
+
+    it('keeps the valid parts of a separated string and reports the rest', function () {
+      const r = parseSecurityContacts('a@b.co, not-an-email, http://example.org');
+      assert.deepEqual(r.contacts, ['mailto:a@b.co']);
+      assert.deepEqual(r.rejected, ['not-an-email', 'http://example.org']);
+    });
+
+    it('does not split a single URI that contains a comma or semicolon', function () {
+      assert.deepEqual(parseSecurityContacts('https://example.org/a,b;c=d').contacts,
+          ['https://example.org/a,b;c=d']);
+    });
+
     it('rejects CR/LF injection, control characters and inner spaces', function () {
       for (const bad of [
         'a@b.co\r\nExpires: never',
