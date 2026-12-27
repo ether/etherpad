@@ -56,8 +56,8 @@ In `settings.json`:
 | `updates.drainSeconds` | `60` | How long to broadcast "restart imminent" announcements to active pads before exiting. T-60 / T-30 / T-10 broadcasts fire automatically at the matching offsets within this window. |
 | `updates.rollbackHealthCheckSeconds` | `60` | After a fresh boot post-update, give `/health` this long to come up. If it doesn't, RollbackHandler restores the previous SHA. |
 | `updates.diskSpaceMinMB` | `500` | Pre-flight refuses to start an update unless the install volume has at least this many MB free. |
-| `updates.requireSignature` | `false` | When `true`, refuse updates whose target tag is not an annotated tag signed by a trusted key. Verification runs `git verify-tag`, which checks SSH signatures against `src/node/updater/allowed_signers` and GPG signatures against a keyring. Default `false`: only recent releases are signed, so turning the check on by default would block every Tier 2 update. A later release turns it on for automatic updates. See [Release tag signing](#release-tag-signing). |
-| `updates.trustedKeysPath` | `null` | Override the GPG keyring location passed to `git verify-tag` via the `$GNUPGHOME` env var. Only needed for GPG-signed tags (e.g. your own builds); Etherpad's own release tags are SSH-signed and need no keyring. Only meaningful when `requireSignature: true`. |
+| `updates.requireSignature` | `false` | When `true`, refuse updates whose target tag is not an annotated tag signed by a key this install trusts. The updater fetches the target tag into a private namespace, checks it is annotated with a matching name, verifies its signature with `git verify-tag` (SSH signatures against `src/node/updater/allowed_signers`; GPG signatures only when `trustedKeysPath` is set) and then checks out that exact commit. Default `false`: only recent releases are signed, so turning the check on by default would block every Tier 2 update. A later release turns it on for automatic updates. See [Release tag signing](#release-tag-signing). |
+| `updates.trustedKeysPath` | `null` | GPG keyring location passed to `git verify-tag` via `$GNUPGHOME`. **Setting this is what enables GPG signatures**: with `null`, only SSH signatures are accepted, so a good signature from any key in the service user's default keyring is rejected. Etherpad's own release tags are SSH-signed and need no keyring. Only meaningful when `requireSignature: true`. |
 | `updates.allowedSignersPath` | `null` | Allowed-signers file used to check SSH-signed tags (`gpg.ssh.allowedSignersFile`). `null` = `src/node/updater/allowed_signers` from this install. Set it for forks that sign releases with their own key. Only meaningful when `requireSignature: true`. |
 | `adminEmail` | `null` | Top-level. Contact for admin notifications. Setting it enables the email nudges below. |
 | `mail.host` | `null` | Top-level SMTP host. **`null` keeps log-only behaviour** — notifications are logged as `(would send email)` and never delivered. Set a host (and `mail.from`) to deliver over SMTP via nodemailer. The `nodemailer` dependency is lazy-loaded, so installs that leave `mail.host` unset pay no runtime cost. |
@@ -184,17 +184,20 @@ Default off. Only recent Etherpad releases are signed; turning verification on b
 }
 ```
 
-The check shells out to `git verify-tag <tag>`. SSH signatures are checked against the allowed-signers file above; GPG signatures against the keyring at `trustedKeysPath` (passed to git via `GNUPGHOME`; `null` = the OS user's default keyring).
+The check shells out to `git verify-tag`. SSH signatures are checked against the allowed-signers file above; GPG signatures are checked against the keyring at `trustedKeysPath` (passed to git via `GNUPGHOME`). With `trustedKeysPath` unset — the default — only SSH signatures count, so keys sitting in the service user's default GPG keyring are never trusted.
 
 ### Release tag signing
 
-Etherpad's release workflow signs both release tags (`X.Y.Z` and `vX.Y.Z`) with an SSH key held as a GitHub Actions secret, once the maintainers have set up the signing key. Tags of earlier releases are unsigned.
+Etherpad's release workflow signs both release tags (`X.Y.Z` and `vX.Y.Z`) with an SSH key held as a GitHub Actions secret, in a separate job that never runs dependency install scripts. Tags of earlier releases are unsigned.
 
 What the updater verifies when `updates.requireSignature: true`:
 
 - only the **target** tag — updating *from* an older, unsigned release keeps working;
 - the tag must be an **annotated** tag (a lightweight tag fails) whose own `tag` header equals the ref name, so an old signed tag object can't be republished under a new name;
-- its signature is checked with `git verify-tag` against `src/node/updater/allowed_signers` **from the currently running install**, or against your GPG keyring (`trustedKeysPath` / your default keyring) for GPG-signed tags.
+- its signature is checked with `git verify-tag` against `src/node/updater/allowed_signers` **from the currently running install**;
+- the verified object id is resolved to a commit and that exact commit is checked out, so what was verified is what runs.
+
+A GPG keyring is only used when `updates.trustedKeysPath` is set. That is a change for anyone who relied on their default keyring: without it, a GPG-signed tag is rejected.
 
 Server requirements: `git` >= 2.34 and `ssh-keygen` (Debian/Ubuntu: the `openssh-client` package). No GPG keyring is needed for Etherpad's own release tags.
 
@@ -208,15 +211,22 @@ git -c gpg.ssh.allowedSignersFile=src/node/updater/allowed_signers verify-tag v3
 
 #### For maintainers: the signing key
 
-1. Generate the key **offline** (never on a build server):
+Signing protects against someone who can push tags, edit GitHub Releases or sit on the network path. It does **not** protect against someone who can change the workflow on `develop`, or a dependency whose install script runs during release preparation — such an attacker still gets a release, they just get a *signed* one, which is visible in git history. Keep `develop` protected and review workflow changes.
+
+Generate **two** keys from day one: the CI key used by the workflow, and an offline backup key. List both public halves in `allowed_signers`, so a rotation can always move to a key that is already trusted.
+
+1. Generate the keys **offline** (never on a build server):
    `ssh-keygen -t ed25519 -C "etherpad-release-signing" -N "" -f etherpad-release-signing`
-2. Add the public key to `src/node/updater/allowed_signers` in a normal PR and release it:
-   `release@etherpad.org namespaces="git" <contents of etherpad-release-signing.pub without the comment>`
+   (repeat for the backup key, e.g. `-f etherpad-release-signing-backup`).
+2. Add each public key to `src/node/updater/allowed_signers` in a normal PR and release it:
+   `release@etherpad.org namespaces="git" <contents of the .pub file without its comment>`
    The release that first adds the public key is itself unsigned — the secret is added after it. That is expected: installs only trust the key once they run that release, and from the next release on tags are signed.
-3. Create the GitHub environment `release` (repository Settings → Environments), restrict deployment branches to `develop`, and add the contents of the private key file as the environment secret `RELEASE_TAG_SIGNING_KEY`. The workflow's "Verify signed release tags" step fails the release before anything is pushed if the secret's public key is not in `allowed_signers`.
+3. Create the GitHub environment `release` (repository Settings → Environments), restrict its deployment branches to `develop` (required reviewers are optional but reasonable), and add the contents of the CI private key file as the environment secret `RELEASE_TAG_SIGNING_KEY`. The key is only ever read by the `sign-and-push` job, which has no `setup-node`, no `pnpm` and no third-party actions besides checkout/token/artifact.
 4. Once the first signed release has been verified, set the repository variable `RELEASE_REQUIRE_SIGNED_TAGS=true` so a missing key fails the release instead of producing unsigned tags.
 5. Keep an offline backup of the private key and delete local copies afterwards.
-6. Rotation: add the new public key in a release signed by the old key, then swap the secret, then later remove the old line (or mark it `valid-before="YYYYMMDD"`).
+6. Rotation: add the new public key in a release signed by the old key, then swap the secret, then later remove the old line. The workflow checks the new tags against both the released tree's and the previous release's `allowed_signers`, so a key that was never shipped first fails the release.
+7. `valid-before="YYYYMMDD"` only retires a key; it is **not** revocation — git checks key validity against the tag's own date, which the signer chooses. To revoke a key, remove its line in a release.
+8. Never re-tag a published version. Fix mistakes with a new version: installs keep the tag they already fetched.
 
 ### Docker-friendly update flows (future work)
 

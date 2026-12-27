@@ -4,7 +4,8 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import {
-  defaultAllowedSignersPath, fetchAndVerifyTargetTag, verifyReleaseTag, verifyTargetTag,
+  defaultAllowedSignersPath, fetchAndPinTargetTag, verifyPinnedTargetTag, verifyReleaseTag,
+  verifyTargetTag,
 } from '../../../../node/updater/trustedKeys';
 import {executeUpdate, SpawnFn} from '../../../../node/updater/UpdateExecutor';
 import {EMPTY_STATE, UpdateState} from '../../../../node/updater/types';
@@ -40,6 +41,7 @@ const keygenWorks = (): boolean => {
   return !r.error && r.status === 0 && fs.existsSync(`${probe}.pub`);
 };
 const CAN_SIGN = hasBin('ssh-keygen') && gitVersionAtLeast(2, 34) && keygenWorks();
+const HAS_GPG = hasBin('gpg');
 const repoDir = path.join(tmpRoot, 'repo');
 const trustedKey = path.join(tmpRoot, 'trusted');
 const untrustedKey = path.join(tmpRoot, 'untrusted');
@@ -182,24 +184,43 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
     expect(await verify('-v1')).toEqual({ok: false, reason: 'signature-verification-failed'});
   });
 
-  it('fetches the target tag without force before verifying', async () => {
-    // A local remote so the fetch is offline; the tag exists there only.
+  it('pins the fetched tag and returns the commit it points at', async () => {
+    // A local bare remote so the fetch stays offline.
     const remoteDir = path.join(tmpRoot, 'remote.git');
     git(['init', '--bare', remoteDir], tmpRoot);
-    git(['remote', 'add', 'origin', remoteDir]);
-    git(['push', 'origin', 'refs/tags/v1.0.0']);
-    git(['update-ref', '-d', 'refs/tags/v1.0.0']);
-    expect(fs.existsSync(path.join(repoDir, '.git', 'refs', 'tags', 'v1.0.0'))).toBe(false);
-    expect(await fetchAndVerifyTargetTag({
-      tag: 'v1.0.0',
+    git(['remote', 'add', 'origin', remoteDir], repoDir);
+    makeSignedTag('v5.0.0', trustedKey);
+    const tagOid = git(['rev-parse', 'refs/tags/v5.0.0'], repoDir).trim();
+    const expectedCommit = git(['rev-parse', 'refs/tags/v5.0.0^{commit}'], repoDir).trim();
+    git(['push', 'origin', 'refs/tags/v1.0.0', 'refs/tags/v1.0.1', 'refs/tags/v5.0.0'], repoDir);
+    git(['update-ref', '-d', 'refs/tags/v5.0.0'], repoDir);
+
+    const r = await fetchAndPinTargetTag({
+      tag: 'v5.0.0',
       repoDir,
       requireSignature: true,
       trustedKeysPath: null,
       allowedSignersPath: allowedSigners,
-    })).toEqual({ok: true, reason: 'signature-verified'});
-    // An unsigned tag that is not on the remote fails the fetch step.
-    expect(await fetchAndVerifyTargetTag({
-      tag: 'v3.0.0',
+    });
+    expect(r).toEqual({ok: true, commit: expectedCommit});
+    // Verified in a private namespace, not in refs/tags.
+    expect(git(['rev-parse', 'refs/etherpad-updater/tags/v5.0.0'], repoDir).trim()).toBe(tagOid);
+
+    // A stale/bogus local tag of the same name is replaced (force), not fatal.
+    const stale = git(['rev-parse', 'HEAD~1'], repoDir).trim();
+    git(['update-ref', 'refs/tags/v5.0.0', stale], repoDir);
+    expect(await fetchAndPinTargetTag({
+      tag: 'v5.0.0',
+      repoDir,
+      requireSignature: true,
+      trustedKeysPath: null,
+      allowedSignersPath: allowedSigners,
+    })).toEqual({ok: true, commit: expectedCommit});
+
+    // A tag that is not on the remote fails the fetch step.
+    makeSignedTag('v6.0.0', trustedKey);
+    expect(await fetchAndPinTargetTag({
+      tag: 'v6.0.0',
       repoDir,
       requireSignature: true,
       trustedKeysPath: null,
@@ -207,11 +228,101 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
     })).toEqual({ok: false, reason: 'signature-verification-failed'});
   });
 
-  it('the shipped allowed_signers file contains only comments', () => {
+  it('fails closed when called without requireSignature', async () => {
+    // Pinning only makes sense when a signature is required.
+    expect(await fetchAndPinTargetTag({
+      tag: 'v4.0.0',
+      repoDir,
+      requireSignature: false,
+      trustedKeysPath: null,
+      allowedSignersPath: allowedSigners,
+    })).toEqual({ok: false, reason: 'signature-verification-failed'});
+  });
+
+  it('rejects a GPG-signed tag whose message fakes an SSH signature block', async () => {
+    if (!HAS_GPG) return; // covered by the skip below; keeps CI green without gpg
+    const home = path.join(tmpRoot, 'gnupg');
+    fs.mkdirSync(home, {mode: 0o700});
+    const savedGnupg = process.env.GNUPGHOME;
+    process.env.GNUPGHOME = home;
+    try {
+      const gen = spawnSync('gpg', ['--batch', '--pinentry-mode', 'loopback',
+        '--passphrase', '', '--quick-gen-key', 'Test <t@example.org>', 'ed25519', 'sign', 'never'],
+      {encoding: 'utf8'});
+      expect(gen.status).toBe(0);
+      const listed = spawnSync('gpg', ['--list-secret-keys', '--with-colons'], {encoding: 'utf8'});
+      const fpr = /^fpr:+([0-9A-F]+)/m.exec(listed.stdout ?? '')?.[1];
+      expect(fpr).toBeTruthy();
+
+      // A tag whose message carries a fake SSH signature block, GPG-signed.
+      // Reuse the origin remote if another test set one up, else create one.
+      if (spawnSync('git', ['remote', 'get-url', 'origin'], {cwd: repoDir}).status !== 0) {
+        const remoteDir = path.join(tmpRoot, 'remote-gpg.git');
+        git(['init', '--bare', remoteDir], tmpRoot);
+        git(['remote', 'add', 'origin', remoteDir]);
+      }
+      const msg = 'release v7.0.0\n-----BEGIN SSH SIGNATURE-----\nZm9v\n-----END SSH SIGNATURE-----';
+      git(['-c', `user.signingkey=${fpr}`, 'tag', '-s', 'v7.0.0', '-m', msg]);
+      const expectedCommit = git(['rev-parse', 'refs/tags/v7.0.0^{commit}']).trim();
+      git(['push', 'origin', 'refs/tags/v7.0.0']);
+      git(['update-ref', '-d', 'refs/tags/v7.0.0']);
+
+      // Without a configured keyring: the fake block must not count as SSH.
+      expect(await fetchAndPinTargetTag({
+        tag: 'v7.0.0',
+        repoDir,
+        requireSignature: true,
+        trustedKeysPath: null,
+        allowedSignersPath: allowedSigners,
+      })).toEqual({ok: false, reason: 'signature-verification-failed'});
+
+      // With the keyring configured, the same tag verifies over GPG.
+      expect(await fetchAndPinTargetTag({
+        tag: 'v7.0.0',
+        repoDir,
+        requireSignature: true,
+        trustedKeysPath: home,
+        allowedSignersPath: allowedSigners,
+      })).toEqual({ok: true, commit: expectedCommit});
+    } finally {
+      if (savedGnupg === undefined) delete process.env.GNUPGHOME;
+      else process.env.GNUPGHOME = savedGnupg;
+    }
+  });
+
+  it('maps the pinned result onto a VerifyResult', async () => {
+    expect(await verifyPinnedTargetTag({
+      tag: 'v1.0.0',
+      repoDir,
+      requireSignature: true,
+      trustedKeysPath: null,
+      allowedSignersPath: allowedSigners,
+    })).toEqual({ok: true, reason: 'signature-verified'});
+    expect(await verifyPinnedTargetTag({
+      tag: 'v1.0.1',
+      repoDir,
+      requireSignature: true,
+      trustedKeysPath: null,
+      allowedSignersPath: allowedSigners,
+    })).toEqual({ok: false, reason: 'signature-verification-failed'});
+    expect(await verifyPinnedTargetTag({
+      tag: 'v4.0.0',
+      repoDir,
+      requireSignature: false,
+      trustedKeysPath: null,
+      allowedSignersPath: allowedSigners,
+    })).toEqual({ok: true, reason: 'signature-not-required'});
+  });
+
+  it('the shipped allowed_signers file holds only comments and signer lines', () => {
     const shipped = path.resolve(__dirname, '../../../../node/updater/allowed_signers');
     const lines = fs.readFileSync(shipped, 'utf8').split('\n').filter((l) => l.trim() !== '');
     expect(lines.length).toBeGreaterThan(0);
-    expect(lines.every((l) => l.startsWith('#'))).toBe(true);
+    // "<principal> [options] <ssh-keytype> <base64key>" or a '#' comment.
+    const SIGNER = /^[^\s#]+(\s+[^\s#]+)*\s+(ssh-\w+|ssh-\w+-cert-v01@openssh\.com|ecdsa-\w+)\s+[A-Za-z0-9+/=]+\s*$/;
+    for (const line of lines) {
+      expect(line.startsWith('#') || SIGNER.test(line)).toBe(true);
+    }
   });
 
   it('defaultAllowedSignersPath points inside the install', () => {
@@ -222,13 +333,14 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
 
 describe('verifyReleaseTag allowed signers plumbing', () => {
   const fakeChild = (exitCode: number) => ({
+    stderr: {on: () => {}},
     on: (e: string, cb: any) => { if (e === 'close') setImmediate(() => cb(exitCode)); },
   });
 
-  it('passes the allowed signers file through GIT_CONFIG_* and keeps the git args', async () => {
+  const run = async (args: Record<string, unknown>) => {
     const calls: any[] = [];
-    const spawnFn = vi.fn((cmd: string, args: string[], opts: any) => {
-      calls.push({cmd, args, env: opts.env});
+    const spawnFn = vi.fn((cmd: string, argv: string[], opts: any) => {
+      calls.push({cmd, argv, env: opts.env});
       return fakeChild(0);
     });
     const r = await verifyReleaseTag({
@@ -236,37 +348,71 @@ describe('verifyReleaseTag allowed signers plumbing', () => {
       repoDir: '/tmp/x',
       requireSignature: true,
       trustedKeysPath: null,
-      allowedSignersPath: '/srv/etherpad/src/node/updater/allowed_signers',
+      ...args,
       spawnFn: spawnFn as any,
     });
+    return {r, calls};
+  };
+
+  it('passes the allowed signers file through GIT_CONFIG_* and keeps the git args', async () => {
+    const {r, calls} = await run({
+      allowedSignersPath: '/srv/etherpad/src/node/updater/allowed_signers',
+    });
     expect(r).toEqual({ok: true, reason: 'signature-verified'});
-    expect(calls[0].args).toEqual(['verify-tag', '--', 'v2.7.3']);
+    expect(calls[0].argv).toEqual(['verify-tag', '--', 'v2.7.3']);
     expect(calls[0].env.GIT_CONFIG_COUNT).toBe('1');
     expect(calls[0].env.GIT_CONFIG_KEY_0).toBe('gpg.ssh.allowedSignersFile');
     expect(calls[0].env.GIT_CONFIG_VALUE_0)
       .toBe('/srv/etherpad/src/node/updater/allowed_signers');
   });
 
-  it('does not set GIT_CONFIG_* when no allowed signers path is given', async () => {
-    const calls: any[] = [];
-    const spawnFn = vi.fn((cmd: string, args: string[], opts: any) => {
-      calls.push({cmd, args, env: opts.env});
-      return fakeChild(0);
-    });
-    await verifyReleaseTag({
-      tag: 'v2.7.3',
-      repoDir: '/tmp/x',
-      requireSignature: true,
-      trustedKeysPath: null,
-      spawnFn: spawnFn as any,
-    });
+  it('appends to an inherited GIT_CONFIG_COUNT instead of overwriting it', async () => {
+    process.env.GIT_CONFIG_COUNT = '2';
+    process.env.GIT_CONFIG_KEY_1 = 'core.askpass';
+    try {
+      const {calls} = await run({allowedSignersPath: '/srv/allowed_signers'});
+      expect(calls[0].env.GIT_CONFIG_COUNT).toBe('3');
+      expect(calls[0].env.GIT_CONFIG_KEY_2).toBe('gpg.ssh.allowedSignersFile');
+      expect(calls[0].env.GIT_CONFIG_VALUE_2).toBe('/srv/allowed_signers');
+      // The caller's own entries are untouched.
+      expect(calls[0].env.GIT_CONFIG_KEY_1).toBe('core.askpass');
+    } finally {
+      delete process.env.GIT_CONFIG_COUNT;
+      delete process.env.GIT_CONFIG_KEY_1;
+    }
+  });
+
+  it('leaves GIT_CONFIG_* alone when no allowed signers path is given', async () => {
+    const {calls} = await run({});
     expect(calls[0].env.GIT_CONFIG_COUNT).toBeUndefined();
     expect(calls[0].env.GIT_CONFIG_KEY_0).toBeUndefined();
     expect(calls[0].env.GIT_CONFIG_VALUE_0).toBeUndefined();
   });
+
+  it('disables GPG and X.509 when sshOnly is set', async () => {
+    const {calls} = await run({allowedSignersPath: '/srv/allowed_signers', sshOnly: true});
+    expect(calls[0].argv).toEqual(['verify-tag', '--', 'v2.7.3']);
+    expect(calls[0].env.GIT_CONFIG_COUNT).toBe('3');
+    expect(calls[0].env.GIT_CONFIG_KEY_1).toBe('gpg.program');
+    expect(calls[0].env.GIT_CONFIG_VALUE_1).toBe('false');
+    expect(calls[0].env.GIT_CONFIG_KEY_2).toBe('gpg.x509.program');
+    expect(calls[0].env.GIT_CONFIG_VALUE_2).toBe('false');
+  });
+
+  it('leaves GPG alone without sshOnly', async () => {
+    const {calls} = await run({allowedSignersPath: '/srv/allowed_signers'});
+    expect(calls[0].env.GIT_CONFIG_COUNT).toBe('1');
+    expect(calls[0].env.GIT_CONFIG_KEY_1).toBeUndefined();
+  });
+
+  it('verifies the pinned object id when gitTarget is given', async () => {
+    const oid = 'a'.repeat(40);
+    const {calls} = await run({gitTarget: oid});
+    expect(calls[0].argv).toEqual(['verify-tag', '--', oid]);
+  });
 });
 
-describe('executeUpdate with a failing signature check', () => {
+describe('executeUpdate with signature-required resolution', () => {
   const spawned: string[] = [];
   const spawnFn = ((cmd: string, args: string[]) => {
     spawned.push(`${cmd} ${args.join(' ')}`);
@@ -277,7 +423,7 @@ describe('executeUpdate with a failing signature check', () => {
     };
   }) as unknown as SpawnFn;
 
-  const deps = (): any => ({
+  const deps = (extra: Record<string, unknown>): any => ({
     repoDir: '/srv/etherpad',
     backupDir: '/srv/etherpad/var/update-backup',
     spawnFn,
@@ -288,13 +434,39 @@ describe('executeUpdate with a failing signature check', () => {
     targetTag: 'v2.7.3',
     now: () => new Date('2026-05-08T10:00:00Z'),
     exit: () => {},
-    verifyTag: async () => ({ok: false as const, reason: 'signature-verification-failed' as const}),
+    ...extra,
   });
 
-  it('stops before checkout when the tag signature does not verify', async () => {
+  it('stops before checkout when the pinned verification fails', async () => {
     spawned.length = 0;
-    const r = await executeUpdate(deps());
+    const r = await executeUpdate(deps({
+      resolveTarget: async () => ({ok: false as const, reason: 'signature-verification-failed' as const}),
+    }));
     expect(r).toEqual({outcome: 'failed-checkout', reason: 'tag signature verification failed'});
-    expect(spawned).toEqual(['git fetch --tags origin']);
+    expect(spawned).toEqual([]);
+  });
+
+  it('checks out the verified commit instead of fetching all tags', async () => {
+    spawned.length = 0;
+    const commit = 'b'.repeat(40);
+    const r = await executeUpdate(deps({resolveTarget: async () => ({ok: true as const, commit})}));
+    expect(r).toEqual({outcome: 'pending-verification'});
+    expect(spawned).toEqual([`git checkout --detach ${commit}`, 'pnpm install --frozen-lockfile',
+      'pnpm run build:ui']);
+  });
+
+  it('refuses a non-hex commit id from the resolver', async () => {
+    spawned.length = 0;
+    const r = await executeUpdate(deps({resolveTarget: async () => ({ok: true as const, commit: 'not-a-sha'})}));
+    expect(r.outcome).toBe('failed-checkout');
+    expect(spawned).toEqual([]);
+  });
+
+  it('keeps the old fetch + checkout steps without a resolver', async () => {
+    spawned.length = 0;
+    const r = await executeUpdate(deps({}));
+    expect(r).toEqual({outcome: 'pending-verification'});
+    expect(spawned[0]).toBe('git fetch --tags origin');
+    expect(spawned[1]).toBe('git checkout refs/tags/v2.7.3');
   });
 });

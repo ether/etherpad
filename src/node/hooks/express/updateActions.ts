@@ -17,7 +17,7 @@ import {acquireLock, releaseLock} from '../../updater/lock';
 import {executeUpdate, SpawnFn} from '../../updater/UpdateExecutor';
 import {createDrainer, DrainBroadcastKey, Drainer} from '../../updater/SessionDrainer';
 import {gitWorkingTreeClean, runPreflight} from '../../updater/preflight';
-import {defaultAllowedSignersPath, fetchAndVerifyTargetTag, verifyTargetTag} from '../../updater/trustedKeys';
+import {defaultAllowedSignersPath, fetchAndPinTargetTag, verifyPinnedTargetTag} from '../../updater/trustedKeys';
 import {tailLines, appendLine} from '../../updater/updateLog';
 import {performRollback} from '../../updater/RollbackHandler';
 import {UpdateState} from '../../updater/types';
@@ -121,7 +121,7 @@ const buildPreflightDeps = (installMethod: ReturnType<typeof getDetectedInstallM
     c.on('close', () => resolve(out.trim().length > 0));
     c.on('error', () => resolve(false));
   }),
-  verifyTag: (tag: string) => fetchAndVerifyTargetTag({
+  verifyTag: (tag: string) => verifyPinnedTargetTag({
     tag,
     repoDir: settings.root,
     requireSignature: settings.updates.requireSignature,
@@ -268,15 +268,18 @@ export const expressCreateServer = (
             targetTag: tag,
             now: () => new Date(),
             exit: (code: number) => process.exit(code),
-            // Re-check the signature of the tag we just fetched, before checkout.
-            verifyTag: () => verifyTargetTag({
-              tag,
-              repoDir: settings.root,
-              requireSignature: settings.updates.requireSignature,
-              trustedKeysPath: settings.updates.trustedKeysPath,
-              allowedSignersPath: settings.updates.allowedSignersPath ||
-                defaultAllowedSignersPath(settings.root),
-            }),
+            // Only when a signature is required: resolve the verified tag to
+            // the exact commit to check out.
+            ...(settings.updates.requireSignature ? {
+              resolveTarget: () => fetchAndPinTargetTag({
+                tag,
+                repoDir: settings.root,
+                requireSignature: true,
+                trustedKeysPath: settings.updates.trustedKeysPath,
+                allowedSignersPath: settings.updates.allowedSignersPath ||
+                  defaultAllowedSignersPath(settings.root),
+              }),
+            } : {}),
           }),
           performRollback: (s) => performRollback(s, getRollbackDeps()),
           appendLog: (line) => appendLine(logPath(), line),

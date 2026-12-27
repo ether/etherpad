@@ -241,7 +241,7 @@ Configured via `settings.json`. A template is available at `settings.json.templa
 
 ## Releasing
 
-Release tags are signed with an SSH key held as the `RELEASE_TAG_SIGNING_KEY` environment secret of the `release` environment; see "Release tag signing" in `doc/admin/updates.md` for the key setup, rotation and verification steps.
+Release tags are signed by the separate **sign-and-push** job with an SSH key held as the `RELEASE_TAG_SIGNING_KEY` environment secret of the `release` environment — that job never runs dependency install scripts, so the key is not present while third-party code runs. See "Release tag signing" in `doc/admin/updates.md` for the key setup, rotation and verification steps.
 
 Releases are driven almost entirely by GitHub Actions. A maintainer dispatches **one** workflow; the version bump, tagging, GitHub Release, Docker images, and snap all cascade off the pushed tag. The npm publish is a separate manual dispatch.
 
@@ -256,7 +256,7 @@ Releases are driven almost entirely by GitHub Actions. A maintainer dispatches *
    - bumps the version in all four `package.json` files;
    - commits `bump version`, merges `develop` → `master`, creates both `X.Y.Z` **and** `vX.Y.Z` tags, merges `master` back to `develop`;
    - builds and stages the versioned docs into the website repo (see **Documentation** below).
-3. The **Push after release** step (`bin/push-after-release.sh`) pushes `master`, `develop`, the tag, `--tags`, and the `ether.github.com` docs commit.
+3. The **Bundle release refs** step bundles `master`, `develop` and both tags into an artifact; the **sign-and-push** job fetches the bundle on a fresh runner, signs the tags with `bin/sign-release-tags.sh` (verified against this release's *and* the previous release's `src/node/updater/allowed_signers`) and pushes them, then the website docs commit. (`bin/push-after-release.sh` still does the same push by hand.)
 4. The pushed **`vX.Y.Z` tag auto-triggers** three workflows:
    - `handleRelease.yml` → builds Etherpad, extracts the matching changelog section via `generateChangelog` (`bin/generateReleaseNotes.ts`), and publishes the **GitHub Release** (`make_latest: true`);
    - `docker.yml` → builds & pushes the Docker images;

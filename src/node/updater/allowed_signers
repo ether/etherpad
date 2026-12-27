@@ -10,3 +10,5 @@
 # This file is read from the CURRENTLY RUNNING install, so a new key must ship
 # in a release that is signed by an already-trusted key before any tag can be
 # signed with it.
+# Maintain two keys: the one the release workflow uses and an offline backup,
+# so a rotation can always move to a key that is already trusted here.
