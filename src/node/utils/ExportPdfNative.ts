@@ -291,6 +291,10 @@ const parseAlign = (style: string | undefined): InlineState['align'] | undefined
   return m ? (m[1].toLowerCase() as InlineState['align']) : undefined;
 };
 
+// ExportHtml writes lines that are only indented as a list without markers.
+const hasNoMarker = (style: string | undefined): boolean =>
+  /list-style(?:-type)?\s*:\s*none/i.test(style || '');
+
 const HEADING_SIZES: Record<string, number> = {
   h1: 24, h2: 20, h3: 16, h4: 14, h5: 12, h6: 11,
 };
@@ -327,12 +331,19 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
     const styleStack: InlineState[] = [{
       bold: false, italic: false, underline: false, strike: false,
     }];
-    const listType: ('ul' | 'ol' | null)[] = [];
+    const listType: ('ul' | 'ol' | 'plain')[] = [];
     const listIndex: number[] = [];
     let pendingNewline = false;
     // Whether the current line holds text. White space before it is only the
     // formatting of the HTML source, white space after it separates words.
     let lineHasText = false;
+    // Set when the outermost list has ended: the cursor is still on the line
+    // of its last item.
+    let onLastItem = false;
+    // The style of an <li> whose marker is not drawn yet. It waits for the
+    // content of the item: an item that only holds a nested list has none in
+    // the pad, it is how ExportHtml writes a deeper level.
+    let newItem: InlineState | null = null;
     let skipDepth = 0;
 
     const top = () => styleStack[styleStack.length - 1];
@@ -382,8 +393,7 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
       return {name: regName, fallback};
     };
 
-    const applyFont = () => {
-      const s = top();
+    const applyFont = (s = top()) => {
       const variant: FontVariant =
         s.bold && s.italic ? 'boldItalic' :
         s.bold ? 'bold' :
@@ -407,12 +417,32 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
     // align option of the first call in a continued run for the whole line).
     let runStartedAligned = false;
 
+    const leaveLastItem = () => {
+      if (onLastItem) doc.moveDown(1);
+      onLastItem = false;
+    };
+
+    const startItem = () => {
+      if (newItem == null) return;
+      applyFont(newItem);
+      newItem = null;
+      const t = listType[listType.length - 1] || 'ul';
+      if (t === 'ol') listIndex[listIndex.length - 1] += 1;
+      const prefix = t === 'ul' ? '• '
+        : t === 'ol' ? `${listIndex[listIndex.length - 1]}. `
+        : '   ';
+      const indent = '   '.repeat(Math.max(0, listType.length - 1));
+      doc.text(`${indent}${prefix}`, {continued: true});
+    };
+
     const writeText = (raw: string) => {
       if (!raw) return;
+      leaveLastItem();
       if (pendingNewline) {
         doc.moveDown(0.5);
         pendingNewline = false;
       }
+      startItem();
       const s = top();
       applyFont();
       const opts: any = {continued: true};
@@ -439,6 +469,7 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
     const breakLine = () => {
       flushLine();
       doc.moveDown(1);
+      onLastItem = false;
     };
 
     const parser = new Parser({
@@ -487,29 +518,28 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
             if (!pendingNewline) breakLine();
             break;
           }
-          case 'ul': case 'ol':
-            listType.push(name as 'ul' | 'ol');
-            listIndex.push(0);
+          case 'ul': case 'ol': {
+            listType.push(hasNoMarker(attribs.style) ? 'plain' : name);
+            // ExportHtml sets `start` where a numbered list goes on after an
+            // interruption.
+            const start = Number.parseInt(attribs.start, 10);
+            listIndex.push(Number.isNaN(start) ? 0 : start - 1);
             breakLine();
-            break;
-          case 'li': {
-            breakLine();
-            const t = listType[listType.length - 1] || 'ul';
-            if (t === 'ol') listIndex[listIndex.length - 1] += 1;
-            const prefix = t === 'ul'
-              ? '• '
-              : `${listIndex[listIndex.length - 1]}. `;
-            const indent = '   '.repeat(Math.max(0, listType.length - 1));
-            applyFont();
-            doc.text(`${indent}${prefix}`, {continued: true});
             break;
           }
+          case 'li':
+            breakLine();
+            newItem = cur;
+            break;
           case 'br':
+            leaveLastItem();
             breakLine();
             break;
           case 'img': {
             const buf = decodeDataUri(attribs.src || '');
             if (buf) {
+              leaveLastItem();
+              startItem();
               flushLine();
               try { doc.image(buf, {fit: [400, 300]}); } catch { /* skip bad image */ }
             }
@@ -567,12 +597,14 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
             pendingNewline = true;
             break;
           case 'li':
+            startItem();  // an empty item
             flushLine();
             break;
           case 'ul': case 'ol':
             listType.pop();
             listIndex.pop();
             doc.moveDown(0.3);
+            if (listType.length === 0) onLastItem = true;
             break;
         }
         styleStack.pop();
