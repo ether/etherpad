@@ -272,6 +272,36 @@ describe(__filename, function () {
     });
   });
 
+  describe('an idle pad socket', function () {
+    it('is disconnected by the sweep when its account is removed', async function () {
+      const padMessageHandler = require('../../../node/handler/PadMessageHandler');
+      settings.requireAuthentication = true;
+      settings.requireAuthorization = false;
+      const res = await agent.get('/p/revalidated-idle-pad')
+          .auth('user', 'user-password').expect(200);
+      const socket = await common.connect(res);
+      const originalInterval = padMessageHandler.authzSweepIntervalMs;
+      try {
+        const clientVars = await common.handshake(socket, 'revalidated-idle-pad');
+        assert.equal(clientVars.type, 'CLIENT_VARS');
+
+        delete settings.users.user;
+
+        const disconnected = new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), 5000);
+          socket.once('disconnect', () => { clearTimeout(timer); resolve(true); });
+        });
+        // The socket sends nothing; only the sweep can notice.
+        padMessageHandler.authzSweepIntervalMs = 0;
+        await padMessageHandler.sweepPadAuthorizations();
+        assert.ok(await disconnected, 'the idle socket of a removed account stayed connected');
+      } finally {
+        padMessageHandler.authzSweepIntervalMs = originalInterval;
+        try { socket.close(); } catch {}
+      }
+    });
+  });
+
   describe('an open pad socket (read-only)', function () {
     it('stops editing when its account becomes read-only', async function () {
       settings.requireAuthentication = true;
