@@ -22,6 +22,18 @@ const gitVersionAtLeast = (major: number, minor: number): boolean => {
 };
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'etherpad-sign-script-'));
+
+/**
+ * Remove a temp directory. Windows leaves read-only git objects and short-lived
+ * handles behind, so retry; a leftover temp dir must never fail the suite.
+ */
+const rmTemp = (dir: string): void => {
+  try {
+    fs.rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
+  } catch {
+    // Ignored on purpose.
+  }
+};
 const CAN_RUN = process.platform !== 'win32' && hasBin('bash') && hasBin('ssh-keygen') &&
   gitVersionAtLeast(2, 34) && fs.existsSync(SCRIPT);
 
@@ -49,7 +61,8 @@ const signerLine = (principal: string, pubPath: string): string => {
  * 1.1.0 and v1.1.0. `oldLines` / `newLines` are the raw allowed_signers lines
  * at that point in history (null = file absent).
  */
-const buildRepo = (name: string, oldLines: string[] | null, newLines: string[] | null): string => {
+const buildRepo = (name: string, oldLines: string[] | null, newLines: string[] | null,
+  opts: {previousTag?: boolean} = {}): string => {
   const dir = path.join(tmpRoot, name);
   fs.mkdirSync(dir, {recursive: true});
   git(['init', '-b', 'main'], dir);
@@ -66,7 +79,7 @@ const buildRepo = (name: string, oldLines: string[] | null, newLines: string[] |
   fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
   git(['add', '.'], dir);
   git(['commit', '-m', 'old release'], dir);
-  git(['tag', '-a', 'v1.0.0', '-m', 'v1.0.0'], dir);
+  if (opts.previousTag !== false) git(['tag', '-a', 'v1.0.0', '-m', 'v1.0.0'], dir);
 
   writeSigners(newLines);
   fs.writeFileSync(path.join(dir, 'b.txt'), 'b\n');
@@ -111,7 +124,7 @@ describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', () => {
       if (savedEnv[k] === undefined) delete process.env[k];
       else process.env[k] = savedEnv[k];
     }
-    fs.rmSync(tmpRoot, {recursive: true, force: true});
+    rmTemp(tmpRoot);
   });
 
   it('signs both tags when the released and previous releases trust the key', () => {
@@ -178,6 +191,18 @@ describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', () => {
       ['# trusted keys', ...keyFile(`${keyA}.pub`)],
       ['# trusted keys', '# rotated once', ...keyFile(`${keyA}.pub`)]);
     const r = runScript(dir, keyA);
+    expect(r.status).toBe(0);
+    expect(r.output).toMatch(/signed and verified/);
+  });
+
+  it('refuses to sign when no previous release is found', () => {
+    // The commit graph comes from another job's bundle, so a missing previous
+    // release must fail closed rather than skip both checks.
+    const dir = buildRepo('noprev', null, keyFile(`${keyA}.pub`), {previousTag: false});
+    const blocked = runScript(dir, keyA);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.output).toMatch(/no previous release found/);
+    const r = runScript(dir, keyA, {ALLOW_SIGNERS_CHANGE: 'true'});
     expect(r.status).toBe(0);
     expect(r.output).toMatch(/signed and verified/);
   });

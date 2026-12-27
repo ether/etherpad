@@ -79,9 +79,17 @@ RELEASE_COMMIT="$(git rev-parse --verify "refs/tags/$VERSION^{commit}")"
 # Gate on changes to the trusted keys: someone who can push to develop could
 # otherwise add their own key line and have the next routine release sign with
 # it, which every later install would then trust.
-PREV_RELEASE=""
-if PREV_RELEASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$RELEASE_COMMIT^" 2>/dev/null)" \
-   && [ -n "$PREV_RELEASE" ]; then
+PREV_RELEASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$RELEASE_COMMIT^" 2>/dev/null || true)"
+if [ -z "$PREV_RELEASE" ]; then
+  # Fail closed: the commit graph comes from a bundle built by another job, so
+  # a missing previous release may mean the history was shaped to hide one.
+  if [ "${ALLOW_SIGNERS_CHANGE:-}" != "true" ]; then
+    echo "sign-release-tags: no previous release found for $VERSION; refusing to sign" >&2
+    echo "sign-release-tags: set ALLOW_SIGNERS_CHANGE=true only for the bootstrap release" >&2
+    exit 1
+  fi
+  echo "sign-release-tags: ALLOW_SIGNERS_CHANGE=true, no previous release found; skipping the checks"
+else
   NEW_KEYS="$(key_lines "$RELEASE_COMMIT")"
   OLD_KEYS="$(key_lines "$PREV_RELEASE")"
   if [ "$NEW_KEYS" != "$OLD_KEYS" ]; then
@@ -93,8 +101,6 @@ if PREV_RELEASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$RELEASE_CO
     fi
     echo "sign-release-tags: ALLOW_SIGNERS_CHANGE=true, allowing the key change"
   fi
-else
-  echo "sign-release-tags: note: no previous release found; skipping the allowed_signers change check"
 fi
 
 for TAG in "$VERSION" "v$VERSION"; do

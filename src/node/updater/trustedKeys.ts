@@ -75,7 +75,9 @@ export const verifyReleaseTag = async (args: VerifyArgs): Promise<VerifyResult> 
     return {ok: false, reason: 'signature-verification-failed'};
   }
   const spawnFn = args.spawnFn ?? (realSpawn as unknown as SpawnFn);
-  const env: NodeJS.ProcessEnv = {...process.env};
+  // Ignore local refs/replace objects, which could otherwise change what git
+  // verifies without changing the object id we checked.
+  const env: NodeJS.ProcessEnv = {...process.env, GIT_NO_REPLACE_OBJECTS: '1'};
   if (args.trustedKeysPath) env.GNUPGHOME = args.trustedKeysPath;
   // Pass the allowed-signers file through GIT_CONFIG_* rather than extra
   // command-line arguments, so the git args stay exactly ['verify-tag','--',x].
@@ -128,6 +130,9 @@ interface GitRunOpts {
   timeoutMs?: number;
 }
 
+/** Extra time after `timeout` before we settle ourselves, for stuck stdio pipes. */
+const SETTLE_GRACE_MS = 5000;
+
 /** Run git and capture stdout/stderr. Never throws; spawn errors report exit code 1. */
 const runGitCapture = (
   repoDir: string,
@@ -146,15 +151,31 @@ const runGitCapture = (
     const child = realSpawn('git', args, {
       cwd: repoDir,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // A local refs/replace object must not change what these commands see.
+      env: {...process.env, GIT_NO_REPLACE_OBJECTS: '1'},
       ...(opts.timeoutMs ? {timeout: opts.timeoutMs, killSignal: 'SIGKILL'} : {}),
     });
     child.stdout?.on('data', (b: Buffer) => { out += b.toString(); });
     child.stderr?.on('data', (b: Buffer) => { err += b.toString(); });
+    // 'close' waits for the stdio pipes, which a helper process (git-remote-https,
+    // ssh) can hold open after the timeout SIGKILL. Settle on our own timer too.
+    let safety: NodeJS.Timeout | undefined;
+    if (opts.timeoutMs) {
+      safety = setTimeout(() => {
+        logger.error(`runGitCapture: git ${args.join(' ')} did not finish; giving up`);
+        settle({code: null, stdout: out, stderr: `${err}\ngit timed out`});
+      }, opts.timeoutMs + SETTLE_GRACE_MS);
+      safety.unref?.();
+    }
+    const done = (v: {code: number | null; stdout: string; stderr: string}) => {
+      if (safety) clearTimeout(safety);
+      settle(v);
+    };
     child.on('error', (e: Error) => {
       logger.error(`runGitCapture: git ${args.join(' ')} spawn error: ${brief(e.message)}`);
-      settle({code: 1, stdout: '', stderr: e.message});
+      done({code: 1, stdout: '', stderr: e.message});
     });
-    child.on('close', (code) => settle({code, stdout: out, stderr: err}));
+    child.on('close', (code) => done({code, stdout: out, stderr: err}));
   });
 
 /** The `tag <name>` header line of a tag object, or null when absent. */
@@ -220,56 +241,58 @@ export const fetchAndPinTargetTag = async (args: TargetTagArgs): Promise<PinResu
   const pinnedRef = `refs/etherpad-updater/tags/${args.tag}`;
   // Set once the fetch has written pinnedRef, so failures can drop it again.
   let fetched = false;
-  const fail = (what: string): PinResult => {
+  const fail = async (what: string): Promise<PinResult> => {
     logger.error(`fetchAndPinTargetTag: ${what} (${args.tag})`);
     // Don't keep a rejected object referenced by our private namespace.
-    if (fetched) void runGitCapture(args.repoDir, ['update-ref', '-d', pinnedRef]);
+    if (fetched) {
+      await runGitCapture(args.repoDir, ['update-ref', '-d', pinnedRef], {timeoutMs: 30000});
+    }
     return {ok: false, reason: 'signature-verification-failed'};
   };
   // Only ever called when a signature is required; refuse rather than pass.
-  if (!args.requireSignature) return fail('called without updates.requireSignature');
-  if (!isValidTag(args.tag)) return fail('refused unsafe tag');
+  if (!args.requireSignature) return await fail('called without updates.requireSignature');
+  if (!isValidTag(args.tag)) return await fail('refused unsafe tag');
 
   // Timeout so a stalled network can't hold the update lock forever.
   const fetchRes = await runGitCapture(args.repoDir, [
     'fetch', '--no-tags', 'origin', `+${refsTagsForm(args.tag)}:${pinnedRef}`,
   ], {timeoutMs: 120000});
   if (fetchRes.code !== 0) {
-    return fail(`could not fetch ${args.tag} from origin (exit ${fetchRes.code}): ${brief(fetchRes.stderr)}`);
+    return await fail(`could not fetch ${args.tag} from origin (exit ${fetchRes.code}): ${brief(fetchRes.stderr)}`);
   }
   fetched = true;
 
   const oid = await runGitCapture(args.repoDir, ['rev-parse', '--verify', pinnedRef], {timeoutMs: 30000});
   const oidValue = oid.stdout.trim();
   if (oid.code !== 0 || !HEX_OID.test(oidValue)) {
-    return fail(`could not resolve ${pinnedRef} to an object id: ${brief(oid.stderr)}`);
+    return await fail(`could not resolve ${pinnedRef} to an object id: ${brief(oid.stderr)}`);
   }
 
   const type = await runGitCapture(args.repoDir, ['cat-file', '-t', oidValue], {timeoutMs: 30000});
   if (type.code !== 0 || type.stdout.trim() !== 'tag') {
-    return fail(`${pinnedRef} is not an annotated tag${brief(type.stderr) ? `: ${brief(type.stderr)}` : ''}`);
+    return await fail(`${pinnedRef} is not an annotated tag${brief(type.stderr) ? `: ${brief(type.stderr)}` : ''}`);
   }
 
   const obj = await runGitCapture(args.repoDir, ['cat-file', 'tag', oidValue], {timeoutMs: 30000});
   if (obj.code !== 0) {
-    return fail(`could not read tag object (exit ${obj.code}): ${brief(obj.stderr)}`);
+    return await fail(`could not read tag object (exit ${obj.code}): ${brief(obj.stderr)}`);
   }
   const name = tagNameHeader(obj.stdout);
   if (name === null || name !== args.tag) {
-    return fail(`tag name header ${JSON.stringify(name)} does not match ${JSON.stringify(args.tag)}`);
+    return await fail(`tag name header ${JSON.stringify(name)} does not match ${JSON.stringify(args.tag)}`);
   }
   // No configured keyring means no GPG trust anchor: accept SSH signatures only.
   const sshOnly = !args.trustedKeysPath;
   if (sshOnly) {
     const header = lastSignatureHeader(obj.stdout);
     if (header !== '-----BEGIN SSH SIGNATURE-----') {
-      return fail(
+      return await fail(
         `tag carries ${JSON.stringify(header ?? 'no')} signature, expected an SSH signature ` +
         '(updates.trustedKeysPath is not set)',
       );
     }
     if (!obj.stdout.replace(/\n$/, '').endsWith('-----END SSH SIGNATURE-----')) {
-      return fail('tag object does not end with an SSH signature block');
+      return await fail('tag object does not end with an SSH signature block');
     }
   }
 
@@ -282,13 +305,13 @@ export const fetchAndPinTargetTag = async (args: TargetTagArgs): Promise<PinResu
     gitTarget: oidValue,
     sshOnly,
   });
-  if (!sig.ok) return fail('signature check failed');
+  if (!sig.ok) return await fail('signature check failed');
 
   const commit = await runGitCapture(
     args.repoDir, ['rev-parse', '--verify', `${oidValue}^{commit}`], {timeoutMs: 30000});
   const commitValue = commit.stdout.trim();
   if (commit.code !== 0 || !HEX_OID.test(commitValue)) {
-    return fail(`could not resolve ${oidValue} to a commit: ${brief(commit.stderr)}`);
+    return await fail(`could not resolve ${oidValue} to a commit: ${brief(commit.stderr)}`);
   }
   return {ok: true, commit: commitValue};
 };

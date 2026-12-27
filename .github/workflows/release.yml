@@ -176,6 +176,12 @@ jobs:
           git config --global user.name "Etherpad Release Bot"
           git config --global user.email "noreply@etherpad.org"
 
+          # Where origin/master points before the bundle lands. bin/release.ts
+          # always makes the release commit with `git merge --no-ff`, so its
+          # first parent must be this commit.
+          (cd etherpad && git fetch origin master)
+          OLD_MASTER=$(cd etherpad && git rev-parse refs/remotes/origin/master)
+
           # Detach first so fetching can update the checked-out branch.
           (cd etherpad && git checkout --detach)
           (cd etherpad && git fetch "$RUNNER_TEMP/release/etherpad.bundle" \
@@ -183,6 +189,13 @@ jobs:
             refs/heads/develop:refs/heads/develop \
             "refs/tags/$VERSION:refs/tags/$VERSION" \
             "refs/tags/v$VERSION:refs/tags/v$VERSION")
+
+          # The release commit must be a merge on top of the real master.
+          FIRST_PARENT=$(cd etherpad && git rev-parse refs/heads/master^1 || true)
+          if [ "$FIRST_PARENT" != "$OLD_MASTER" ]; then
+            echo "::error::release commit is not a merge of $OLD_MASTER (first parent: ${FIRST_PARENT:-none})"
+            exit 1
+          fi
 
           # Both tags must point at the very commit master points at.
           MASTER=$(cd etherpad && git rev-parse refs/heads/master)

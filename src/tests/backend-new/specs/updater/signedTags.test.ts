@@ -33,6 +33,18 @@ const gitVersionAtLeast = (major: number, minor: number): boolean => {
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'etherpad-signed-tags-'));
 
+/**
+ * Remove a temp directory. Windows leaves read-only git objects and short-lived
+ * handles behind, so retry; a leftover temp dir must never fail the suite.
+ */
+const rmTemp = (dir: string): void => {
+  try {
+    fs.rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
+  } catch {
+    // Ignored on purpose.
+  }
+};
+
 // SSH tag signing needs git >= 2.34 and a working ssh-keygen.
 const keygenWorks = (): boolean => {
   const probe = path.join(tmpRoot, 'probe');
@@ -56,7 +68,7 @@ const gpgKeygenWorks = (): boolean => {
     {env: {...process.env, GNUPGHOME: home}, encoding: 'utf8'});
     return !r.error && r.status === 0;
   } finally {
-    fs.rmSync(home, {recursive: true, force: true});
+    rmTemp(home);
   }
 };
 const CAN_GPG = gpgKeygenWorks();
@@ -140,7 +152,7 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
       if (savedEnv[k] === undefined) delete process.env[k];
       else process.env[k] = savedEnv[k];
     }
-    fs.rmSync(tmpRoot, {recursive: true, force: true});
+    rmTemp(tmpRoot);
   });
 
   /**
