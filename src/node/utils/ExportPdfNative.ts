@@ -445,10 +445,14 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
       startItem();
       const s = top();
       applyFont();
-      const opts: any = {continued: true};
-      if (s.underline) opts.underline = true;
-      if (s.strike) opts.strike = true;
-      if (s.link) opts.link = s.link;
+      // pdfkit takes every option that is undefined here from the run before,
+      // so these are always set, or they would last until the end of the line.
+      const opts: any = {
+        continued: true,
+        underline: s.underline,
+        strike: s.strike,
+        link: s.link || null,
+      };
       if (s.align && !runStartedAligned) {
         opts.align = s.align;
         runStartedAligned = true;

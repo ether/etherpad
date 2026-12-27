@@ -1462,6 +1462,17 @@ hello<br>world
       assert.deepEqual(lines.map((l) => l.text), ['bold italic l\xe0 \xe9t\xe9', 'next']);
     });
 
+    it('ends underline, strikethrough and links with their element', async function () {
+      // pdfkit strokes one line per underlined or struck run and adds one
+      // annotation per linked run.
+      const count = async (html: string, re: RegExp) =>
+        ((await renderText(html)).match(re) || []).length;
+      assert.equal(await count('<p><u>one</u> two <b>three</b></p>', /^S$/gm), 1);
+      assert.equal(await count('<p><s>one</s> two <b>three</b></p>', /^S$/gm), 1);
+      assert.equal(await count(
+          '<p><a href="https://etherpad.org">site</a> two <b>three</b></p>', /\/URI \(/g), 1);
+    });
+
     it('emits link annotations for <a href>', async function () {
       const raw = await renderText('<p><a href="https://etherpad.org">site</a></p>');
       const visible = decodeVisibleText(raw);
