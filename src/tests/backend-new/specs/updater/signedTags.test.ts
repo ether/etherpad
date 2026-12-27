@@ -9,6 +9,9 @@ import {
 import {executeUpdate, SpawnFn} from '../../../../node/updater/UpdateExecutor';
 import {EMPTY_STATE, UpdateState} from '../../../../node/updater/types';
 
+// Real git and ssh-keygen are slow on Windows CI.
+const SLOW_MS = 60000;
+
 /** True when `bin` can be executed (spawnSync reports ENOENT via .error). */
 const hasBin = (bin: string): boolean => {
   try {
@@ -104,7 +107,7 @@ const makeSignedTag = (name: string, keyPath: string, commit?: string): void => 
 
 const savedEnv: NodeJS.ProcessEnv = {};
 
-describe.skipIf(!CAN_SIGN)('signed release tags', () => {
+describe.skipIf(!CAN_SIGN)('signed release tags', {timeout: SLOW_MS}, () => {
   beforeAll(() => {
     // Keep git away from the developer's own config while testing.
     for (const k of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'HOME']) {
@@ -145,7 +148,7 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
     makeSignedTag('v2.0.0', untrustedKey);
     git(['tag', '-a', 'v3.0.0', '-m', 'unsigned annotated']);
     git(['tag', 'v4.0.0']); // lightweight
-  });
+  }, SLOW_MS);
 
   afterAll(() => {
     for (const k of Object.keys(savedEnv)) {
@@ -153,7 +156,7 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
       else process.env[k] = savedEnv[k];
     }
     rmTemp(tmpRoot);
-  });
+  }, SLOW_MS);
 
   /**
    * Publish `tag` to origin, drop the local copy and verify it through

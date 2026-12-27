@@ -4,6 +4,9 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 
+// Real git and ssh-keygen are slow on Windows CI.
+const SLOW_MS = 60000;
+
 const SCRIPT = path.resolve(__dirname, '../../../../../bin/sign-release-tags.sh');
 
 const hasBin = (bin: string): boolean => {
@@ -102,7 +105,7 @@ env: Record<string, string> = {}): {status: number | null; output: string} => {
 
 const savedEnv: NodeJS.ProcessEnv = {};
 
-describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', () => {
+describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', {timeout: SLOW_MS}, () => {
   beforeAll(() => {
     for (const k of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'HOME']) {
       savedEnv[k] = process.env[k];
@@ -117,7 +120,7 @@ describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', () => {
       const r = spawnSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', k]);
       if (r.status !== 0) throw new Error(`ssh-keygen failed for ${k}: ${r.stderr}`);
     }
-  });
+  }, SLOW_MS);
 
   afterAll(() => {
     for (const k of Object.keys(savedEnv)) {
@@ -125,7 +128,7 @@ describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', () => {
       else process.env[k] = savedEnv[k];
     }
     rmTemp(tmpRoot);
-  });
+  }, SLOW_MS);
 
   it('signs both tags when the released and previous releases trust the key', () => {
     const dir = buildRepo('ok', keyFile(`${keyA}.pub`), keyFile(`${keyA}.pub`));
