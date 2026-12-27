@@ -5,7 +5,6 @@ import {spawnSync} from 'node:child_process';
 import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
 import {
   defaultAllowedSignersPath, fetchAndPinTargetTag, verifyPinnedTargetTag, verifyReleaseTag,
-  verifyTargetTag,
 } from '../../../../node/updater/trustedKeys';
 import {executeUpdate, SpawnFn} from '../../../../node/updater/UpdateExecutor';
 import {EMPTY_STATE, UpdateState} from '../../../../node/updater/types';
@@ -41,8 +40,28 @@ const keygenWorks = (): boolean => {
   return !r.error && r.status === 0 && fs.existsSync(`${probe}.pub`);
 };
 const CAN_SIGN = hasBin('ssh-keygen') && gitVersionAtLeast(2, 34) && keygenWorks();
-const HAS_GPG = hasBin('gpg');
+
+/**
+ * True when a throwaway GPG key can be generated and used in a temp GNUPGHOME.
+ * Git for Windows' gpg does not cope with the Windows temp path, so the GPG
+ * case is skipped there rather than failing the suite.
+ */
+const gpgKeygenWorks = (): boolean => {
+  if (process.platform === 'win32' || !hasBin('gpg')) return false;
+  const home = path.join(tmpRoot, 'gpg-probe');
+  fs.mkdirSync(home, {mode: 0o700});
+  try {
+    const r = spawnSync('gpg', ['--batch', '--pinentry-mode', 'loopback', '--passphrase', '',
+      '--quick-gen-key', 'Probe <p@example.org>', 'ed25519', 'sign', 'never'],
+    {env: {...process.env, GNUPGHOME: home}, encoding: 'utf8'});
+    return !r.error && r.status === 0;
+  } finally {
+    fs.rmSync(home, {recursive: true, force: true});
+  }
+};
+const CAN_GPG = gpgKeygenWorks();
 const repoDir = path.join(tmpRoot, 'repo');
+const remoteDir = path.join(tmpRoot, 'remote.git');
 const trustedKey = path.join(tmpRoot, 'trusted');
 const untrustedKey = path.join(tmpRoot, 'untrusted');
 const allowedSigners = path.join(tmpRoot, 'allowed_signers');
@@ -105,6 +124,10 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
     git(['add', 'b.txt'], repoDir);
     git(['commit', '-m', 'second'], repoDir);
 
+    // A local bare remote, so every verification really fetches from origin.
+    git(['init', '--bare', remoteDir], tmpRoot);
+    git(['remote', 'add', 'origin', remoteDir], repoDir);
+
     makeSignedTag('v1.0.0', trustedKey);
     makeSignedTag('v1.0.1', untrustedKey);
     makeSignedTag('v2.0.0', untrustedKey);
@@ -120,17 +143,33 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
     fs.rmSync(tmpRoot, {recursive: true, force: true});
   });
 
-  const verify = (tag: string, overrides: Record<string, unknown> = {}) => verifyTargetTag({
-    tag,
-    repoDir,
-    requireSignature: true,
-    trustedKeysPath: null,
-    allowedSignersPath: allowedSigners,
-    ...overrides,
-  });
+  /**
+   * Publish `tag` to origin, drop the local copy and verify it through
+   * fetchAndPinTargetTag — the same path production takes. The local tag is
+   * restored afterwards so other tests can inspect it.
+   */
+  const verify = async (tag: string, overrides: Record<string, unknown> = {}) => {
+    git(['push', '--force', 'origin', `refs/tags/${tag}`], repoDir);
+    const oid = git(['rev-parse', `refs/tags/${tag}`], repoDir).trim();
+    git(['update-ref', '-d', `refs/tags/${tag}`], repoDir);
+    try {
+      return await fetchAndPinTargetTag({
+        tag,
+        repoDir,
+        requireSignature: true,
+        trustedKeysPath: null,
+        allowedSignersPath: allowedSigners,
+        ...overrides,
+      });
+    } finally {
+      git(['update-ref', `refs/tags/${tag}`, oid], repoDir);
+    }
+  };
 
   it('accepts a tag signed by a trusted key', async () => {
-    expect(await verify('v1.0.0')).toEqual({ok: true, reason: 'signature-verified'});
+    const r = await verify('v1.0.0');
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.commit).toMatch(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
   });
 
   it('rejects a tag signed by an unknown key', async () => {
@@ -138,7 +177,8 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
   });
 
   it('rejects a signed tag whose content was tampered with', async () => {
-    const obj = git(['cat-file', 'tag', 'refs/tags/v1.0.0']);
+    const objOid = git(['rev-parse', 'refs/tags/v1.0.0'], repoDir).trim();
+    const obj = git(['cat-file', 'tag', objOid], repoDir);
     const tampered = obj
       .replace(/^tag v1\.0\.0$/m, 'tag v1.0.2')
       .replace(/^release v1\.0\.0$/m, 'release v1.0.2 evil');
@@ -147,7 +187,7 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
     expect(r.status).toBe(0);
     const id = String(r.stdout).trim();
     expect(tampered).not.toBe(obj);
-    git(['update-ref', 'refs/tags/v1.0.2', id]);
+    git(['update-ref', 'refs/tags/v1.0.2', id], repoDir);
     expect(await verify('v1.0.2')).toEqual({ok: false, reason: 'signature-verification-failed'});
   });
 
@@ -160,8 +200,8 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
   });
 
   it('rejects a replayed tag object published under a new name', async () => {
-    const id = git(['rev-parse', 'refs/tags/v1.0.0']).trim();
-    git(['update-ref', 'refs/tags/v9.9.9', id]);
+    const id = git(['rev-parse', 'refs/tags/v1.0.0'], repoDir).trim();
+    git(['update-ref', 'refs/tags/v9.9.9', id], repoDir);
     expect(await verify('v9.9.9')).toEqual({ok: false, reason: 'signature-verification-failed'});
   });
 
@@ -171,24 +211,38 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
   });
 
   it('accepts a tag signed by the second key when both are listed (rotation)', async () => {
-    expect(await verify('v2.0.0', {allowedSignersPath: allowedSignersBoth}))
-      .toEqual({ok: true, reason: 'signature-verified'});
+    expect((await verify('v2.0.0', {allowedSignersPath: allowedSignersBoth})).ok).toBe(true);
   });
 
   it('skips verification entirely when requireSignature is false', async () => {
-    expect(await verify('v4.0.0', {requireSignature: false}))
-      .toEqual({ok: true, reason: 'signature-not-required'});
+    expect(await verifyPinnedTargetTag({
+      tag: 'v4.0.0',
+      repoDir,
+      requireSignature: false,
+      trustedKeysPath: null,
+      allowedSignersPath: allowedSigners,
+    })).toEqual({ok: true, reason: 'signature-not-required'});
   });
 
   it('refuses an unsafe tag name', async () => {
-    expect(await verify('-v1')).toEqual({ok: false, reason: 'signature-verification-failed'});
+    expect(await fetchAndPinTargetTag({
+      tag: '-v1',
+      repoDir,
+      requireSignature: true,
+      trustedKeysPath: null,
+      allowedSignersPath: allowedSigners,
+    })).toEqual({ok: false, reason: 'signature-verification-failed'});
+  });
+
+  it('drops the private ref again when verification fails', async () => {
+    // v1.0.1 is signed by a key that is not listed: the fetched object must
+    // not stay referenced under refs/etherpad-updater.
+    expect(await verify('v1.0.1'))
+      .toEqual({ok: false, reason: 'signature-verification-failed'});
+    expect(() => git(['rev-parse', 'refs/etherpad-updater/tags/v1.0.1'], repoDir)).toThrow();
   });
 
   it('pins the fetched tag and returns the commit it points at', async () => {
-    // A local bare remote so the fetch stays offline.
-    const remoteDir = path.join(tmpRoot, 'remote.git');
-    git(['init', '--bare', remoteDir], tmpRoot);
-    git(['remote', 'add', 'origin', remoteDir], repoDir);
     makeSignedTag('v5.0.0', trustedKey);
     const tagOid = git(['rev-parse', 'refs/tags/v5.0.0'], repoDir).trim();
     const expectedCommit = git(['rev-parse', 'refs/tags/v5.0.0^{commit}'], repoDir).trim();
@@ -239,55 +293,49 @@ describe.skipIf(!CAN_SIGN)('signed release tags', () => {
     })).toEqual({ok: false, reason: 'signature-verification-failed'});
   });
 
-  it('rejects a GPG-signed tag whose message fakes an SSH signature block', async () => {
-    if (!HAS_GPG) return; // covered by the skip below; keeps CI green without gpg
-    const home = path.join(tmpRoot, 'gnupg');
-    fs.mkdirSync(home, {mode: 0o700});
-    const savedGnupg = process.env.GNUPGHOME;
-    process.env.GNUPGHOME = home;
-    try {
-      const gen = spawnSync('gpg', ['--batch', '--pinentry-mode', 'loopback',
-        '--passphrase', '', '--quick-gen-key', 'Test <t@example.org>', 'ed25519', 'sign', 'never'],
-      {encoding: 'utf8'});
-      expect(gen.status).toBe(0);
-      const listed = spawnSync('gpg', ['--list-secret-keys', '--with-colons'], {encoding: 'utf8'});
-      const fpr = /^fpr:+([0-9A-F]+)/m.exec(listed.stdout ?? '')?.[1];
-      expect(fpr).toBeTruthy();
+  it.skipIf(!CAN_GPG)('rejects a GPG-signed tag whose message fakes an SSH signature block',
+    async () => {
+      const home = path.join(tmpRoot, 'gnupg');
+      fs.mkdirSync(home, {mode: 0o700});
+      const savedGnupg = process.env.GNUPGHOME;
+      process.env.GNUPGHOME = home;
+      try {
+        const gen = spawnSync('gpg', ['--batch', '--pinentry-mode', 'loopback',
+          '--passphrase', '', '--quick-gen-key', 'Test <t@example.org>', 'ed25519', 'sign', 'never'],
+        {encoding: 'utf8'});
+        expect(gen.status).toBe(0);
+        const listed = spawnSync('gpg', ['--list-secret-keys', '--with-colons'], {encoding: 'utf8'});
+        const fpr = /^fpr:+([0-9A-F]+)/m.exec(listed.stdout ?? '')?.[1];
+        expect(fpr).toBeTruthy();
 
-      // A tag whose message carries a fake SSH signature block, GPG-signed.
-      // Reuse the origin remote if another test set one up, else create one.
-      if (spawnSync('git', ['remote', 'get-url', 'origin'], {cwd: repoDir}).status !== 0) {
-        const remoteDir = path.join(tmpRoot, 'remote-gpg.git');
-        git(['init', '--bare', remoteDir], tmpRoot);
-        git(['remote', 'add', 'origin', remoteDir]);
+        // A tag whose message carries a fake SSH signature block, GPG-signed.
+        const msg = 'release v7.0.0\n-----BEGIN SSH SIGNATURE-----\nZm9v\n-----END SSH SIGNATURE-----';
+        git(['-c', `user.signingkey=${fpr}`, 'tag', '-s', 'v7.0.0', '-m', msg]);
+        const expectedCommit = git(['rev-parse', 'refs/tags/v7.0.0^{commit}']).trim();
+        git(['push', 'origin', 'refs/tags/v7.0.0']);
+        git(['update-ref', '-d', 'refs/tags/v7.0.0']);
+
+        // Without a configured keyring: the fake block must not count as SSH.
+        expect(await fetchAndPinTargetTag({
+          tag: 'v7.0.0',
+          repoDir,
+          requireSignature: true,
+          trustedKeysPath: null,
+          allowedSignersPath: allowedSigners,
+        })).toEqual({ok: false, reason: 'signature-verification-failed'});
+
+        // With the keyring configured, the same tag verifies over GPG.
+        expect(await fetchAndPinTargetTag({
+          tag: 'v7.0.0',
+          repoDir,
+          requireSignature: true,
+          trustedKeysPath: home,
+          allowedSignersPath: allowedSigners,
+        })).toEqual({ok: true, commit: expectedCommit});
+      } finally {
+        if (savedGnupg === undefined) delete process.env.GNUPGHOME;
+        else process.env.GNUPGHOME = savedGnupg;
       }
-      const msg = 'release v7.0.0\n-----BEGIN SSH SIGNATURE-----\nZm9v\n-----END SSH SIGNATURE-----';
-      git(['-c', `user.signingkey=${fpr}`, 'tag', '-s', 'v7.0.0', '-m', msg]);
-      const expectedCommit = git(['rev-parse', 'refs/tags/v7.0.0^{commit}']).trim();
-      git(['push', 'origin', 'refs/tags/v7.0.0']);
-      git(['update-ref', '-d', 'refs/tags/v7.0.0']);
-
-      // Without a configured keyring: the fake block must not count as SSH.
-      expect(await fetchAndPinTargetTag({
-        tag: 'v7.0.0',
-        repoDir,
-        requireSignature: true,
-        trustedKeysPath: null,
-        allowedSignersPath: allowedSigners,
-      })).toEqual({ok: false, reason: 'signature-verification-failed'});
-
-      // With the keyring configured, the same tag verifies over GPG.
-      expect(await fetchAndPinTargetTag({
-        tag: 'v7.0.0',
-        repoDir,
-        requireSignature: true,
-        trustedKeysPath: home,
-        allowedSignersPath: allowedSigners,
-      })).toEqual({ok: true, commit: expectedCommit});
-    } finally {
-      if (savedGnupg === undefined) delete process.env.GNUPGHOME;
-      else process.env.GNUPGHOME = savedGnupg;
-    }
   });
 
   it('maps the pinned result onto a VerifyResult', async () => {

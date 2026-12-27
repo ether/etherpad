@@ -11,6 +11,10 @@ set -euo pipefail
 # commit. Check 2 verifies against the file of the PREVIOUS release, because
 # installs check signatures with the file of the version they currently run.
 # Together they catch a key rotation where the new key was not shipped first.
+#
+# A release whose allowed_signers key lines differ from the previous release's
+# is refused unless ALLOW_SIGNERS_CHANGE=true. That covers the bootstrap
+# release (first keys added) and any deliberate key change.
 
 VERSION="${1:-}"
 KEY_FILE="${2:-}"
@@ -59,6 +63,39 @@ has_keys() {
   git show "$source:$ALLOWED_SIGNERS_PATH" > "$file" 2>/dev/null || return 1
   grep -qvE '^[[:space:]]*(#|$)' "$file"
 }
+
+# The key lines of allowed_signers at a commit, normalised and sorted. A
+# missing file counts as no keys. Comments and blank lines are ignored.
+key_lines() {
+  local source="$1"
+  { git show "$source:$ALLOWED_SIGNERS_PATH" 2>/dev/null || true; } \
+    | { grep -vE '^[[:space:]]*(#|$)' || true; } \
+    | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//' \
+    | sort -u
+}
+
+RELEASE_COMMIT="$(git rev-parse --verify "refs/tags/$VERSION^{commit}")"
+
+# Gate on changes to the trusted keys: someone who can push to develop could
+# otherwise add their own key line and have the next routine release sign with
+# it, which every later install would then trust.
+PREV_RELEASE=""
+if PREV_RELEASE="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$RELEASE_COMMIT^" 2>/dev/null)" \
+   && [ -n "$PREV_RELEASE" ]; then
+  NEW_KEYS="$(key_lines "$RELEASE_COMMIT")"
+  OLD_KEYS="$(key_lines "$PREV_RELEASE")"
+  if [ "$NEW_KEYS" != "$OLD_KEYS" ]; then
+    echo "sign-release-tags: allowed_signers key lines changed since $PREV_RELEASE:" >&2
+    diff -u <(printf '%s\n' "$OLD_KEYS") <(printf '%s\n' "$NEW_KEYS") >&2 || true
+    if [ "${ALLOW_SIGNERS_CHANGE:-}" != "true" ]; then
+      echo "sign-release-tags: refusing to release a key change without ALLOW_SIGNERS_CHANGE=true" >&2
+      exit 1
+    fi
+    echo "sign-release-tags: ALLOW_SIGNERS_CHANGE=true, allowing the key change"
+  fi
+else
+  echo "sign-release-tags: note: no previous release found; skipping the allowed_signers change check"
+fi
 
 for TAG in "$VERSION" "v$VERSION"; do
   sign_tag "$TAG"

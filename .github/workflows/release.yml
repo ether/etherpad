@@ -13,6 +13,11 @@ on:
           - patch
           - minor
           - major
+      allow_signers_change:
+        description: 'Set only for a release that intentionally adds or removes a signing key in src/node/updater/allowed_signers'
+        required: false
+        default: false
+        type: boolean
 
 env:
   PNPM_HOME: ~/.pnpm-store
@@ -21,24 +26,15 @@ jobs:
   releases:
     runs-on: ubuntu-latest
     steps:
-      # Short-lived token from the "etherpad-release-bot" GitHub App; app
-      # credentials don't expire like a PAT does. The built-in GITHUB_TOKEN
-      # won't do: tags pushed with it don't trigger the Docker, .deb, snap and
-      # GitHub Release workflows.
-      - name: Get release token from GitHub App
-        id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: ether
-          repositories: etherpad,ether.github.com
+      # Read-only checkouts with the default token: this job runs third-party
+      # install scripts, so it must never hold a write-capable token. Nothing
+      # is pushed here anyway - the bundles go to sign-and-push.
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
             repository: ether/etherpad
             path: etherpad
-            token: ${{ steps.app-token.outputs.token }}
+            persist-credentials: false
             fetch-depth: '0'
             fetch-tags: 'true'
       - name: Checkout master
@@ -58,7 +54,7 @@ jobs:
         with:
           repository: ether/ether.github.com
           path: ether.github.com
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
       - uses: actions/cache@v6
         name: Cache pnpm store
         with:
@@ -168,9 +164,15 @@ jobs:
         env:
           SIGNING_KEY: ${{ secrets.RELEASE_TAG_SIGNING_KEY }}
           REQUIRE_SIGNED: ${{ vars.RELEASE_REQUIRE_SIGNED_TAGS }}
+          ALLOW_SIGNERS_CHANGE: ${{ inputs.allow_signers_change }}
         run: |
           set -euo pipefail
           VERSION=$(cat "$RUNNER_TEMP/release/version")
+          # The version comes from an artifact; never let it become a ref name.
+          if ! printf '%s' "$VERSION" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::unexpected version in the release bundle: '$VERSION'"
+            exit 1
+          fi
           git config --global user.name "Etherpad Release Bot"
           git config --global user.email "noreply@etherpad.org"
 
@@ -182,15 +184,35 @@ jobs:
             "refs/tags/$VERSION:refs/tags/$VERSION" \
             "refs/tags/v$VERSION:refs/tags/v$VERSION")
 
+          # Both tags must point at the very commit master points at.
+          MASTER=$(cd etherpad && git rev-parse refs/heads/master)
+          for T in "$VERSION" "v$VERSION"; do
+            TAG_COMMIT=$(cd etherpad && git rev-parse "refs/tags/$T^{commit}")
+            if [ "$TAG_COMMIT" != "$MASTER" ]; then
+              echo "::error::tag $T does not point at the release commit ($TAG_COMMIT != $MASTER)"
+              exit 1
+            fi
+          done
+
+          # A tree that already lists trusted keys must be signed: otherwise
+          # anyone who can drop a key into allowed_signers gets an unsigned
+          # release that later installs trust.
+          KEYS=$(cd etherpad && { git show "refs/tags/v$VERSION:src/node/updater/allowed_signers" 2>/dev/null || true; } \
+            | { grep -cvE '^[[:space:]]*(#|$)' || true; })
+          TRUSTS_KEYS=0
+          if [ "${KEYS:-0}" -gt 0 ]; then TRUSTS_KEYS=1; fi
+          REQUIRE_SIGNED_NORMALISED=$(echo "${REQUIRE_SIGNED:-}" | tr '[:upper:]' '[:lower:]')
+
           if [ -n "$SIGNING_KEY" ]; then
             KEY_FILE="$RUNNER_TEMP/release-tag-signing-key"
             (umask 077; printf '%s\n' "$SIGNING_KEY" > "$KEY_FILE")
             trap 'rm -f "$KEY_FILE"' EXIT
             (cd etherpad && ./bin/sign-release-tags.sh "$VERSION" "$KEY_FILE")
-          elif [ "$(echo "${REQUIRE_SIGNED:-}" | tr '[:upper:]' '[:lower:]')" = "true" ] || \
-               [ "${REQUIRE_SIGNED:-}" = "1" ] || \
-               [ "$(echo "${REQUIRE_SIGNED:-}" | tr '[:upper:]' '[:lower:]')" = "yes" ]; then
-            echo "::error::RELEASE_TAG_SIGNING_KEY is not set but RELEASE_REQUIRE_SIGNED_TAGS asks for signed tags"
+          elif [ "$TRUSTS_KEYS" = "1" ] || \
+               [ "$REQUIRE_SIGNED_NORMALISED" = "true" ] || \
+               [ "$REQUIRE_SIGNED_NORMALISED" = "1" ] || \
+               [ "$REQUIRE_SIGNED_NORMALISED" = "yes" ]; then
+            echo "::error::RELEASE_TAG_SIGNING_KEY is not set but this release needs signed tags (trusted keys in allowed_signers: $TRUSTS_KEYS, RELEASE_REQUIRE_SIGNED_TAGS: ${REQUIRE_SIGNED:-unset})"
             exit 1
           else
             echo "::warning::RELEASE_TAG_SIGNING_KEY is not set; release tags will be unsigned"
@@ -201,3 +223,6 @@ jobs:
           (cd ether.github.com && git fetch "$RUNNER_TEMP/release/website.bundle" \
             refs/heads/master:refs/remotes/bundle/master)
           (cd ether.github.com && git push origin refs/remotes/bundle/master:refs/heads/master)
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-tag-signing-key"

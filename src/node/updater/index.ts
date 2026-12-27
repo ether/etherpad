@@ -384,13 +384,18 @@ const buildSchedulerApplyDeps = (): ApplyPipelineDeps => ({
           defaultAllowedSignersPath(settings.root),
       }),
       readTargetEnginesNode: (tagName: string) => new Promise<string | null>((resolve) => {
+        // With a required signature the tag lives only in the private namespace
+        // verifyTag just filled, so read it from there.
+        const spec = settings.updates.requireSignature
+          ? `refs/etherpad-updater/tags/${tagName}:package.json`
+          : `${tagName}:package.json`;
         // Read the target tag's package.json *without* mutating the working
-        // tree: `git show <tag>:package.json` writes to stdout only. Treat
+        // tree: `git show <ref>:package.json` writes to stdout only. Treat
         // any failure (missing tag, missing file, malformed JSON, missing
         // engines.node) as "no constraint" — preflight already covers
         // missing-tag separately; we don't want to gate updates on a
         // package.json shape that older releases predate.
-        const c = spawn('git', ['show', `${tagName}:package.json`],
+        const c = spawn('git', ['show', spec],
                         {cwd: settings.root, stdio: ['ignore', 'pipe', 'ignore']});
         let out = '';
         c.stdout.on('data', (b) => { out += b.toString(); });

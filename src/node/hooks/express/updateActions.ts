@@ -130,7 +130,12 @@ const buildPreflightDeps = (installMethod: ReturnType<typeof getDetectedInstallM
       defaultAllowedSignersPath(settings.root),
   }),
   readTargetEnginesNode: (tag: string) => new Promise<string | null>((resolve) => {
-    const c = spawn('git', ['show', `${tag}:package.json`],
+    // With a required signature the tag lives only in the private namespace
+    // verifyTag just filled, so read it from there.
+    const spec = settings.updates.requireSignature
+      ? `refs/etherpad-updater/tags/${tag}:package.json`
+      : `${tag}:package.json`;
+    const c = spawn('git', ['show', spec],
                     {cwd: settings.root, stdio: ['ignore', 'pipe', 'ignore']});
     let out = '';
     c.stdout.on('data', (b) => { out += b.toString(); });

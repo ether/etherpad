@@ -203,6 +203,8 @@ Server requirements: `git` >= 2.34 and `ssh-keygen` (Debian/Ubuntu: the `openssh
 
 `updates.requireSignature` is still `false` by default; a later release turns it on for automatic updates.
 
+Pushing by hand with `bin/push-after-release.sh` also refuses to publish unsigned tags once `src/node/updater/allowed_signers` lists any key.
+
 To check a tag by hand, from the install directory:
 
 ```sh
@@ -221,12 +223,13 @@ Generate **two** keys from day one: the CI key used by the workflow, and an offl
 2. Add each public key to `src/node/updater/allowed_signers` in a normal PR and release it:
    `release@etherpad.org namespaces="git" <contents of the .pub file without its comment>`
    The release that first adds the public key is itself unsigned — the secret is added after it. That is expected: installs only trust the key once they run that release, and from the next release on tags are signed.
-3. Create the GitHub environment `release` (repository Settings → Environments), restrict its deployment branches to `develop` (required reviewers are optional but reasonable), and add the contents of the CI private key file as the environment secret `RELEASE_TAG_SIGNING_KEY`. The key is only ever read by the `sign-and-push` job, which has no `setup-node`, no `pnpm` and no third-party actions besides checkout/token/artifact.
-4. Once the first signed release has been verified, set the repository variable `RELEASE_REQUIRE_SIGNED_TAGS=true` so a missing key fails the release instead of producing unsigned tags.
-5. Keep an offline backup of the private key and delete local copies afterwards.
-6. Rotation: add the new public key in a release signed by the old key, then swap the secret, then later remove the old line. The workflow checks the new tags against both the released tree's and the previous release's `allowed_signers`, so a key that was never shipped first fails the release.
-7. `valid-before="YYYYMMDD"` only retires a key; it is **not** revocation — git checks key validity against the tag's own date, which the signer chooses. To revoke a key, remove its line in a release.
-8. Never re-tag a published version. Fix mistakes with a new version: installs keep the tag they already fetched.
+3. Create the GitHub environment `release` (repository Settings → Environments), restrict its deployment branches to `develop`, and add the contents of the CI private key file as the environment secret `RELEASE_TAG_SIGNING_KEY`. **Add required reviewers.** They are the only control against someone with write access dispatching an edited workflow: without them, anyone who can push to `develop` can get a *signed* release. The key is only ever read by the `sign-and-push` job, which has no `setup-node`, no `pnpm` and no third-party actions besides checkout/token/artifact. Use this key for Etherpad release tags and nothing else — never sign tags in any other repository with it.
+4. A release whose `src/node/updater/allowed_signers` key lines differ from the previous release's is refused unless the dispatch input `allow_signers_change` is set. That covers the bootstrap release above (first keys added) and every deliberate key change; leave it unset for routine releases.
+5. Belt and braces: once the first signed release has been verified, set the repository variable `RELEASE_REQUIRE_SIGNED_TAGS=true` so a missing key fails the release even if `allowed_signers` somehow holds no keys. (A tree that already lists keys always requires signing, with or without the variable.)
+6. Keep an offline backup of the private key and delete local copies afterwards.
+7. Rotation: add the new public key in a release signed by the old key (with `allow_signers_change` set), then swap the secret, then later remove the old line. Rotate **only** to a key that has already shipped in `allowed_signers` for a long time — normally the offline backup key listed from day one. The updater only ever targets the latest release, and an install several releases behind trusts only the keys of the version it runs, while the workflow only compares against the immediately previous release. So a key added yesterday and rotated into today would be trusted by nobody but the newest installs.
+8. `valid-before="YYYYMMDD"` only retires a key; it is **not** revocation — git checks key validity against the tag's own date, which the signer chooses. To revoke a key, remove its line in a release.
+9. Never re-tag a published version. Fix mistakes with a new version: installs keep the tag they already fetched.
 
 ### Docker-friendly update flows (future work)
 

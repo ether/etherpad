@@ -46,30 +46,29 @@ const signerLine = (principal: string, pubPath: string): string => {
 /**
  * Build a repo shaped like bin/release.ts leaves behind: an older release
  * commit tagged v1.0.0, then a release commit carrying unsigned annotated tags
- * 1.1.0 and v1.1.0. `oldKeys` / `newKeys` are public key files whose lines go
- * into allowed_signers at that point in history (null = file absent).
+ * 1.1.0 and v1.1.0. `oldLines` / `newLines` are the raw allowed_signers lines
+ * at that point in history (null = file absent).
  */
-const buildRepo = (name: string, oldKeys: string[] | null, newKeys: string[] | null): string => {
+const buildRepo = (name: string, oldLines: string[] | null, newLines: string[] | null): string => {
   const dir = path.join(tmpRoot, name);
   fs.mkdirSync(dir, {recursive: true});
   git(['init', '-b', 'main'], dir);
   git(['config', 'user.name', 'Etherpad Test'], dir);
   git(['config', 'user.email', 'test@example.org'], dir);
 
-  const writeSigners = (keys: string[] | null) => {
-    if (!keys) return;
+  const writeSigners = (lines: string[] | null) => {
+    if (!lines) return;
     fs.mkdirSync(path.join(dir, 'src', 'node', 'updater'), {recursive: true});
-    fs.writeFileSync(path.join(dir, ALLOWED_SIGNERS),
-      keys.map((k) => signerLine('release@etherpad.org', k)).join('\n') + '\n');
+    fs.writeFileSync(path.join(dir, ALLOWED_SIGNERS), `${lines.join('\n')}\n`);
   };
 
-  writeSigners(oldKeys);
+  writeSigners(oldLines);
   fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
   git(['add', '.'], dir);
   git(['commit', '-m', 'old release'], dir);
   git(['tag', '-a', 'v1.0.0', '-m', 'v1.0.0'], dir);
 
-  writeSigners(newKeys);
+  writeSigners(newLines);
   fs.writeFileSync(path.join(dir, 'b.txt'), 'b\n');
   git(['add', '.'], dir);
   git(['commit', '-m', 'bump version'], dir);
@@ -79,8 +78,12 @@ const buildRepo = (name: string, oldKeys: string[] | null, newKeys: string[] | n
   return dir;
 };
 
-const runScript = (dir: string, privateKey: string): {status: number | null; output: string} => {
-  const r = spawnSync('bash', [SCRIPT, '1.1.0', privateKey], {cwd: dir, encoding: 'utf8'});
+const keyFile = (pubPath: string): string[] => [signerLine('release@etherpad.org', pubPath)];
+
+const runScript = (dir: string, privateKey: string,
+env: Record<string, string> = {}): {status: number | null; output: string} => {
+  const r = spawnSync('bash', [SCRIPT, '1.1.0', privateKey],
+    {cwd: dir, encoding: 'utf8', env: {...process.env, ...env}});
   return {status: r.status, output: `${r.stdout}${r.stderr}`};
 };
 
@@ -112,7 +115,7 @@ describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', () => {
   });
 
   it('signs both tags when the released and previous releases trust the key', () => {
-    const dir = buildRepo('ok', [`${keyA}.pub`], [`${keyA}.pub`]);
+    const dir = buildRepo('ok', keyFile(`${keyA}.pub`), keyFile(`${keyA}.pub`));
     const r = runScript(dir, keyA);
     expect(r.output).toContain('signed and verified');
     expect(r.status).toBe(0);
@@ -127,24 +130,56 @@ describe.skipIf(!CAN_RUN)('bin/sign-release-tags.sh', () => {
   });
 
   it('fails when the previous release does not trust the key', () => {
-    const dir = buildRepo('rotated', [`${keyA}.pub`], [`${keyB}.pub`]);
-    const r = runScript(dir, keyB);
+    const dir = buildRepo('rotated', keyFile(`${keyA}.pub`), keyFile(`${keyB}.pub`));
+    // Past the key-change gate, so the signature check is what fails here.
+    const r = runScript(dir, keyB, {ALLOW_SIGNERS_CHANGE: 'true'});
     expect(r.status).not.toBe(0);
     expect(r.output).toMatch(/previous release/i);
   });
 
   it('fails when no listed release trusts the key', () => {
-    const dir = buildRepo('unknown', [`${keyA}.pub`], [`${keyA}.pub`, `${keyB}.pub`]);
-    const r = runScript(dir, keyC);
+    const dir = buildRepo('unknown', keyFile(`${keyA}.pub`), [...keyFile(`${keyA}.pub`), ...keyFile(`${keyB}.pub`)]);
+    const r = runScript(dir, keyC, {ALLOW_SIGNERS_CHANGE: 'true'});
     expect(r.status).not.toBe(0);
     expect(r.output).toMatch(/does not verify/i);
   });
 
   it('skips the previous-release check for the bootstrap release', () => {
-    const dir = buildRepo('bootstrap', null, [`${keyA}.pub`]);
-    const r = runScript(dir, keyA);
+    const dir = buildRepo('bootstrap', null, keyFile(`${keyA}.pub`));
+    // Adding the first keys is a change, so it needs the explicit override.
+    const blocked = runScript(dir, keyA);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.output).toMatch(/ALLOW_SIGNERS_CHANGE/);
+    const r = runScript(dir, keyA, {ALLOW_SIGNERS_CHANGE: 'true'});
     expect(r.status).toBe(0);
     expect(r.output).toMatch(/skipping the previous-release check/i);
+  });
+
+  it('refuses a changed allowed_signers without the override', () => {
+    const dir = buildRepo('changed', keyFile(`${keyA}.pub`), keyFile(`${keyB}.pub`));
+    const r = runScript(dir, keyB);
+    expect(r.status).not.toBe(0);
+    expect(r.output).toMatch(/key lines changed/);
+  });
+
+  it('allows an added key with ALLOW_SIGNERS_CHANGE=true', () => {
+    // Rotation step one: the new key is added, the old one still signs.
+    const dir = buildRepo('allowed-change', keyFile(`${keyA}.pub`),
+      [...keyFile(`${keyA}.pub`), ...keyFile(`${keyB}.pub`)]);
+    const blocked = runScript(dir, keyA);
+    expect(blocked.status).not.toBe(0);
+    const r = runScript(dir, keyA, {ALLOW_SIGNERS_CHANGE: 'true'});
+    expect(r.status).toBe(0);
+    expect(r.output).toMatch(/signed and verified/);
+  });
+
+  it('ignores comment-only changes to allowed_signers', () => {
+    const dir = buildRepo('comments',
+      ['# trusted keys', ...keyFile(`${keyA}.pub`)],
+      ['# trusted keys', '# rotated once', ...keyFile(`${keyA}.pub`)]);
+    const r = runScript(dir, keyA);
+    expect(r.status).toBe(0);
+    expect(r.output).toMatch(/signed and verified/);
   });
 
   it('refuses to run without arguments', () => {

@@ -40,8 +40,14 @@ export type VerifyResult =
 export const defaultAllowedSignersPath = (root: string): string =>
   path.join(root, 'src', 'node', 'updater', 'allowed_signers');
 
-/** Trim git's stderr down to something a log line can carry. */
-const brief = (stderr: string): string => stderr.trim().slice(0, 500);
+/**
+ * Trim git's stderr down to something a log line can carry. Control characters
+ * (except newline and tab) are dropped so git output can't forge log lines.
+ */
+const CONTROL_CHARS = new RegExp('[\u0000-\u0008\u000B-\u001F\u007F]', 'g');
+
+const brief = (stderr: string): string =>
+  stderr.replace(CONTROL_CHARS, '').trim().slice(0, 500);
 
 /**
  * Verify a release tag's signature via `git verify-tag <tag>`.
@@ -145,7 +151,7 @@ const runGitCapture = (
     child.stdout?.on('data', (b: Buffer) => { out += b.toString(); });
     child.stderr?.on('data', (b: Buffer) => { err += b.toString(); });
     child.on('error', (e: Error) => {
-      logger.error(`runGitCapture: git ${args.join(' ')} spawn error: ${e.message}`);
+      logger.error(`runGitCapture: git ${args.join(' ')} spawn error: ${brief(e.message)}`);
       settle({code: 1, stdout: '', stderr: e.message});
     });
     child.on('close', (code) => settle({code, stdout: out, stderr: err}));
@@ -193,43 +199,6 @@ export interface TargetTagArgs {
   allowedSignersPath?: string | null;
 }
 
-/**
- * Verify a locally present tag: annotated, its own name matching the ref name,
- * and carrying a valid signature. The name check stops an attacker who controls
- * the repository from publishing an old, validly signed tag object under a new
- * tag name.
- *
- * Never throws — every failure is `{ok: false, reason: 'signature-verification-failed'}`.
- */
-export const verifyTargetTag = async (args: TargetTagArgs): Promise<VerifyResult> => {
-  if (!args.requireSignature) return {ok: true, reason: 'signature-not-required'};
-  const fail = (what: string): VerifyResult => {
-    logger.error(`verifyTargetTag: ${what} (${args.tag})`);
-    return {ok: false, reason: 'signature-verification-failed'};
-  };
-  if (!isValidTag(args.tag)) return fail('refused unsafe tag');
-  const ref = refsTagsForm(args.tag);
-
-  const type = await runGitCapture(args.repoDir, ['cat-file', '-t', ref]);
-  if (type.code !== 0) return fail(`no such tag object (git cat-file -t exited ${type.code})`);
-  if (type.stdout.trim() !== 'tag') return fail(`${ref} is not an annotated tag`);
-
-  const obj = await runGitCapture(args.repoDir, ['cat-file', 'tag', ref]);
-  if (obj.code !== 0) return fail(`could not read tag object (git cat-file tag exited ${obj.code})`);
-  const name = tagNameHeader(obj.stdout);
-  if (name === null || name !== args.tag) {
-    return fail(`tag name header ${JSON.stringify(name)} does not match ${JSON.stringify(args.tag)}`);
-  }
-
-  return verifyReleaseTag({
-    tag: args.tag,
-    repoDir: args.repoDir,
-    requireSignature: true,
-    trustedKeysPath: args.trustedKeysPath,
-    allowedSignersPath: args.allowedSignersPath,
-  });
-};
-
 export type PinResult =
   | {ok: true; commit: string}
   | {ok: false; reason: 'signature-verification-failed'};
@@ -248,22 +217,27 @@ export type PinResult =
  * from any key in the service user's default keyring must not count.
  */
 export const fetchAndPinTargetTag = async (args: TargetTagArgs): Promise<PinResult> => {
+  const pinnedRef = `refs/etherpad-updater/tags/${args.tag}`;
+  // Set once the fetch has written pinnedRef, so failures can drop it again.
+  let fetched = false;
   const fail = (what: string): PinResult => {
     logger.error(`fetchAndPinTargetTag: ${what} (${args.tag})`);
+    // Don't keep a rejected object referenced by our private namespace.
+    if (fetched) void runGitCapture(args.repoDir, ['update-ref', '-d', pinnedRef]);
     return {ok: false, reason: 'signature-verification-failed'};
   };
   // Only ever called when a signature is required; refuse rather than pass.
   if (!args.requireSignature) return fail('called without updates.requireSignature');
   if (!isValidTag(args.tag)) return fail('refused unsafe tag');
 
-  const pinnedRef = `refs/etherpad-updater/tags/${args.tag}`;
   // Timeout so a stalled network can't hold the update lock forever.
-  const fetched = await runGitCapture(args.repoDir, [
+  const fetchRes = await runGitCapture(args.repoDir, [
     'fetch', '--no-tags', 'origin', `+${refsTagsForm(args.tag)}:${pinnedRef}`,
   ], {timeoutMs: 120000});
-  if (fetched.code !== 0) {
-    return fail(`could not fetch ${args.tag} from origin (exit ${fetched.code}): ${brief(fetched.stderr)}`);
+  if (fetchRes.code !== 0) {
+    return fail(`could not fetch ${args.tag} from origin (exit ${fetchRes.code}): ${brief(fetchRes.stderr)}`);
   }
+  fetched = true;
 
   const oid = await runGitCapture(args.repoDir, ['rev-parse', '--verify', pinnedRef], {timeoutMs: 30000});
   const oidValue = oid.stdout.trim();
