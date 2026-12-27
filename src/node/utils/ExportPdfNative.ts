@@ -330,6 +330,9 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
     const listType: ('ul' | 'ol' | null)[] = [];
     const listIndex: number[] = [];
     let pendingNewline = false;
+    // Whether the current line holds text. White space before it is only the
+    // formatting of the HTML source, white space after it separates words.
+    let lineHasText = false;
     let skipDepth = 0;
 
     const top = () => styleStack[styleStack.length - 1];
@@ -421,6 +424,7 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
         runStartedAligned = true;
       }
       doc.text(raw, opts);
+      lineHasText = true;
     };
 
     // End the current `continued: true` text run. pdfkit's `text('', false)`
@@ -430,6 +434,7 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
     const flushLine = () => {
       doc.text('', {continued: false});
       runStartedAligned = false;
+      lineHasText = false;
     };
     const breakLine = () => {
       flushLine();
@@ -542,7 +547,7 @@ export const htmlToPdfBuffer = (html: string): Promise<Buffer> =>
         // HTML renderer would. Without this, literal newlines and tabs in
         // pretty-printed source HTML show up as runs of " " in the PDF.
         const collapsed = text.replace(/[\s ]+/g, ' ');
-        if (collapsed === ' ') return;  // pure-whitespace runs are dropped
+        if (collapsed === ' ' && !lineHasText) return;
         writeText(collapsed);
       },
 

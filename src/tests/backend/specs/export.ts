@@ -1413,6 +1413,24 @@ hello<br>world
       assert.ok(visible.includes('beta'), `expected "beta" in: ${visible}`);
     });
 
+    // The visible text with the y coordinate of its line, top line first.
+    // pdfkit writes one `1 0 0 1 x y Tm` per run, with y counted from the
+    // bottom of the page.
+    const renderLines = async (html: string): Promise<{y: number, text: string}[]> => {
+      const lines = new Map<number, string>();
+      for (const [, y, ops] of (await renderText(html))
+          .matchAll(/1 0 0 1 [\d.]+ ([\d.]+) Tm([\s\S]*?)ET/g)) {
+        lines.set(Number(y), (lines.get(Number(y)) || '') + decodeVisibleText(ops));
+      }
+      return [...lines].map(([y, text]) => ({y, text: text.trim()})).sort((a, b) => b.y - a.y);
+    };
+
+    it('keeps the spaces between formatted words', async function () {
+      const lines = await renderLines(
+          '<p>\n  <strong>bold</strong> <em>italic</em> l&#224; &#233;t&#233;\n</p>\n<p>next</p>');
+      assert.deepEqual(lines.map((l) => l.text), ['bold italic l\xe0 \xe9t\xe9', 'next']);
+    });
+
     it('emits link annotations for <a href>', async function () {
       const raw = await renderText('<p><a href="https://etherpad.org">site</a></p>');
       const visible = decodeVisibleText(raw);
