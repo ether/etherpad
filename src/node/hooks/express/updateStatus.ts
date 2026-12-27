@@ -4,6 +4,7 @@ import path from 'node:path';
 import {LRUCache} from 'lru-cache';
 import {ArgsExpressType} from '../../types/ArgsExpressType';
 import settings, {getEpVersion} from '../../utils/Settings';
+import {revalidateSessionUser} from '../../utils/sessionUser';
 import {getDetectedInstallMethod, resolveStalePendingVerification, stateFilePath} from '../../updater';
 import {evaluatePolicy} from '../../updater/UpdatePolicy';
 import {isMinorOrMoreBehind} from '../../updater/versionCompare';
@@ -162,6 +163,8 @@ export const expressCreateServer = (
   app.get('/admin/update/status', wrapAsync(async (req, res) => {
     const isAdmin = !!req.session?.user?.is_admin;
     if (settings.updates.requireAdminForStatus) {
+      // Re-check the session user against the live settings.users before trusting its flags.
+      revalidateSessionUser(req.session);
       const user = req.session?.user;
       if (!user) return res.status(401).send('Authentication required');
       if (!user.is_admin) return res.status(403).send('Forbidden');

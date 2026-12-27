@@ -229,6 +229,22 @@ and nothing else. In Docker, `SECURITY_CONTACT` sets a single contact.
 * **Other people use it too.** Security researchers and scanners may use the
   address to report security issues to you.
 
+## Accounts in `users`
+
+The `users` object in `settings.json` lists the accounts that Etherpad's built-in
+HTTP basic authentication knows (`password`, `is_admin`, `readOnly`, `canCreate`;
+see the fully-commented template for the full list). Authentication plugins such as
+`ep_hash_auth`, `ep_openid_connect` or an LDAP module manage their own sessions and are
+not affected by what is described here.
+
+* **Changes take effect immediately.** Every request re-checks the logged-in session against
+  the current `users` entry: changing a password, setting `is_admin` to `false`, adding
+  `readOnly`, or deleting the account takes effect for already-open sessions (including
+  open socket.io connections) at their next request — no restart and no waiting for the
+  session cookie to expire. A session whose account changed has to log in again.
+* **After upgrading**, sessions that were created with the built-in login must log in once
+  more when no authentication plugin is installed; sessions from plugins are untouched.
+
 ## Self-update, email, database, and metrics
 
 These areas have their own pages:

@@ -10,6 +10,9 @@ const httpLogger = log4js.getLogger('http');
 import settings from '../../utils/Settings';
 import {anonymizeIp} from '../../utils/anonymizeIp';
 import {adminSocketToken, padCredentialBinding, padSocketToken} from '../../utils/socketOrigin';
+import {
+  buildSessionUserFromSettings, revalidateSessionUser,
+} from '../../utils/sessionUser';
 const hooks = require('../../../static/js/pluginfw/hooks');
 import readOnlyManager from '../../db/ReadOnlyManager';
 
@@ -252,6 +255,9 @@ const padRequestFacade = (handshakeReq:any, requestedPadId:string):any => {
 // null when nothing was decided (no session user, no stored grant, or authorization not required).
 exports.reauthorizePad = async (req:any, padId:string,
     requestedPadId:string = padId):Promise<string|false|null> => {
+  // Re-check the session user against the live settings.users first: a socket must not act on
+  // privileges the account does not have any more.
+  if (!revalidateSessionUser(req?.session)) return false;
   const user = req?.session?.user;
   if (user == null) return null;
   if (user.is_admin) {
@@ -378,6 +384,23 @@ const sendPadSocketToken = (req: any, res: any) => {
 };
 
 const checkAccess = async (req:any, res:any, next: Function) => {
+  // A session keeps the privileges its account had at login time unless every decision re-checks
+  // them against the live settings.users. Do that before anything else reads req.session.user; an
+  // invalid session user is dropped and the session id rotated, so the request continues as an
+  // unauthenticated one (and has to log in again).
+  if (!revalidateSessionUser(req.session)) {
+    httpLogger.debug('Dropped a session user whose settings.users entry changed');
+    if (typeof req.session.regenerate === 'function') {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          req.session.regenerate((err:any) => err != null ? reject(err) : resolve());
+        });
+      } catch (err) {
+        httpLogger.error(`failed to regenerate session after revalidation: ${err}`);
+        return res.status(500).send('Internal Server Error');
+      }
+    }
+  }
   if (req.method === 'GET' && req.path === '/pad-socket-token') return sendPadSocketToken(req, res);
   const requireAdmin = req.path.toLowerCase().startsWith('/admin-auth');
   for (const staticResource of staticResources) {
@@ -553,10 +576,18 @@ const checkAccess = async (req:any, res:any, next: Function) => {
       return;
     }
     settings.users[ctx.username].username = ctx.username;
-    // Make a shallow copy so that the password property can be deleted (to prevent it from
-    // appearing in logs or in the database) without breaking future authentication attempts.
-    req.session.user = {...settings.users[ctx.username]};
-    delete req.session.user.password;
+    // Copy the account into the session WITHOUT its secret (so it never appears in logs or in the
+    // session database), marked as coming from settings.users and carrying a fingerprint of the
+    // password that was just checked. Every later request re-validates against settings.users
+    // (see utils/sessionUser.ts), so changing or removing the account takes effect immediately.
+    const sessionUser = buildSessionUserFromSettings(ctx.username);
+    if (sessionUser == null) {
+      // The account lost its usable credential between the check above and here. Fail closed.
+      httpLogger.warn(`Refusing login for user ${ctx.username}: no usable credential`);
+      if (!requireAdmin) res.header('WWW-Authenticate', 'Basic realm="Protected Area"');
+      return res.status(401).send('Authentication Required');
+    }
+    req.session.user = sessionUser;
   }
   if (req.session.user == null) {
     httpLogger.error('authenticate hook failed to add user settings to session');
