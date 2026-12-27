@@ -14,8 +14,9 @@ const plugins = require('../../../static/js/pluginfw/plugin_defs');
 import settings from '../../../node/utils/Settings';
 import {
   buildSessionUserFromSettings, revalidateSessionUser, anyAuthenticateHookRegistered,
-  clearVerifyCache, CREDENTIAL_FINGERPRINT_KEY, SETTINGS_USERS_MARKER,
+  AUTH_SOURCE_KEY, CREDENTIAL_FINGERPRINT_KEY, SETTINGS_USERS_MARKER, fingerprintKeyPath,
 } from '../../../node/utils/sessionUser';
+import fs from 'node:fs';
 
 const io = require('socket.io-client');
 
@@ -62,7 +63,6 @@ describe(__filename, function () {
       admin: {username: 'admin', password: 'admin-password', is_admin: true},
       user: {username: 'user', password: 'user-password'},
     };
-    clearVerifyCache();
   });
 
   afterEach(function () {
@@ -162,8 +162,70 @@ describe(__filename, function () {
       assert.ok(cookie, 'the plugin login issued a session cookie');
 
       // Without the login header the session user is all there is: it must survive untouched.
-      await agent.get('/admin-auth/').set('Cookie', cookie).expect(200);
-      await agent.get('/').set('Cookie', cookie).expect(200);
+      for (let i = 0; i < 3; i++) {
+        await agent.get('/admin-auth/').set('Cookie', cookie).expect(200);
+        await agent.get('/').set('Cookie', cookie).expect(200);
+      }
+    });
+  });
+
+  describe('an open pad socket', function () {
+    it('is disconnected when its account is removed (requireAuthorization off)', async function () {
+      settings.requireAuthentication = true;
+      settings.requireAuthorization = false;
+      const res = await agent.get('/p/revalidated-socket-pad')
+          .auth('user', 'user-password').expect(200);
+      const socket = await common.connect(res);
+      try {
+        const clientVars = await common.handshake(socket, 'revalidated-socket-pad');
+        assert.equal(clientVars.type, 'CLIENT_VARS');
+
+        delete settings.users.user;
+
+        const disconnected = new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), 5000);
+          socket.once('disconnect', () => { clearTimeout(timer); resolve(true); });
+        });
+        // No acknowledgement is awaited: a refused socket is disconnected instead of answered.
+        socket.emit('message', {
+          type: 'COLLABROOM',
+          component: 'pad',
+          data: {type: 'USERINFO_UPDATE', userInfo: {colorId: 1, name: 'still here?'}},
+        });
+        assert.ok(await disconnected, 'the socket of a removed account stayed connected');
+      } finally {
+        try { socket.close(); } catch {}
+      }
+    });
+  });
+
+  describe('an open pad socket (read-only)', function () {
+    it('stops editing when its account becomes read-only', async function () {
+      settings.requireAuthentication = true;
+      settings.requireAuthorization = false;
+      const res = await agent.get('/p/revalidated-ro-pad')
+          .auth('user', 'user-password').expect(200);
+      const socket = await common.connect(res);
+      try {
+        const clientVars = await common.handshake(socket, 'revalidated-ro-pad');
+        assert.equal(clientVars.type, 'CLIENT_VARS');
+        assert.equal(clientVars.data.readonly, false);
+
+        settings.users.user.readOnly = true;
+
+        const disconnected = new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), 5000);
+          socket.once('disconnect', () => { clearTimeout(timer); resolve(true); });
+        });
+        socket.emit('message', {
+          type: 'COLLABROOM',
+          component: 'pad',
+          data: {type: 'USERINFO_UPDATE', userInfo: {colorId: 1, name: 'still editing?'}},
+        });
+        assert.ok(await disconnected, 'a now read-only account kept its editing socket');
+      } finally {
+        try { socket.close(); } catch {}
+      }
     });
   });
 
@@ -221,17 +283,43 @@ describe(__filename, function () {
       return user;
     };
 
-    it('stores a salted fingerprint, never the password', function () {
+    it('stores a keyed fingerprint, never the password', function () {
       const user = build('admin');
       assert.equal(user[SETTINGS_USERS_MARKER], true);
       assert.equal(user.password, undefined);
       const fingerprint = user[CREDENTIAL_FINGERPRINT_KEY];
-      assert.ok(fingerprint != null && typeof fingerprint.salt === 'string' &&
-          typeof fingerprint.derived === 'string');
+      assert.ok(typeof fingerprint === 'string' && fingerprint.startsWith('h1:'));
       assert.ok(!JSON.stringify(user).includes('admin-password'),
           'the password must not be stored in the session');
-      // Two logins of the same account must not produce the same fingerprint.
-      assert.notEqual(build('admin')[CREDENTIAL_FINGERPRINT_KEY].salt, fingerprint.salt);
+      // The HMAC key lives in a file, not in the session database.
+      const key = fs.readFileSync(fingerprintKeyPath());
+      assert.ok(key.length >= 32);
+      assert.ok(!JSON.stringify(user).includes(key.toString('base64')));
+      if (process.platform !== 'win32') {
+        assert.equal(fs.statSync(fingerprintKeyPath()).mode & 0o077, 0,
+            'the key file must not be readable by others');
+      }
+      // The same account and password give the same fingerprint (no per-login cost to verify).
+      assert.equal(build('admin')[CREDENTIAL_FINGERPRINT_KEY], fingerprint);
+      // A fingerprint in an unknown format is a mismatch.
+      const session: any = {user: {...user, [CREDENTIAL_FINGERPRINT_KEY]: {salt: 'x', derived: 'y'}}};
+      assert.equal(revalidateSessionUser(session), false);
+    });
+
+    it('ignores prototype keys and session-owned keys in the account entry', function () {
+      settings.users.mallory = JSON.parse(
+          '{"password":"pw","__proto__":{"is_admin":true},"fromSettingsUsers":false,' +
+          '"padAuthorizations":{"p":"create"},"authSource":"plugin"}');
+      const session: any = {user: build('mallory')};
+      assert.equal(session.user.is_admin, undefined);
+      assert.equal(session.user[SETTINGS_USERS_MARKER], true);
+      assert.equal(session.user.padAuthorizations, undefined);
+      assert.equal(session.user[AUTH_SOURCE_KEY], undefined);
+      assert.equal(revalidateSessionUser(session), true);
+      assert.ok(!session.user.is_admin, 'is_admin came through the prototype');
+      assert.equal(Object.getPrototypeOf(session.user), Object.prototype);
+      assert.equal(session.user[SETTINGS_USERS_MARKER], true);
+      assert.equal(session.user.padAuthorizations, undefined);
     });
 
     it('refreshes the privileges and drops flags the account no longer has', function () {
@@ -285,8 +373,8 @@ describe(__filename, function () {
       // An account without a usable credential cannot be logged in at all ...
       settings.users.frank = {username: 'frank', password: ''};
       assert.equal(buildSessionUserFromSettings('frank'), null);
-      // ... and switching an account from a password to a hash changes its credential, so the
-      // session taken under the old password no longer matches.
+      // ... and an account whose password is replaced by a hash (which the built-in login does not
+      // check) no longer matches the session taken under the password.
       settings.users.frank.password = 'pw';
       const frank: any = {user: build('frank')};
       settings.users.frank.hash = 'a-hash';
@@ -305,9 +393,27 @@ describe(__filename, function () {
 
       plugins.hooks.authenticate = [makeHook('authenticate',
           (_hookName: string, _ctx: any, cb: Function) => cb([false]))];
-      const stored: any = {id: 'abc', user: {username: 'from-plugin', is_admin: true}};
-      assert.equal(revalidateSessionUser(stored), true);
-      assert.deepEqual(stored.user, {username: 'from-plugin', is_admin: true});
+      const stamped: any =
+          {id: 'abc', user: {username: 'from-plugin', is_admin: true, [AUTH_SOURCE_KEY]: 'plugin'}};
+      assert.equal(revalidateSessionUser(stamped), true);
+      assert.equal(stamped.user.is_admin, true);
+    });
+
+    it('drops unstamped stored sessions that may come from the built-in login', function () {
+      plugins.hooks.authenticate = [makeHook('authenticate',
+          (_hookName: string, _ctx: any, cb: Function) => cb([false]))];
+      settings.users = {user: {password: 'pw'}};
+      // A former admin's pre-upgrade session, even with an authentication plugin installed.
+      const oldAdmin: any = {id: 's1', user: {username: 'gone-admin', is_admin: true}};
+      assert.equal(revalidateSessionUser(oldAdmin), false);
+      assert.equal(oldAdmin.user, undefined);
+      // A pre-upgrade session of an account that is still in settings.users.
+      const oldUser: any = {id: 's2', user: {username: 'user'}};
+      assert.equal(revalidateSessionUser(oldUser), false);
+      // An unstamped non-admin user that settings.users does not know is left to the plugins.
+      const other: any = {id: 's3', user: {username: 'ldap-user'}};
+      assert.equal(revalidateSessionUser(other), true);
+      assert.deepEqual(other.user, {username: 'ldap-user'});
     });
 
     it('invalidates a stored session user that no plugin could have created', function () {

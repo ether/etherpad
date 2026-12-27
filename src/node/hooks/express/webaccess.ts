@@ -11,7 +11,7 @@ import settings from '../../utils/Settings';
 import {anonymizeIp} from '../../utils/anonymizeIp';
 import {adminSocketToken, padCredentialBinding, padSocketToken} from '../../utils/socketOrigin';
 import {
-  buildSessionUserFromSettings, revalidateSessionUser,
+  buildSessionUserFromSettings, markPluginSessionUser, revalidateSessionUser,
 } from '../../utils/sessionUser';
 const hooks = require('../../../static/js/pluginfw/hooks');
 import readOnlyManager from '../../db/ReadOnlyManager';
@@ -546,7 +546,12 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     if (ctx.username === '__proto__') ctx.username = null;
     ctx.password = userpass.join(':');
   }
-  if (!(await aCallFirst0('authenticate', ctx))) {
+  const authenticatedByPlugin = !!(await aCallFirst0('authenticate', ctx));
+  if (authenticatedByPlugin) {
+    // Record that a plugin authenticated this user, so that the settings.users re-check
+    // (utils/sessionUser.ts) leaves it to the plugin.
+    markPluginSessionUser(req.session.user);
+  } else {
     // Fall back to HTTP basic auth.
     // @ts-ignore
     const {[ctx.username]: {password} = {}} = settings.users as SettingsUser;
@@ -579,10 +584,11 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     // Copy the account into the session WITHOUT its secret (so it never appears in logs or in the
     // session database), marked as coming from settings.users and carrying a fingerprint of the
     // password that was just checked. Every later request re-validates against settings.users
-    // (see utils/sessionUser.ts), so changing or removing the account takes effect immediately.
+    // (see utils/sessionUser.ts), so a changed or removed account applies to the session once the
+    // settings are reloaded.
     const sessionUser = buildSessionUserFromSettings(ctx.username);
     if (sessionUser == null) {
-      // The account lost its usable credential between the check above and here. Fail closed.
+      // The account lost its password between the check above and here. Fail closed.
       httpLogger.warn(`Refusing login for user ${ctx.username}: no usable credential`);
       if (!requireAdmin) res.header('WWW-Authenticate', 'Basic realm="Protected Area"');
       return res.status(401).send('Authentication Required');

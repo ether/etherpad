@@ -1,143 +1,204 @@
 'use strict';
 
 /**
- * Re-validation of session users that were created by Etherpad's built-in HTTP basic
- * authentication against `settings.users`.
+ * Re-validation of session users against the live `settings.users`.
  *
  * A session is long lived (rolling, 10 days by default) and survives restarts, so a session
- * cookie used to keep whatever privileges the account had at login time forever: an operator who
- * lowered `is_admin`, changed the password or deleted the account in settings.json did not affect
- * sessions that were already established. Every authorization decision therefore re-checks the
- * session user against the LIVE `settings.users` here (settings.users is replaced wholesale on
- * reload, so it must never be cached).
+ * cookie used to keep whatever privileges the account had at login time: an operator who lowered
+ * `is_admin`, changed the password or deleted the account in settings.json did not affect sessions
+ * that were already established. Every authorization decision therefore re-checks the session user
+ * here, against the LIVE `settings.users` (it is replaced wholesale on reload, so it is never
+ * cached).
  *
- * Session users that an `authenticate` plugin hook put into the session are left alone: their
- * lifecycle belongs to the plugin (ep_hash_auth, ep_openid_connect, LDAP, ...). They are only
- * treated as invalid when no plugin registers an `authenticate` hook at all, because then such a
- * user cannot have been produced by anything but the built-in login of an older version.
+ * Session users carry a provenance stamp set by webaccess.ts at authentication time:
+ *  - built-in basic-auth login: SETTINGS_USERS_MARKER plus a credential fingerprint;
+ *  - an `authenticate` plugin hook: AUTH_SOURCE_KEY = 'plugin'. These are the plugin's business
+ *    and are left alone.
+ * A session user with neither stamp was created before this check existed (or by a plugin outside
+ * the authenticate hook); see revalidateSessionUser for how those are treated.
  */
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import log4js from 'log4js';
 import settings from './Settings';
 
-const pluginDefs = require('../../static/js/pluginfw/plugin_defs');
+const logger = log4js.getLogger('sessionUser');
 
-// Property that marks a session user as having been derived from settings.users by the built-in
-// basic-auth login. Sessions written before this fix do not have it.
+// Marks a session user derived from settings.users by the built-in basic-auth login.
 export const SETTINGS_USERS_MARKER = 'fromSettingsUsers';
-// Session property holding the credential fingerprint ({salt, derived}, base64) taken at login.
+// Session user property holding the credential fingerprint taken at login.
 export const CREDENTIAL_FINGERPRINT_KEY = 'credentialFingerprint';
+// Session user property naming who authenticated it; 'plugin' for an authenticate hook.
+export const AUTH_SOURCE_KEY = 'authSource';
 
-const SCRYPT_KEYLEN = 32;
-const SALT_BYTES = 16;
-// Upper bound for the in-process verification cache. scrypt is deliberately expensive, so results
-// are memoized; the cache is keyed by the current password too, so a changed password misses.
-const VERIFY_CACHE_MAX_ENTRIES = 10000;
-const verifyCache = new Map<string, boolean>();
+// Version prefix of the fingerprint format. Anything else (an older format, a hand-edited
+// session) is treated as a mismatch.
+const FINGERPRINT_VERSION = 'h1';
 
-// Names that must never be looked up in settings.users: they exist on Object.prototype and would
-// otherwise resolve to something that is not an account.
+// Names that must never be used as keys: they exist on Object.prototype.
 const PROTOTYPE_KEYS = ['__proto__', 'constructor', 'prototype'];
 
+// Session user properties that describe the session, not the account. A privilege refresh never
+// copies them from the settings entry and never deletes them.
+const SESSION_OWNED_KEYS = [
+  'username', SETTINGS_USERS_MARKER, CREDENTIAL_FINGERPRINT_KEY, AUTH_SOURCE_KEY,
+  'padAuthorizations',
+];
+
 const hasOwn = (obj: any, key: string): boolean =>
-    obj != null && Object.prototype.hasOwnProperty.call(obj, key);
+  obj != null && Object.prototype.hasOwnProperty.call(obj, key);
+
+// ---------------------------------------------------------------------------------------------
+// Fingerprint key. The fingerprint is an HMAC keyed by a secret kept in a file, not in the
+// database, so the session store alone (a database dump or backup) holds nothing that can be
+// attacked offline to recover a password.
+// ---------------------------------------------------------------------------------------------
+
+let fingerprintKey: Buffer|null = null;
+
+/** Path of the file holding the fingerprint key. Exported for tests. */
+export const fingerprintKeyPath = (): string =>
+  path.join(settings.root, 'var', 'session-credential.key');
+
+const loadFingerprintKey = (): Buffer => {
+  if (fingerprintKey != null) return fingerprintKey;
+  const file = fingerprintKeyPath();
+  try {
+    const existing = fs.readFileSync(file);
+    if (existing.length >= 32) {
+      fingerprintKey = existing;
+      return fingerprintKey;
+    }
+    logger.warn(`${file} is too short; using a temporary key. ` +
+        'Sessions from the built-in login must log in again after a restart.');
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') {
+      const key = crypto.randomBytes(32);
+      try {
+        fs.mkdirSync(path.dirname(file), {recursive: true});
+        fs.writeFileSync(file, key, {flag: 'wx', mode: 0o600});
+        fingerprintKey = key;
+        return fingerprintKey;
+      } catch (writeErr: any) {
+        if (writeErr?.code === 'EEXIST') {
+          // Another process created it first: use theirs.
+          try {
+            const raced = fs.readFileSync(file);
+            if (raced.length >= 32) {
+              fingerprintKey = raced;
+              return fingerprintKey;
+            }
+          } catch (readErr) { /* fall through to the temporary key */ }
+        }
+        logger.warn(`Cannot create ${file} (${writeErr?.code ?? writeErr}); using a temporary ` +
+            'key. Sessions from the built-in login must log in again after a restart.');
+      }
+    } else {
+      logger.warn(`Cannot read ${file} (${err?.code ?? err}); using a temporary key. ` +
+          'Sessions from the built-in login must log in again after a restart.');
+    }
+  }
+  // Fail closed: a per-process key only means older sessions no longer match.
+  fingerprintKey = crypto.randomBytes(32);
+  return fingerprintKey;
+};
+
+/** Forgets the loaded key so the next use reads the file again. For tests only. */
+export const resetFingerprintKeyForTests = (): void => { fingerprintKey = null; };
+
+const fingerprintOf = (username: string, secret: string): string => {
+  const mac = crypto.createHmac('sha256', loadFingerprintKey())
+      .update(`${username}\u0000${secret}`, 'utf8').digest('base64');
+  return `${FINGERPRINT_VERSION}:${mac}`;
+};
+
+const fingerprintMatches = (stored: unknown, username: string, secret: string): boolean => {
+  if (typeof stored !== 'string' || !stored.startsWith(`${FINGERPRINT_VERSION}:`)) return false;
+  const want = Buffer.from(fingerprintOf(username, secret), 'utf8');
+  const got = Buffer.from(stored, 'utf8');
+  return want.length === got.length && crypto.timingSafeEqual(want, got);
+};
+
+// ---------------------------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------------------------
 
 /** The live settings.users entry for `username`, or null when there is no such account. */
 const currentAccount = (username: unknown): any|null => {
   const users = settings.users;
   if (users == null || typeof username !== 'string' || username === '') return null;
-  if (PROTOTYPE_KEYS.indexOf(username) >= 0) return null;
+  if (PROTOTYPE_KEYS.includes(username)) return null;
   if (!hasOwn(users, username)) return null;
   const entry = (users as any)[username];
   return entry != null && typeof entry === 'object' ? entry : null;
 };
 
-/**
- * The secret the fingerprint was taken over: the configured password, falling back to a hash for
- * accounts that carry one instead. Returns null when the account has nothing usable, which counts
- * as "no longer able to log in".
- */
-const credentialSecret = (entry: any): string|null => {
-  for (const key of ['password', 'hash']) {
-    const value = entry?.[key];
-    if (typeof value === 'string' && value !== '') return value;
-  }
-  return null;
+/** The password the built-in login checks, or null when the account cannot log in with one. */
+const accountPassword = (entry: any): string|null => {
+  const value = entry?.password;
+  if (value == null) return null;
+  const text = value.toString();
+  return text === '' ? null : text;
 };
 
-/** Derives a fingerprint of `secret` with a fresh random salt. Never stores the secret itself. */
-export const createCredentialFingerprint = (secret: string): {salt: string, derived: string} => {
-  const salt = crypto.randomBytes(SALT_BYTES);
-  const derived = crypto.scryptSync(secret, salt, SCRYPT_KEYLEN);
-  return {salt: salt.toString('base64'), derived: derived.toString('base64')};
-};
-
-/** True when `secret` still produces the stored fingerprint. */
-const verifyFingerprint = (fingerprint: any, secret: string): boolean => {
-  if (fingerprint == null || typeof fingerprint !== 'object') return false;
-  const {salt, derived} = fingerprint;
-  if (typeof salt !== 'string' || typeof derived !== 'string' || salt === '' || derived === '') {
-    return false;
-  }
-  // The key includes the current password, so changing the password can never hit a stale entry.
-  const cacheKey = crypto.createHash('sha256')
-      .update(`${salt}\u0000${derived}\u0000${secret}`, 'utf8').digest('hex');
-  const cached = verifyCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-  let ok = false;
-  try {
-    const saltBuf = Buffer.from(salt, 'base64');
-    const derivedBuf = Buffer.from(derived, 'base64');
-    if (saltBuf.length > 0 && derivedBuf.length > 0) {
-      const candidate = crypto.scryptSync(secret, saltBuf, derivedBuf.length);
-      ok = candidate.length === derivedBuf.length && crypto.timingSafeEqual(candidate, derivedBuf);
+// Loaded lazily: plugin_defs is a CommonJS .ts module that a top-level require() cannot resolve
+// when this file is loaded as an ES module (vitest).
+let pluginDefs: any = undefined;
+const getPluginDefs = (): any => {
+  if (pluginDefs === undefined) {
+    try {
+      pluginDefs = require('../../static/js/pluginfw/plugin_defs');
+    } catch (err) {
+      pluginDefs = null;
     }
-  } catch (err) {
-    // A malformed fingerprint (hand-edited session, truncated base64) fails closed.
-    ok = false;
   }
-  if (verifyCache.size >= VERIFY_CACHE_MAX_ENTRIES) verifyCache.clear();
-  verifyCache.set(cacheKey, ok);
-  return ok;
+  return pluginDefs;
 };
 
-/**
- * Whether `session` is a session that express-session loaded from the store (it carries its id and
- * its prototype methods). Bare objects handed to these functions - by a plugin, or by a caller that
- * only wants the account check - are not sessions and are never subject to the legacy rule below.
- */
-const isLoadedSession = (session: any): boolean =>
-    session != null && (session.id != null || typeof session.regenerate === 'function');
-
-/** Whether any plugin registered an `authenticate` hook (i.e. plugins may own session users). */
+/** Whether any plugin registers an `authenticate` hook. */
 export const anyAuthenticateHookRegistered = (): boolean => {
-  const hooks = pluginDefs?.hooks?.authenticate;
+  const hooks = getPluginDefs()?.hooks?.authenticate;
   if (Array.isArray(hooks)) return hooks.length > 0;
   return hooks != null;
 };
 
 /**
- * Builds the session user for a successful built-in basic-auth login: a copy of the account entry
- * without its secret, marked as coming from settings.users and carrying a fingerprint of the
- * password that was just verified. Returns null when the account has no usable credential.
+ * Whether `session` was loaded by express-session (it has an id or its prototype methods). Bare
+ * objects handed to these functions are not stored sessions and are never treated as legacy.
+ */
+const isLoadedSession = (session: any): boolean =>
+  session != null && (session.id != null || typeof session.regenerate === 'function');
+
+/**
+ * Builds the session user for a successful built-in basic-auth login: a copy of the account
+ * without its password, marked as coming from settings.users and carrying a fingerprint of the
+ * password that was just checked. Returns null when the account has no usable password.
  */
 export const buildSessionUserFromSettings = (username: string): any|null => {
   const entry = currentAccount(username);
   if (entry == null) return null;
-  const secret = credentialSecret(entry);
+  const secret = accountPassword(entry);
   if (secret == null) return null;
-  const user: any = {...entry};
-  delete user.password;
-  delete user.hash;
+  const user: any = {};
+  for (const [key, value] of Object.entries(entry)) {
+    if (PROTOTYPE_KEYS.includes(key) || key === 'password' || key === 'hash') continue;
+    if (SESSION_OWNED_KEYS.includes(key)) continue;
+    user[key] = value;
+  }
+  user.username = username;
   user[SETTINGS_USERS_MARKER] = true;
-  user[CREDENTIAL_FINGERPRINT_KEY] = createCredentialFingerprint(secret);
+  user[CREDENTIAL_FINGERPRINT_KEY] = fingerprintOf(username, secret);
   return user;
 };
 
-// Session properties that survive a privilege refresh: they describe the session, not the account.
-const SESSION_OWNED_KEYS = [
-  'username', SETTINGS_USERS_MARKER, CREDENTIAL_FINGERPRINT_KEY, 'padAuthorizations',
-];
+/** Stamps a session user created by an `authenticate` plugin hook. */
+export const markPluginSessionUser = (user: any): void => {
+  if (user == null || typeof user !== 'object') return;
+  if (user[SETTINGS_USERS_MARKER] === true) return;
+  user[AUTH_SOURCE_KEY] = 'plugin';
+};
 
 /**
  * Re-checks `session.user` against the live settings.users. Returns false (and deletes
@@ -147,13 +208,17 @@ const SESSION_OWNED_KEYS = [
 export const revalidateSessionUser = (session: any): boolean => {
   if (session == null) return true;
   const user = session.user;
-  if (user == null) return true;
+  if (user == null || typeof user !== 'object') return true;
   if (user[SETTINGS_USERS_MARKER] !== true) {
-    // Not produced by the built-in login. Leave it to the plugin that created it - unless no
-    // plugin registers an `authenticate` hook, in which case a stored session can only be one that
-    // was logged in before this fix existed, and its privileges can no longer be traced back to an
-    // account. Such a session has to log in once more.
-    if (anyAuthenticateHookRegistered() || !isLoadedSession(session)) return true;
+    // Authenticated by a plugin: its lifecycle belongs to the plugin.
+    if (user[AUTH_SOURCE_KEY] === 'plugin') return true;
+    // No stamp at all: a stored session from before this check existed, or a user set by a
+    // plugin outside the authenticate hook. Drop it when it may be a built-in login: no plugin
+    // could have authenticated it, its name is a settings.users account, or it claims admin.
+    if (!isLoadedSession(session)) return true;
+    const mayBeBuiltIn = !anyAuthenticateHookRegistered() ||
+        currentAccount(user.username) != null || !!user.is_admin;
+    if (!mayBeBuiltIn) return true;
     delete session.user;
     return false;
   }
@@ -163,32 +228,28 @@ export const revalidateSessionUser = (session: any): boolean => {
     delete session.user;
     return false;
   }
-  const secret = credentialSecret(entry);
-  if (secret == null || !verifyFingerprint(user[CREDENTIAL_FINGERPRINT_KEY], secret)) {
-    // The password (or hash) changed since the login.
+  const secret = accountPassword(entry);
+  if (secret == null ||
+      !fingerprintMatches(user[CREDENTIAL_FINGERPRINT_KEY], user.username, secret)) {
+    // The password changed (or was removed) since the login.
     delete session.user;
     return false;
   }
-  // The account still exists with the same credential: refresh the privileges from the current
-  // entry, dropping flags the session picked up from an older entry.
+  // Same account, same password: apply the current flags, dropping ones the entry no longer has.
   const wasAdmin = !!user.is_admin;
   const wasReadOnly = !!user.readOnly;
   for (const key of Object.keys(user)) {
-    if (SESSION_OWNED_KEYS.indexOf(key) >= 0) continue;
-    if (!hasOwn(entry, key)) delete user[key];
+    if (SESSION_OWNED_KEYS.includes(key)) continue;
+    if (PROTOTYPE_KEYS.includes(key) || !hasOwn(entry, key)) delete user[key];
   }
   for (const [key, value] of Object.entries(entry)) {
-    if (key === 'password' || key === 'hash') continue;
+    if (PROTOTYPE_KEYS.includes(key) || key === 'password' || key === 'hash') continue;
+    if (SESSION_OWNED_KEYS.includes(key)) continue;
     user[key] = value;
   }
   if (!!user.is_admin !== wasAdmin || !!user.readOnly !== wasReadOnly) {
-    // Grants stored under the old privileges were granted by someone else's rules.
+    // Pad grants stored under the old privileges no longer apply.
     delete user.padAuthorizations;
   }
   return true;
-};
-
-// Exported for tests only.
-export const clearVerifyCache = (): void => {
-  verifyCache.clear();
 };

@@ -233,17 +233,28 @@ and nothing else. In Docker, `SECURITY_CONTACT` sets a single contact.
 
 The `users` object in `settings.json` lists the accounts that Etherpad's built-in
 HTTP basic authentication knows (`password`, `is_admin`, `readOnly`, `canCreate`;
-see the fully-commented template for the full list). Authentication plugins such as
-`ep_hash_auth`, `ep_openid_connect` or an LDAP module manage their own sessions and are
-not affected by what is described here.
+see the fully-commented template for the full list). Sessions created by an
+authentication plugin (one that registers the `authenticate` hook, such as
+`ep_openid_connect` or `ep_hash_auth`) are managed by that plugin and are not
+affected by what is described here.
 
-* **Changes take effect immediately.** Every request re-checks the logged-in session against
-  the current `users` entry: changing a password, setting `is_admin` to `false`, adding
-  `readOnly`, or deleting the account takes effect for already-open sessions (including
-  open socket.io connections) at their next request — no restart and no waiting for the
-  session cookie to expire. A session whose account changed has to log in again.
-* **After upgrading**, sessions that were created with the built-in login must log in once
-  more when no authentication plugin is installed; sessions from plugins are untouched.
+* **Account changes reach existing sessions.** Etherpad reads `settings.json` when
+  it starts and when an admin restarts it from the admin page. After that, every
+  request, including messages on open pad and admin connections, re-checks the
+  session against the current `users` entry. A changed password or a removed
+  account ends the session, and the user has to log in again. Changed flags
+  (`is_admin`, `readOnly`, ...) are applied to the session in place. Before, a
+  session kept the rights it had at login until it expired.
+* **The key file.** Sessions from the built-in login store a keyed hash of the
+  password (never the password itself). The key is kept in
+  `var/session-credential.key`, not in the database. Deleting that file makes every
+  built-in login session log in again. If Etherpad cannot read or create the file,
+  it logs a warning and uses a temporary key, so those sessions have to log in
+  again after each restart.
+* **After upgrading**, sessions created by the built-in login of an older version
+  have to log in once more. A session from an older version is ended when no
+  authentication plugin is installed, when its user name is an account in `users`,
+  or when it has `is_admin` set. Other sessions are left to the plugins.
 
 ## Self-update, email, database, and metrics
 

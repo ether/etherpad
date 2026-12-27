@@ -161,10 +161,10 @@ export const expressCreateServer = (
   // release. Admins who want the endpoint gated to authenticated admin sessions —
   // without disabling the updater entirely — set updates.requireAdminForStatus=true.
   app.get('/admin/update/status', wrapAsync(async (req, res) => {
+    // Re-check the session user against the live settings.users before trusting its flags.
+    revalidateSessionUser(req.session);
     const isAdmin = !!req.session?.user?.is_admin;
     if (settings.updates.requireAdminForStatus) {
-      // Re-check the session user against the live settings.users before trusting its flags.
-      revalidateSessionUser(req.session);
       const user = req.session?.user;
       if (!user) return res.status(401).send('Authentication required');
       if (!user.is_admin) return res.status(403).send('Forbidden');

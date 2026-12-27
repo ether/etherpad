@@ -37,6 +37,7 @@ import settings, {
   sofficeAvailable
 } from '../utils/Settings';
 import {anonymizeIp} from '../utils/anonymizeIp';
+import {revalidateSessionUser} from '../utils/sessionUser';
 import {isAcceptingConnections} from '../updater/SessionDrainer';
 import {SYSTEM_AUTHOR_ID, isSystemAuthor} from '../utils/SystemAuthor';
 import {checkOnOpen as checkPadRetentionOnOpen} from '../utils/PadRetention';
@@ -813,6 +814,26 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
       pending ? pending.readOnlyPadId : thisSession.readOnlyPadId;
   let messageReadonly: boolean = pending ? pending.readonly : thisSession.readonly;
 
+  if (settings.requireAuthentication && ambientCredentialsTrusted(socket)) {
+    // The socket's copy of the session was loaded at the handshake. Re-check its user against the
+    // live settings.users (see utils/sessionUser.ts) whether or not requireAuthorization is set: a
+    // removed account or a changed password must not keep using an open socket, and an account
+    // that became read-only must not keep editing.
+    const credSession: any = credentialRequest(socket).session;
+    const stillValid = revalidateSessionUser(credSession);
+    // A join decides read-only itself below (userCanModify reads the refreshed flag).
+    const nowReadOnly = stillValid && !pending && !!credSession?.user?.readOnly && !messageReadonly;
+    if (!stillValid || nowReadOnly) {
+      if (thisSession.padId != null && thisSession.padId === messagePadId) {
+        disconnectFromPad(socket, messagePadId);
+      } else {
+        if (pending) clearAuthzCheck(thisSession);
+        socket.emit('message', {accessStatus: 'deny'});
+        if (!stillValid) socket.disconnect(true);
+      }
+      throw new Error('access denied');
+    }
+  }
   const {session: {user} = {}} = credentialRequest(socket);
   // Re-check this socket's grant for the pad before the access check below, so that a grant the
   // authorize hook would now refuse is not acted on by a socket that is already open. A join does not

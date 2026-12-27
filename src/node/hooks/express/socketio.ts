@@ -72,8 +72,8 @@ const socketSessionMiddleware = (args: any) => (socket: any, next: Function) => 
   express.sessionMiddleware(req, {}, (err: any) => {
     if (err) return next(err);
     // The session was loaded at the handshake and may be days old: re-check its user against the
-    // live settings.users. Only this connection's copy is touched - nothing is saved or destroyed
-    // from the socket side; the HTTP path decides for the stored session.
+    // live settings.users. This changes this connection's copy; handleConnection() may save that
+    // copy later, which writes the dropped user back to the store (fails closed).
     revalidateSessionUser(req.session);
     next();
   });
