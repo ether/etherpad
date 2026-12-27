@@ -64,9 +64,6 @@ export const fingerprintKeyPath = (): string =>
 
 const KEY_BYTES = 32;
 
-// Errors from linkSync on a filesystem that has no hard links (some network and FAT volumes).
-const NO_HARD_LINK_CODES = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'];
-
 // Reads the key file, creating it when it is missing and replacing it when it is too short.
 // Returns null (after logging why) when that is not possible.
 const readOrCreateKeyFile = (file: string): Buffer|null => {
@@ -82,6 +79,14 @@ const readOrCreateKeyFile = (file: string): Buffer|null => {
   }
   if (existing != null && existing.length >= KEY_BYTES) return existing;
   if (existing != null) {
+    let regularFile = false;
+    try { regularFile = fs.lstatSync(file).isFile(); } catch (statErr) { /* treated as not regular */ }
+    if (!regularFile) {
+      // A symlink (or other non-regular file) is managed by the operator: never replace it.
+      logger.warn(`${file} is shorter than ${KEY_BYTES} bytes and not a regular file; using a ` +
+          'temporary key. Sessions from the built-in login must log in again after a restart.');
+      return null;
+    }
     logger.warn(`${file} is shorter than ${KEY_BYTES} bytes; replacing it with a new key. ` +
         'Sessions from the built-in login must log in again.');
   }
@@ -97,18 +102,16 @@ const readOrCreateKeyFile = (file: string): Buffer|null => {
       try {
         fs.linkSync(tmp, file);
       } catch (linkErr: any) {
-        if (linkErr?.code === 'EEXIST') {
-          // Another process created it first: theirs is read below.
-        } else if (NO_HARD_LINK_CODES.includes(linkErr?.code)) {
-          // No hard links on this filesystem: create the file directly.
+        if (linkErr?.code !== 'EEXIST') {
+          // No hard links here (the error code varies by filesystem and platform): create the file
+          // directly. 'wx' never replaces a key that another process created in the meantime.
           try {
             fs.writeFileSync(file, key, {flag: 'wx', mode: 0o600});
           } catch (writeErr: any) {
             if (writeErr?.code !== 'EEXIST') throw writeErr;
           }
-        } else {
-          throw linkErr;
         }
+        // EEXIST: another process created it first; theirs is read below.
       }
     } else {
       // Replace the short file.

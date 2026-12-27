@@ -237,7 +237,8 @@ see the fully-commented template for the full list). Sessions created by an
 authentication plugin (one that registers the `authenticate` hook, such as
 `ep_openid_connect` or `ep_hash_auth`) are managed by that plugin and are not
 affected by what is described here, except that they end when no authentication
-plugin is installed any more.
+plugin is installed any more. To switch authentication plugins from the admin
+page, install the new one before removing the old one.
 
 * **Account changes reach existing sessions.** Etherpad reads `settings.json` when
   it starts and when an admin restarts it from the admin page. After that, every

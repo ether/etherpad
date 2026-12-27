@@ -596,15 +596,32 @@ describe(__filename, function () {
         assert.deepEqual(fs.readFileSync(fingerprintKeyPath()), key);
       };
 
-      it('is created on a filesystem without hard links', function () {
-        (fs as any).linkSync = () => {
-          throw Object.assign(new Error('operation not permitted'), {code: 'EPERM'});
-        };
-        build('admin');
-        assert.ok(fs.existsSync(fingerprintKeyPath()), 'the key file was not created');
-        keyFileIsSound();
-        assert.deepEqual(fs.readdirSync(path.dirname(fingerprintKeyPath())),
-            ['session-credential.key'], 'a temporary file was left behind');
+      for (const code of ['EPERM', 'EACCES', 'EISDIR']) {
+        it(`is created on a filesystem without hard links (${code})`, function () {
+          (fs as any).linkSync = () => {
+            throw Object.assign(new Error('no hard links'), {code});
+          };
+          build('admin');
+          assert.ok(fs.existsSync(fingerprintKeyPath()), 'the key file was not created');
+          keyFileIsSound();
+          assert.deepEqual(fs.readdirSync(path.dirname(fingerprintKeyPath())),
+              ['session-credential.key'], 'a temporary file was left behind');
+        });
+      }
+
+      it('does not replace a short key that is a symlink', function () {
+        if (process.platform === 'win32') this.skip();
+        const target = path.join(tmpRoot, 'operator-secret');
+        fs.writeFileSync(target, 'short', {mode: 0o600});
+        fs.mkdirSync(path.dirname(fingerprintKeyPath()), {recursive: true});
+        fs.symlinkSync(target, fingerprintKeyPath());
+        const session: any = {user: build('admin')};
+        assert.ok(fs.lstatSync(fingerprintKeyPath()).isSymbolicLink(), 'the symlink was replaced');
+        assert.equal(fs.readFileSync(target, 'utf8'), 'short');
+        // A temporary key is used: the session works in this process only.
+        assert.equal(revalidateSessionUser(session), true);
+        resetFingerprintKeyForTests();
+        assert.equal(revalidateSessionUser(session), false);
       });
 
       it('is replaced when it is too short', function () {
