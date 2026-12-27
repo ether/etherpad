@@ -130,4 +130,27 @@ describe(__filename, function () {
     const results = await Promise.all(Array.from({length: 20}, () => limiter.attempt('6.6.6.6')));
     assert.equal(results.filter((r) => r === 0).length, 3);
   });
+  it('puts malformed IPs in one bucket instead of storing them', async function () {
+    assert.equal(limiter.ipKey('x'.repeat(5000)), 'unknown');
+    assert.equal(limiter.ipKey('1.2.3.4, 5.6.7.8'), 'unknown');
+    assert.equal(limiter.ipKey('1.2.3.4'), '1.2.3.4');
+  });
+
+  it('does not give back a point after the window has ended', async function () {
+    settings.loginFailureRateLimiting = {windowMs: 1000, maxPerIp: 1, maxPerAccount: 0};
+    assert.equal(await limiter.attempt('3.3.3.3', 'slow'), 0);
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    // A slow login that started in the old window finishes in the new one.
+    await limiter.recordSuccess('3.3.3.3', 'slow');
+    await fail('3.3.3.3');
+    assert.ok(await limiter.attempt('3.3.3.3') > 0);
+  });
+
+  it('counts the API key separately from logins', async function () {
+    settings.loginFailureRateLimiting = {windowMs: 60000, maxPerIp: 1, maxPerAccount: 0};
+    await fail('2.2.2.2', 'user');
+    assert.ok(await limiter.attempt('2.2.2.2', 'user') > 0);
+    assert.equal(await limiter.attempt('2.2.2.2', null, 'apikey'), 0);
+    assert.ok(await limiter.attempt('2.2.2.2', null, 'apikey') > 0);
+  });
 });

@@ -202,12 +202,14 @@ exports.handle = async function (apiVersion: string, functionName: string, field
     const keySupplied = [fields.apikey, req.headers.apikey].some((v) => v != null && v !== '');
     if (keySupplied) {
       const ip = (req as any).ip;
-      const retryAfter = await loginFailureLimiter.attempt(ip);
+      const retryAfter = await loginFailureLimiter.attempt(ip, null, 'apikey');
       if (retryAfter > 0) {
         if (typeof res?.setHeader === 'function') res.setHeader('Retry-After', String(retryAfter));
         throw new createHTTPError.TooManyRequests('too many failed attempts');
       }
-      if (isKey(fields.apikey) || isKey(req.headers.apikey)) await loginFailureLimiter.recordSuccess(ip);
+      if (isKey(fields.apikey) || isKey(req.headers.apikey)) {
+        await loginFailureLimiter.recordSuccess(ip, null, 'apikey');
+      }
     }
     // The OpenAPI documents also announce an `apikey` header. Check it on its own: a proxy may use
     // that header, or `authorization`, for credentials of its own.

@@ -570,7 +570,11 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     httpLogger.error('authenticate hook failed to add user settings to session');
     return res.status(500).send('Internal Server Error');
   }
-  if (httpBasicAuth) await loginFailureLimiter.recordSuccess(req.ip, ctx.username);
+  if (httpBasicAuth) {
+    // Only clear the account's failures if that is the account that logged in.
+    const same = req.session.user.username === ctx.username;
+    await loginFailureLimiter.recordSuccess(req.ip, same ? ctx.username : null);
+  }
   // Session fixation defense (GHSA-73h9-c5xp-gfg4): rotate the session id
   // whenever authentication changed the principal — an anonymous session
   // becoming authenticated, OR an authenticated session changing identity or

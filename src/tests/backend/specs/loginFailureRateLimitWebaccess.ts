@@ -128,6 +128,27 @@ describe(__filename, function () {
     await new Promise((resolve) => setTimeout(resolve, 1300));
     await agent.get('/').auth('user', 'user-password').expect(200);
   });
+  it('a login as someone else does not clear the account named in the header', async function () {
+    settings.loginFailureRateLimiting = {windowMs: 900000, maxPerIp: 0, maxPerAccount: 3};
+    await agent.get('/').auth('user', 'wrong-password').expect(401);
+    await agent.get('/').auth('user', 'wrong-password').expect(401);
+    // An authenticate plugin that logs everyone in as 'guest', whatever the
+    // Basic credentials say. This request uses the third point for 'user'.
+    plugins.hooks.authenticate = [{
+      hook_fn: (hookName: string, ctx: any) => {
+        ctx.req.session.user = {username: 'guest'};
+        return [true];
+      },
+      hook_fn_name: 'fake_plugin/authenticate',
+      hook_name: 'authenticate',
+      part: {plugin: 'fake_plugin'},
+    }];
+    await agent.get('/').auth('user', 'anything').expect(200);
+    plugins.hooks.authenticate = [];
+    // 'user' still has its failures counted, so it is now refused.
+    assert.equal((await agent.get('/').auth('user', 'user-password')).status, 429);
+  });
+
   describe('with an authenticate plugin that checks the password itself', function () {
     beforeEach(function () {
       // Like ep_hash_auth or an LDAP plugin: the user record has no plain

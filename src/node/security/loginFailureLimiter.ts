@@ -23,6 +23,7 @@
  */
 
 import crypto from 'node:crypto';
+import net from 'node:net';
 import {RateLimiterMemory, RateLimiterRes} from 'rate-limiter-flexible';
 import log4js from 'log4js';
 import settings from '../utils/Settings';
@@ -51,14 +52,15 @@ export const accountKey = (username: string): string =>
 
 /**
  * Key for the per-IP counter. An IPv6 client is keyed on its /56 so it cannot
- * get a fresh budget per address. A missing IP shares one bucket.
+ * get a fresh budget per address. A missing or malformed IP (for example an
+ * arbitrary X-Forwarded-For value with trustProxy on) shares one bucket.
  */
 export const ipKey = (ip: unknown): string => {
-  if (typeof ip !== 'string' || ip === '') return 'unknown';
+  if (typeof ip !== 'string' || net.isIP(ip) === 0) return 'unknown';
   try {
     return ipKeyGenerator(ip);
   } catch (err) {
-    return ip;
+    return 'unknown';
   }
 };
 
@@ -73,7 +75,7 @@ const usernameKey = (username: unknown): string | null => {
 };
 
 type Limiter = {limiter: RateLimiterMemory, points: number};
-type Limiters = {ip?: Limiter, account?: Limiter};
+type Limiters = {ip?: Limiter, apiIp?: Limiter, account?: Limiter};
 let cached: {signature: string, limiters: Limiters} | null = null;
 
 const getLimiters = (): Limiters => {
@@ -93,6 +95,9 @@ const getLimiters = (): Limiters => {
   };
   const limiters: Limiters = {
     ip: build(num(cfg.maxPerIp, DEFAULT_MAX_PER_IP), 'loginFailureIp'),
+    // The HTTP API key has its own per-IP counter, so failed web logins from
+    // an IP do not stop API calls from it, and the other way round.
+    apiIp: build(num(cfg.maxPerIp, DEFAULT_MAX_PER_IP), 'loginFailureApiIp'),
     account: build(num(cfg.maxPerAccount, DEFAULT_MAX_PER_ACCOUNT), 'loginFailureAccount'),
   };
   cached = {signature, limiters};
@@ -104,14 +109,19 @@ const getLimiters = (): Limiters => {
  */
 export const reset = () => { cached = null; };
 
+export type Scope = 'login' | 'apikey';
+
 /**
  * Call before checking submitted credentials. Takes one point from the
  * client IP's counter and (when a username is given) from the account's
  * counter. Returns 0 when the attempt may go ahead, or the number of seconds
  * to send as Retry-After when it must be refused with 429.
  */
-export const attempt = async (ip: unknown, username?: unknown): Promise<number> => {
-  const {ip: ipLimiter, account: accountLimiter} = getLimiters();
+export const attempt = async (ip: unknown, username?: unknown,
+                              scope: Scope = 'login'): Promise<number> => {
+  const limiters = getLimiters();
+  const ipLimiter = scope === 'apikey' ? limiters.apiIp : limiters.ip;
+  const accountLimiter = scope === 'apikey' ? undefined : limiters.account;
   const targets: Array<[Limiter, string, string]> = [];
   if (ipLimiter != null) targets.push([ipLimiter, ipKey(ip), 'IP address']);
   const aKey = usernameKey(username);
@@ -131,6 +141,9 @@ export const attempt = async (ip: unknown, username?: unknown): Promise<number> 
                     `from IP ${anonymizeIp(typeof ip === 'string' ? ip : '', settings.ipLogging)} ` +
                     `for ${Math.ceil(res.msBeforeNext / 1000)} s`);
       }
+      // Stop here: a refused request must not create entries in the other
+      // counter (an attacker could otherwise fill memory with new usernames).
+      break;
     }
   }
   if (retryAfterMs === 0) return 0;
@@ -143,13 +156,23 @@ export const attempt = async (ip: unknown, username?: unknown): Promise<number> 
 
 /**
  * Call after a successful login that was started with attempt(). Gives back
- * the point the attempt took from the IP counter and clears the account's
- * counter. Earlier failures from the IP stay counted.
+ * the point the attempt took from the IP counter and, when given the username
+ * that was actually authenticated, clears that account's counter. Earlier
+ * failures from the IP stay counted.
  */
-export const recordSuccess = async (ip: unknown, username?: unknown): Promise<void> => {
-  const {ip: ipLimiter, account: accountLimiter} = getLimiters();
+export const recordSuccess = async (ip: unknown, username?: unknown,
+                                    scope: Scope = 'login'): Promise<void> => {
+  const limiters = getLimiters();
+  const ipLimiter = scope === 'apikey' ? limiters.apiIp : limiters.ip;
+  const accountLimiter = scope === 'apikey' ? undefined : limiters.account;
   try {
-    if (ipLimiter != null) await ipLimiter.limiter.reward(ipKey(ip), 1);
+    if (ipLimiter != null) {
+      // Only give back a point that is still counted: rewarding a key whose
+      // window has ended would start the next window with extra budget.
+      const key = ipKey(ip);
+      const res = await ipLimiter.limiter.get(key);
+      if (res != null && res.consumedPoints > 0) await ipLimiter.limiter.reward(key, 1);
+    }
     const aKey = usernameKey(username);
     if (accountLimiter != null && aKey != null) await accountLimiter.limiter.delete(aKey);
   } catch (err) {
