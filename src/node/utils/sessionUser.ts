@@ -112,14 +112,36 @@ const loadFingerprintKey = (): Buffer => {
 };
 
 /** Forgets the loaded key so the next use reads the file again. For tests only. */
-export const resetFingerprintKeyForTests = (): void => { fingerprintKey = null; };
+export const resetFingerprintKeyForTests = (): void => {
+  fingerprintKey = null;
+  passwordDigests.clear();
+};
+
+// scrypt of each configured password, keyed by the password itself. Only passwords from
+// settings.users are ever passed in (never what a client sends), so the map holds at most one entry
+// per account and the scrypt cost is paid once per account and process, not per request. It lives
+// in memory only, next to settings.users, which holds the same passwords in clear.
+const PASSWORD_DIGEST_CACHE_MAX = 1000;
+const passwordDigests = new Map<string, Buffer>();
 
 // UTF-16LE keeps every code unit as it is, like the login's password comparison in webaccess.ts:
 // UTF-8 would turn a lone surrogate into U+FFFD, so changing a password from "\ud800" to "\ufffd"
 // would not change the fingerprint.
+const passwordDigest = (secret: string): Buffer => {
+  const cached = passwordDigests.get(secret);
+  if (cached != null) return cached;
+  const digest = crypto.scryptSync(Buffer.from(secret, 'utf16le'), loadFingerprintKey(), 32);
+  if (passwordDigests.size >= PASSWORD_DIGEST_CACHE_MAX) passwordDigests.clear();
+  passwordDigests.set(secret, digest);
+  return digest;
+};
+
+// HMAC, keyed by the file key, over the user name and the scrypt digest of the password.
 const fingerprintOf = (username: string, secret: string): string => {
   const mac = crypto.createHmac('sha256', loadFingerprintKey())
-      .update(Buffer.from(`${username}\u0000${secret}`, 'utf16le')).digest('base64');
+      .update(Buffer.from(`${username}\u0000`, 'utf16le'))
+      .update(passwordDigest(secret))
+      .digest('base64');
   return `${FINGERPRINT_VERSION}:${mac}`;
 };
 
