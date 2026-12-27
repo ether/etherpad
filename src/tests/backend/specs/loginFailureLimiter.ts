@@ -53,13 +53,15 @@ describe(__filename, function () {
     assert.equal(await limiter.attempt('3.3.3.3', 'alice'), 0);
   });
 
-  it('treats case and Unicode variants of a username as one account', async function () {
+  it('keeps case variants of a username apart', async function () {
     settings.loginFailureRateLimiting = {windowMs: 60000, maxPerIp: 0, maxPerAccount: 2};
     await fail('1.1.1.1', 'Admin');
-    await fail('1.1.1.1', 'ADMIN');
-    assert.ok(await limiter.attempt('1.1.1.1', 'admin') > 0);
-    // U+FF41 FULLWIDTH LATIN SMALL LETTER A normalises to 'a' under NFKC.
-    assert.ok(await limiter.attempt('1.1.1.1', '\uff41dmin') > 0);
+    await fail('1.1.1.1', 'Admin');
+    assert.ok(await limiter.attempt('1.1.1.1', 'Admin') > 0);
+    // 'admin' is a different account: logging in to it must not clear 'Admin'.
+    assert.equal(await limiter.attempt('1.1.1.1', 'admin'), 0);
+    await limiter.recordSuccess('1.1.1.1', 'admin');
+    assert.ok(await limiter.attempt('1.1.1.1', 'Admin') > 0);
   });
 
   it('a successful login does not wipe earlier failures from the IP', async function () {
@@ -101,7 +103,7 @@ describe(__filename, function () {
 
   it('hashes usernames to fixed-length keys', function () {
     assert.match(limiter.accountKey('a'.repeat(10000)), /^[0-9a-f]{64}$/);
-    assert.equal(limiter.accountKey('user'), limiter.accountKey('User'));
+    assert.notEqual(limiter.accountKey('user'), limiter.accountKey('User'));
     assert.notEqual(limiter.accountKey('user'), limiter.accountKey('users'));
   });
 

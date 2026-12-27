@@ -224,9 +224,6 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
                             admin: boolean;
                         }
                     }
-                    // Own-property lookup plus a constant-time compare that
-                    // fails closed when the account has no usable string
-                    // password (missing, null, or an ep_hash_auth `hash`).
                     // Refuse once this IP or account has too many failed
                     // logins, before the credentials are checked.
                     const retryAfter = await loginFailureLimiter.attempt(req.ip, login);
@@ -237,6 +234,9 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
                         res.end(JSON.stringify({error: "Too many failed login attempts"}));
                         break;
                     }
+                    // Own-property lookup plus a constant-time compare that
+                    // fails closed when the account has no usable string
+                    // password (missing, null, or an ep_hash_auth `hash`).
                     const account = verifyInteractiveLogin(users, login, password);
                     if (!account) {
                         // Apply the failure delay and stop here (explicit break)

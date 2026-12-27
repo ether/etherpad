@@ -43,12 +43,12 @@ const MAX_WINDOW_MS = 2147483647;
 
 /**
  * Fixed-length key for the per-account counter. Usernames are unbounded, so
- * the raw value is not stored. Case and Unicode variants of a name share one
- * counter, since some authentication backends treat them as the same account.
+ * the raw value is not stored. The name is used exactly as given: the built-in
+ * logins treat 'Admin' and 'admin' as different accounts, and a login to one
+ * must not clear the other's failures.
  */
 export const accountKey = (username: string): string =>
-    crypto.createHash('sha256')
-        .update(String(username).normalize('NFKC').toLowerCase(), 'utf8').digest('hex');
+    crypto.createHash('sha256').update(String(username), 'utf8').digest('hex');
 
 /**
  * Key for the per-IP counter. An IPv6 client is keyed on its /56 so it cannot
