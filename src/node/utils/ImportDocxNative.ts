@@ -7,27 +7,24 @@ import path from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {DEFAULT_DOCX_LIMITS} from './ImportDocxLimits';
 
-// mammoth strips paragraph alignment (<w:jc>) when it converts a docx to
-// HTML; it has no equivalent style-mapping for justification. To keep
-// alignment through the round-trip we walk the docx's main document part
-// directly, pull the `w:val` from each `<w:p>`'s `<w:jc>`, and inject a
-// matching `style="text-align:..."` onto the corresponding block element
-// in mammoth's output. Match is by document order: the Nth `<p>` /
-// `<h1>...<h6>` in mammoth's output corresponds to the Nth `<w:p>` in
-// the docx.
-const JC_RE = /<w:jc\s+w:val=["']([^"']+)["']/;
+// mammoth reads the alignment of a paragraph (<w:jc>) but leaves it out of
+// the HTML; it has no equivalent style-mapping for justification. To keep
+// alignment through the round-trip, every aligned paragraph of the parsed
+// document gets a bookmark in front of its content. mammoth writes that
+// bookmark as an empty `<a id="...">` right after the opening tag of the
+// paragraph, where it is replaced with a matching `style="text-align:..."`.
+const ALIGN_MARK = 'ep-align-';
+const ALIGN_MARK_RE = /(?:<(p|h[1-6])>)?<a id="ep-align-(center|right|justify)"><\/a>/g;
 // Word's `w:jc` accepts more values than CSS text-align; map the ones
-// we want to surface and skip the rest.
-const JC_TO_CSS: Record<string, string> = {
-  left: 'left',
-  start: 'left',
-  center: 'center',
-  right: 'right',
-  end: 'right',
-  both: 'justify',
-  justify: 'justify',
-  distribute: 'justify',
-};
+// we want to surface and skip the rest. Left is the CSS default.
+const JC_TO_CSS = new Map([
+  ['center', 'center'],
+  ['right', 'right'],
+  ['end', 'right'],
+  ['both', 'justify'],
+  ['justify', 'justify'],
+  ['distribute', 'justify'],
+]);
 
 /**
  * Raised when a docx exceeds one of the import limits (uncompressed size,
@@ -470,55 +467,35 @@ const countParagraphs = (xml: string): number => {
 };
 
 /**
- * Alignment of every paragraph of the document part, in document order.
- *
- * Also linear: each search starts where the previous one ended, so a
- * document with many `<w:p` openers costs one pass over the input instead of
- * a rescan per opener. The walk stops at an opener that is never closed -
- * the paragraph count above has already bounded such a document.
- *
- * The count runs first and unconditionally, so the paragraph cap is applied
- * to every document, including one without any `w:jc` alignment.
+ * Applies the paragraph cap to the main document part of an already checked
+ * package.
  */
-const collectAlignments = (xml: string): Array<string|null> => {
-  countParagraphs(xml);
-  const aligns: Array<string|null> = [];
-  let pos = 0;
-  for (;;) {
-    const open = xml.indexOf('<w:p', pos);
-    if (open < 0) break;
-    const afterOpen = open + 4;
-    if (afterOpen < xml.length && isNameChar(xml[afterOpen])) {
-      pos = afterOpen;
-      continue;
-    }
-    const tagEnd = xml.indexOf('>', afterOpen);
-    if (tagEnd < 0) break;
-    const close = xml.indexOf('</w:p>', tagEnd + 1);
-    if (close < 0) break;
-    const jcMatch = JC_RE.exec(xml.slice(tagEnd + 1, close));
-    const css = jcMatch ? JC_TO_CSS[jcMatch[1].toLowerCase()] : null;
-    aligns.push(css || null);
-    pos = close + '</w:p>'.length;
+const checkParagraphCount = async (zip: any, mainPart: string): Promise<void> => {
+  try {
+    const file = zip.file(mainPart);
+    if (file) countParagraphs(await file.async('text'));
+  } catch (err: any) {
+    // A limit that was hit is a refusal. Anything else is left for mammoth,
+    // which reads the same part.
+    if (err instanceof DocxLimitError) throw err;
   }
-  return aligns;
 };
 
 /**
- * Alignment map of the main document part of an already checked package.
+ * Puts a bookmark that names the alignment in front of the content of every
+ * aligned paragraph of the document body, tables included. The bodies of the
+ * notes are not children of the document and keep the default alignment.
  */
-const extractAlignmentMap = async (zip: any, mainPart: string): Promise<Array<string|null>> => {
-  try {
-    const file = zip.file(mainPart);
-    if (!file) return [];
-    const xml: string = await file.async('text');
-    return collectAlignments(xml);
-  } catch (err: any) {
-    // A limit that was hit is a refusal, not a best-effort fallback.
-    if (err instanceof DocxLimitError) throw err;
-    // Best-effort — if the docx structure is anything other than a
-    // standard document part, fall back to no alignment.
-    return [];
+const markAlignments = (document: any): void => {
+  const stack: any[] = [document];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node == null || !Array.isArray(node.children)) continue;
+    // Pushed before the bookmark is added, so it is not walked itself.
+    for (const child of node.children) stack.push(child);
+    if (node.type !== 'paragraph') continue;
+    const align = JC_TO_CSS.get(String(node.alignment).toLowerCase());
+    if (align) node.children.unshift({type: 'bookmarkStart', name: `${ALIGN_MARK}${align}`});
   }
 };
 
@@ -603,20 +580,11 @@ const inspectParsedDocument = (document: any): void => {
   }
 };
 
-const applyAlignmentToHtml = (html: string, aligns: Array<string|null>): string => {
-  if (aligns.length === 0 || !aligns.some((a) => a && a !== 'left')) return html;
-  let i = 0;
-  return html.replace(/<(p|h[1-6])(\b[^>]*)>/gi, (whole: string, tag: string, attrs: string) => {
-    const align = aligns[i++];
-    if (!align || align === 'left') return whole;
-    if (/\bstyle\s*=/.test(attrs)) {
-      return `<${tag}${attrs.replace(
-          /\bstyle\s*=\s*(['"])([^'"]*)\1/i,
-          (_full: string, q: string, val: string) => `style=${q}${val}; text-align:${align}${q}`)}>`;
-    }
-    return `<${tag}${attrs} style="text-align:${align}">`;
-  });
-};
+// Turns the bookmarks of markAlignments() into styles. Only `<p>` and headings
+// get one; from any other element, such as `<li>`, the bookmark is just removed.
+const applyAlignmentToHtml = (html: string): string => html.replace(ALIGN_MARK_RE,
+    (_whole: string, tag: string|undefined, align: string) =>
+      tag ? `<${tag} style="text-align:${align}">` : '');
 
 // Tags whose start ends a line of the pad: `<br>` breaks the current line and
 // the rest are block elements the content collector starts a new line for.
@@ -693,11 +661,11 @@ const countHtmlLinesAndChars = (html: string, charLimit: number,
  */
 export const convertDocxBuffer = async (buffer: Buffer,
     limits: DocxConversionLimits): Promise<string> => {
-  // Bound what mammoth and the alignment walk are about to inflate. Runs
+  // Bound what mammoth and the paragraph count are about to inflate. Runs
   // first, before any full inflate of the package. The loaded package is kept
-  // for the alignment walk, so it is read once.
+  // for the paragraph count, so it is read once.
   const {zip, mainPart} = await loadCheckedPackage(buffer, limits);
-  const aligns = await extractAlignmentMap(zip, mainPart);
+  await checkParagraphCount(zip, mainPart);
   const totalLimit = limits.totalSize;
   const textLimit = limits.textLength;
   // Every reference to an image converts it again, so the bytes read are
@@ -723,6 +691,7 @@ export const convertDocxBuffer = async (buffer: Buffer,
       includeEmbeddedStyleMap: false,
       transformDocument: (parsed: any) => {
         inspectParsedDocument(parsed);
+        markAlignments(parsed);
         return parsed;
       },
       convertImage: mammoth.images.imgElement(async (image: any) => {
@@ -769,7 +738,7 @@ export const convertDocxBuffer = async (buffer: Buffer,
     throw new DocxLimitError(
         `docx produces ${counts.lines} lines, limit is ${MAX_DOCX_PARAGRAPHS}`);
   }
-  html = applyAlignmentToHtml(html, aligns);
+  html = applyAlignmentToHtml(html);
   return html;
 };
 

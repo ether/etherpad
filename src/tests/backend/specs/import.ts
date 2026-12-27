@@ -6,6 +6,7 @@ import os from 'os';
 import {promises as fs} from 'fs';
 
 const assert = require('assert').strict;
+const JSZip = require('jszip');
 const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
 import settings from '../../../node/utils/Settings';
@@ -72,6 +73,43 @@ describe(__filename, function () {
       // (we skip "left" because it's the CSS default).
       assert.match(html, /<p>Left paragraph<\/p>/);
     });
+
+    it('keeps the alignment on its own paragraph next to blank lines, lists and tables',
+        async function () {
+          const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+          const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+          const relationship = (type: string, target: string) => '<Relationships ' +
+              'xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+              `<Relationship Id="r1" Type="${office}/${type}" Target="${target}"/></Relationships>`;
+          const p = (text: string, props = '') =>
+            `<w:p><w:pPr>${props}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+          const item = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+          const center = '<w:jc w:val="center"/>';
+          const zip = new JSZip();
+          zip.file('_rels/.rels', relationship('officeDocument', 'word/document.xml'));
+          zip.file('word/_rels/document.xml.rels', relationship('numbering', 'numbering.xml'));
+          zip.file('word/numbering.xml', `<w:numbering xmlns:w="${w}">` +
+              '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/>' +
+              '</w:lvl></w:abstractNum>' +
+              '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>');
+          zip.file('word/document.xml', `<w:document xmlns:w="${w}"><w:body>${[
+            p('Title', center),
+            '<w:p/>', // a blank line, as python-docx writes it
+            p('Dear all'),
+            p('one', item),
+            p('two', item + center),
+            p('Between'),
+            `<w:tbl><w:tr><w:tc>${p('cell', center)}</w:tc></w:tr></w:tbl>`,
+            p('Signature', '<w:jc w:val="right"/>'),
+            p('End'),
+          ].join('')}</w:body></w:document>`);
+          const html = await docxBufferToHtml(await zip.generateAsync({type: 'nodebuffer'}));
+          assert.equal(html,
+              '<p style="text-align:center">Title</p><p></p><p>Dear all</p>' +
+              '<ul><li>one</li><li>two</li></ul><p>Between</p>' +
+              '<table><tr><td><p style="text-align:center">cell</p></td></tr></table>' +
+              '<p style="text-align:right">Signature</p><p>End</p>');
+        });
   });
 
   describe('end-to-end DOCX import (#7538)', function () {
