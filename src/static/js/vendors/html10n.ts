@@ -730,7 +730,11 @@ export class Html10n {
     let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((\s*([a-zA-Z]+)\: ?([ a-zA-Z{}]+),?)+)*\s*\]\}/ //.exec('{[ plural(n) other: are {{n}}, one: is ]}')
       , match
 
-    while(match = regex.exec(str)) {
+    // Where the next search starts. Advanced past unknown macros so they are
+    // left in the string instead of matching forever.
+    let start = 0
+
+    while(match = regex.exec(start > 0 ? str.substring(start) : str)) {
       // a macro has been found
       // Note: at the moment, only one parameter is supported
       let macroName = match[1]
@@ -738,7 +742,12 @@ export class Html10n {
         , optv = match[3]
         , opts: {[key:string]:any} = {}
 
-      if (!(this.macros.has(macroName))) continue
+      if (!(this.macros.has(macroName))) {
+        // Unknown macro: keep it as-is and look for the next one after it.
+        start += match.index + match[0].length
+        continue
+      }
+      const index = match.index + start
 
       if(optv) {
         optv.match(/(?=\s*)([a-zA-Z]+)\: ?([ a-zA-Z{}]+)(?=,?)/g)!.forEach(function(arg) {
@@ -757,7 +766,7 @@ export class Html10n {
 
       // there's no macro parser: it has to be defined in html10n.macros
       let macro = this.macros.get(macroName)!
-      str = str.substring(0, match.index) + macro(key, param, opts) + str.substring(match.index+match[0].length)
+      str = str.substring(0, index) + macro(key, param, opts) + str.substring(index+match[0].length)
     }
 
     return str
