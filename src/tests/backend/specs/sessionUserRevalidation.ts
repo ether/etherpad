@@ -379,6 +379,13 @@ describe(__filename, function () {
       assert.equal(revalidateSessionUser(session), false);
     });
 
+    it('tells apart passwords that differ only in a lone surrogate', function () {
+      settings.users.surrogate = {password: '\ud800'};
+      const session: any = {user: build('surrogate')};
+      settings.users.surrogate.password = '\ufffd';
+      assert.equal(revalidateSessionUser(session), false);
+    });
+
     it('ignores prototype keys and session-owned keys in the account entry', function () {
       settings.users.mallory = JSON.parse(
           '{"password":"pw","__proto__":{"is_admin":true},"fromSettingsUsers":false,' +

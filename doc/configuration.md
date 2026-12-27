@@ -247,8 +247,8 @@ affected by what is described here.
   session kept the rights it had at login until it expired.
 * **The key file.** Sessions from the built-in login store a keyed hash of the
   password (never the password itself). The key is kept in
-  `var/session-credential.key`, not in the database. Deleting that file makes every
-  built-in login session log in again. If Etherpad cannot read or create the file,
+  `var/session-credential.key`, not in the database. Deleting that file and
+  restarting Etherpad makes every built-in login session log in again. If Etherpad cannot read or create the file,
   it logs a warning and uses a temporary key, so those sessions have to log in
   again after each restart. In Docker, keep `var/` on a volume so the key survives
   a new container.

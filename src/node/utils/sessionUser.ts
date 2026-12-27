@@ -114,9 +114,12 @@ const loadFingerprintKey = (): Buffer => {
 /** Forgets the loaded key so the next use reads the file again. For tests only. */
 export const resetFingerprintKeyForTests = (): void => { fingerprintKey = null; };
 
+// UTF-16LE keeps every code unit as it is, like the login's password comparison in webaccess.ts:
+// UTF-8 would turn a lone surrogate into U+FFFD, so changing a password from "\ud800" to "\ufffd"
+// would not change the fingerprint.
 const fingerprintOf = (username: string, secret: string): string => {
   const mac = crypto.createHmac('sha256', loadFingerprintKey())
-      .update(`${username}\u0000${secret}`, 'utf8').digest('base64');
+      .update(Buffer.from(`${username}\u0000${secret}`, 'utf16le')).digest('base64');
   return `${FINGERPRINT_VERSION}:${mac}`;
 };
 
