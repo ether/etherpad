@@ -37,6 +37,7 @@ import settings, {
   sofficeAvailable
 } from '../utils/Settings';
 import {anonymizeIp} from '../utils/anonymizeIp';
+import {revalidateSessionUser} from '../utils/sessionUser';
 import {isAcceptingConnections} from '../updater/SessionDrainer';
 import {SYSTEM_AUTHOR_ID, isSystemAuthor} from '../utils/SystemAuthor';
 import {checkOnOpen as checkPadRetentionOnOpen} from '../utils/PadRetention';
@@ -165,6 +166,17 @@ const disconnectFromPad = (socket:any, padId:string) => {
   socket.disconnect(true);
 };
 
+// Re-checks the socket's session user against the live settings.users (see utils/sessionUser.ts)
+// when authentication is required, whether or not requireAuthorization is set. Returns false when
+// the account was removed or its password changed, or when it became read-only while `readonly` (the
+// mode the socket acts in) is false.
+const sessionUserStillAllowed = (socket:any, readonly:boolean):boolean => {
+  if (!settings.requireAuthentication || !ambientCredentialsTrusted(socket)) return true;
+  const credSession:any = credentialRequest(socket).session;
+  if (!revalidateSessionUser(credSession)) return false;
+  return readonly || !credSession?.user?.readOnly;
+};
+
 // Re-checks the pad of every joined socket whose committed-pad check is older than
 // exports.authzSweepIntervalMs, so that a socket sending no messages also loses access. Bounded work:
 // at most exports.maxSweepSockets sockets per round, oldest check first, one re-check at a time.
@@ -204,6 +216,10 @@ exports.sweepPadAuthorizations = async () => {
     const padId = thisSession.padId;
     const auth = thisSession.auth;
     const requestedPadId = auth?.padID ?? padId;
+    if (!sessionUserStillAllowed(s, !!thisSession.readonly)) {
+      disconnectFromPad(s, padId);
+      continue;
+    }
     // force: the sweep applies its own interval above, and the per-message interval must not hide
     // the re-check from it.
     const level = await recheckPadAuthorization(s, thisSession, padId, true, requestedPadId);
@@ -251,6 +267,10 @@ exports.recheckPadAccess = async (padIdFilter:(padId:string, auth:{padID:string,
     const padId = thisSession.padId;
     const auth = thisSession.auth;
     if (!padIdFilter(padId, auth)) continue;
+    if (!sessionUserStillAllowed(s, !!thisSession.readonly)) {
+      disconnectFromPad(s, padId);
+      continue;
+    }
     try {
       const {session: {user} = {}} = credentialRequest(s);
       const {accessStatus} = await securityManager.checkAccess(auth.padID, auth.sessionID,
@@ -813,6 +833,19 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
       pending ? pending.readOnlyPadId : thisSession.readOnlyPadId;
   let messageReadonly: boolean = pending ? pending.readonly : thisSession.readonly;
 
+  // The socket's copy of the session was loaded at the handshake: a removed account or a changed
+  // password must not keep using an open socket, and an account that became read-only must not keep
+  // editing. A join decides read-only itself below (userCanModify reads the refreshed flag).
+  if (!sessionUserStillAllowed(socket, pending ? true : messageReadonly)) {
+    if (thisSession.padId != null && thisSession.padId === messagePadId) {
+      disconnectFromPad(socket, messagePadId);
+    } else {
+      if (pending) clearAuthzCheck(thisSession);
+      socket.emit('message', {accessStatus: 'deny'});
+      socket.disconnect(true);
+    }
+    throw new Error('access denied');
+  }
   const {session: {user} = {}} = credentialRequest(socket);
   // Re-check this socket's grant for the pad before the access check below, so that a grant the
   // authorize hook would now refuse is not acted on by a socket that is already open. A join does not

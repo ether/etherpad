@@ -163,6 +163,31 @@ describe(__filename, function () {
       assert.equal(data[`pad:${padId}`].chatHead, 0);
     });
 
+    // A pad record written by hand (or left half-cleaned) can carry a
+    // savedRevisions value that is not an array, or one with null holes. The
+    // rev-bound export must not blow up on it: GET .../export/etherpad used to
+    // answer 200 and now would 500 if the filter dereferenced those entries.
+    it('does not throw when stored savedRevisions is corrupt', async function () {
+      const pad = await padManager.getPad(padId);
+      await addRevs(pad, 3);
+      const cases: Array<[any, any[]]> = [
+        [null, []],
+        [[null, {revNum: 1}], [{revNum: 1}]],
+        ['nope', []],
+      ];
+      for (const [broken, expected] of cases) {
+        // Write the corrupt value straight into storage and drop the cached
+        // Pad instance so getPad() re-reads (and thus re-loads) the record.
+        await pad.db.set(`pad:${padId}`, {...pad.toJSON(), savedRevisions: broken});
+        padManager.unloadPad(padId);
+        const data = await exportEtherpad.getPadRaw(padId, null, 2);
+        assert.equal(data[`pad:${padId}`].head, 2);
+        // The usable entries survive; the corrupt ones are skipped rather than
+        // taking the whole export down.
+        assert.deepEqual(data[`pad:${padId}`].savedRevisions, expected);
+      }
+    });
+
     it('treats a revNum above head as equivalent to full history', async function () {
       const pad = await padManager.getPad(padId);
       await addRevs(pad, 3);

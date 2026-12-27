@@ -227,6 +227,8 @@
     "diskSpaceMinMB": 500,
     "requireSignature": false,
     "trustedKeysPath": null,
+    // Allowed-signers file for SSH-signed release tags; null = the shipped one.
+    "allowedSignersPath": null,
     "maintenanceWindow": null
   },
 
@@ -845,6 +847,25 @@
 
     // maximum number of requests per IP to allow during the rate limit window
     "max": "${TOKEN_TRANSFER_MAX_REQ_PER_IP:60}"
+  },
+
+  /*
+   * Failed logins per window. Once a client IP or a username reaches its limit,
+   * logins are refused with HTTP 429 until the window ends. Successful logins
+   * and requests without credentials do not count. Anyone who knows a username
+   * can keep that account from logging in this way; set maxPerAccount to 0 to
+   * turn that limit off. Behind a reverse proxy, set trustProxy (see above) or
+   * all clients share the proxy's IP. See doc/configuration.md.
+   */
+  "loginFailureRateLimiting": {
+    // duration of the window (milliseconds)
+    "windowMs": "${LOGIN_FAILURE_RATE_LIMIT_WINDOW:900000}",
+
+    // failed logins allowed per client IP per window (0 = no per-IP limit)
+    "maxPerIp": "${LOGIN_FAILURE_MAX_PER_IP:100}",
+
+    // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+    "maxPerAccount": "${LOGIN_FAILURE_MAX_PER_ACCOUNT:50}"
   },
 
   /*

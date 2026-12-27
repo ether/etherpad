@@ -75,6 +75,45 @@ not share it.
 A connection that uses up both is sent `{disconnect: 'rateLimited'}` and has
 to reconnect.
 
+## Login failure rate limiting
+
+Failed logins already wait one second before the answer, but a client that
+opens many connections at once gets one guess per connection.
+`loginFailureRateLimiting` limits the number of failed logins per window:
+
+```json
+"loginFailureRateLimiting": {
+  // duration of the window (milliseconds)
+  "windowMs": 900000,
+  // failed logins allowed per client IP per window (0 = no per-IP limit)
+  "maxPerIp": 100,
+  // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+  "maxPerAccount": 50
+}
+```
+
+Once either limit is reached, logins from that IP, or for that username, are
+answered with HTTP 429 and a `Retry-After` header, without checking the
+password, until the window ends. Successful logins and requests without
+credentials do not count.
+
+This covers HTTP basic auth (pads with `requireAuthentication` and
+`/admin-auth/`, including passwords checked by an `authenticate` plugin), the
+built-in OIDC provider's login form and the HTTP API key. Plugins that read
+credentials from somewhere other than an `Authorization: Basic` header are not
+covered.
+
+Things to know:
+
+- Anyone who knows a username can keep that account from logging in by
+  failing its logins, from a single IP. Set `maxPerAccount` to `0` if that is a
+  bigger risk for you than password guessing.
+- The client IP is Express's `req.ip`. Behind a reverse proxy without
+  `trustProxy: true`, every client has the proxy's IP, so one client's failures
+  block everyone. With `trustProxy: true`, the proxy must overwrite
+  `X-Forwarded-For` rather than append to it, or clients can choose their IP.
+- IPv6 clients are counted per /56 network.
+
 ## Running under a subpath / ingress
 
 Etherpad can be served under a URL-path prefix (for example
@@ -228,6 +267,37 @@ and nothing else. In Docker, `SECURITY_CONTACT` sets a single contact.
   no newsletters, no marketing.
 * **Other people use it too.** Security researchers and scanners may use the
   address to report security issues to you.
+
+## Accounts in `users`
+
+The `users` object in `settings.json` lists the accounts that Etherpad's built-in
+HTTP basic authentication knows (`password`, `is_admin`, `readOnly`, `canCreate`;
+see the fully-commented template for the full list). Sessions created by an
+authentication plugin (one that registers the `authenticate` hook, such as
+`ep_openid_connect` or `ep_hash_auth`) are managed by that plugin and are not
+affected by what is described here, except that they end when no authentication
+plugin is installed any more. To switch authentication plugins from the admin
+page, install the new one before removing the old one.
+
+* **Account changes reach existing sessions.** Etherpad reads `settings.json` when
+  it starts and when an admin restarts it from the admin page. After that, every
+  request, including messages on open pad and admin connections, re-checks the
+  session against the current `users` entry. A changed password or a removed
+  account ends the session, and the user has to log in again. Changed flags
+  (`is_admin`, `readOnly`, ...) are applied to the session in place. Before, a
+  session kept the rights it had at login until it expired.
+* **The key file.** Sessions from the built-in login store a keyed hash of the
+  password (never the password itself). The key is kept in
+  `var/session-credential.key`, not in the database. Deleting that file and
+  restarting Etherpad makes every built-in login session log in again. A key file
+  shorter than 32 bytes is replaced with a new key. If Etherpad cannot read or create the file,
+  it logs a warning and uses a temporary key, so those sessions have to log in
+  again after each restart. In Docker, keep `var/` on a volume so the key survives
+  a new container.
+* **After upgrading**, sessions created by the built-in login of an older version
+  have to log in once more. A session from an older version is ended when no
+  authentication plugin is installed, when its user name is an account in `users`,
+  or when it has `is_admin` set. Other sessions are left to the plugins.
 
 ## Self-update, email, database, and metrics
 

@@ -361,6 +361,11 @@ export type SettingsType = {
     windowMs?: number,
     max: number,
   },
+  loginFailureRateLimiting: {
+    windowMs?: number,
+    maxPerIp?: number,
+    maxPerAccount?: number,
+  },
   commitRateLimiting: {
     duration: number,
     points: number,
@@ -397,6 +402,8 @@ export type SettingsType = {
     requireSignature: boolean,
     /** Override the OS keyring location (passed to git verify-tag via $GNUPGHOME). */
     trustedKeysPath: string | null,
+    /** Allowed-signers file for SSH-signed tags. Null = the file shipped in src/node/updater. */
+    allowedSignersPath: string | null,
     /**
      * Tier 4: nightly window during which the scheduler is allowed to fire.
      * Null = tier 4 disabled (canAutonomous is denied with reason
@@ -686,6 +693,7 @@ const settings: SettingsType = {
     diskSpaceMinMB: 500,
     requireSignature: false,
     trustedKeysPath: null,
+    allowedSignersPath: null,
     // Tier 4: night-window during which the scheduler may fire. Null disables tier 4 only.
     // Example: { start: "03:00", end: "05:00", tz: "local" } or tz: "utc".
     maintenanceWindow: null,
@@ -997,6 +1005,18 @@ const settings: SettingsType = {
     windowMs: 300000,
     // maximum number of requests per IP to allow during the rate limit window
     max: 60,
+  },
+  /*
+ * Failed logins per window, per client IP and per username. See
+ * settings.json.template and doc/configuration.md.
+ */
+  loginFailureRateLimiting: {
+    // duration of the window (milliseconds)
+    windowMs: 900000,
+    // failed logins allowed per client IP per window (0 = no per-IP limit)
+    maxPerIp: 100,
+    // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+    maxPerAccount: 50
   },
   /*
  * From Etherpad 1.9.0 onwards, commits from individual users are rate limited
@@ -1458,6 +1478,10 @@ export const reloadSettings = () => {
     // Same for securityContact: a removed contact must stop being served at
     // /.well-known/security.txt right away, not only on the next full start.
     settings.securityContact = DEFAULT_SECURITY_CONTACT;
+    // Same for users: storeSettings() merges objects into the current value, so an
+    // account removed from the files would otherwise survive the in-process
+    // restart (and keep logging in) until the next full start.
+    settings.users = {};
 
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);

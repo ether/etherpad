@@ -82,7 +82,7 @@ const unescape = (val: string) => {
   for await (const l of readline.createInterface({input: stream, crlfDelay: Infinity})) {
     if (l.substring(0, 27) === 'REPLACE INTO store VALUES (') {
       const pos = l.indexOf("', '");
-      const key = l.substring(28, pos - 28);
+      const key = l.substring(28, pos);
       let value = l.substring(pos + 3);
       value = value.substring(0, value.length - 2);
       console.log(`key: ${key} val: ${value}`);

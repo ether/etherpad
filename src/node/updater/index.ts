@@ -18,7 +18,7 @@ import {parseWindow} from './MaintenanceWindow';
 import {applyUpdate, ApplyPipelineDeps} from './applyPipeline';
 import {acquireLock, releaseLock} from './lock';
 import {gitWorkingTreeClean, runPreflight} from './preflight';
-import {verifyReleaseTag} from './trustedKeys';
+import {defaultAllowedSignersPath, fetchAndPinTargetTag, verifyPinnedTargetTag} from './trustedKeys';
 import {createDrainer} from './SessionDrainer';
 import {appendLine} from './updateLog';
 import {isValidTag} from './refSafety';
@@ -374,20 +374,28 @@ const buildSchedulerApplyDeps = (): ApplyPipelineDeps => ({
         c.on('close', () => resolve(out.trim().length > 0));
         c.on('error', () => resolve(false));
       }),
-      verifyTag: () => verifyReleaseTag({
+      // Fetch and pin the target tag first: it may not exist locally yet.
+      verifyTag: () => verifyPinnedTargetTag({
         tag,
         repoDir: settings.root,
         requireSignature: settings.updates.requireSignature,
         trustedKeysPath: settings.updates.trustedKeysPath,
+        allowedSignersPath: settings.updates.allowedSignersPath ||
+          defaultAllowedSignersPath(settings.root),
       }),
       readTargetEnginesNode: (tagName: string) => new Promise<string | null>((resolve) => {
+        // With a required signature the tag lives only in the private namespace
+        // verifyTag just filled, so read it from there.
+        const spec = settings.updates.requireSignature
+          ? `refs/etherpad-updater/tags/${tagName}:package.json`
+          : `${tagName}:package.json`;
         // Read the target tag's package.json *without* mutating the working
-        // tree: `git show <tag>:package.json` writes to stdout only. Treat
+        // tree: `git show <ref>:package.json` writes to stdout only. Treat
         // any failure (missing tag, missing file, malformed JSON, missing
         // engines.node) as "no constraint" — preflight already covers
         // missing-tag separately; we don't want to gate updates on a
         // package.json shape that older releases predate.
-        const c = spawn('git', ['show', `${tagName}:package.json`],
+        const c = spawn('git', ['show', spec],
                         {cwd: settings.root, stdio: ['ignore', 'pipe', 'ignore']});
         let out = '';
         c.stdout.on('data', (b) => { out += b.toString(); });
@@ -425,6 +433,18 @@ const buildSchedulerApplyDeps = (): ApplyPipelineDeps => ({
     targetTag,
     now: () => new Date(),
     exit: (code: number) => process.exit(code),
+    // Only when a signature is required: resolve the verified tag to the exact
+    // commit to check out. Otherwise keep the plain fetch + checkout steps.
+    ...(settings.updates.requireSignature ? {
+      resolveTarget: () => fetchAndPinTargetTag({
+        tag: targetTag,
+        repoDir: settings.root,
+        requireSignature: true,
+        trustedKeysPath: settings.updates.trustedKeysPath,
+        allowedSignersPath: settings.updates.allowedSignersPath ||
+          defaultAllowedSignersPath(settings.root),
+      }),
+    } : {}),
   }),
   performRollback: (s) => performRollback(s, getRollbackDeps()),
   appendLog: (line: string) => appendLine(logPath(), line),

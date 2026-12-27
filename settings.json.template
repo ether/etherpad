@@ -239,6 +239,9 @@
      * - diskSpaceMinMB: pre-flight refuses to start an update without this much free.
      * - requireSignature: refuse updates whose tag isn't signed by a trusted key.
      * - trustedKeysPath: override the keyring location passed to git verify-tag (GNUPGHOME).
+     * - allowedSignersPath: allowed-signers file used to check SSH-signed tags. Null =
+     *     src/node/updater/allowed_signers from this install. Set it for forks that sign
+     *     releases with their own key.
      * - maintenanceWindow: tier 4 only — nightly window during which the scheduler
      *     may fire. Null = tier 4 disabled (with tier="autonomous", the policy
      *     downgrades to canAuto). Shape: {"start":"HH:MM","end":"HH:MM","tz":"local"|"utc"}.
@@ -250,6 +253,7 @@
     "diskSpaceMinMB": 500,
     "requireSignature": false,
     "trustedKeysPath": null,
+    "allowedSignersPath": null,
     "maintenanceWindow": null
   },
 
@@ -1006,6 +1010,25 @@
 
     // maximum number of requests per IP to allow during the rate limit window
     "max": 60
+  },
+
+  /*
+   * Failed logins per window. Once a client IP or a username reaches its limit,
+   * logins are refused with HTTP 429 until the window ends. Successful logins
+   * and requests without credentials do not count. Anyone who knows a username
+   * can keep that account from logging in this way; set maxPerAccount to 0 to
+   * turn that limit off. Behind a reverse proxy, set trustProxy (see above) or
+   * all clients share the proxy's IP. See doc/configuration.md.
+   */
+  "loginFailureRateLimiting": {
+    // duration of the window (milliseconds)
+    "windowMs": 900000,
+
+    // failed logins allowed per client IP per window (0 = no per-IP limit)
+    "maxPerIp": 100,
+
+    // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+    "maxPerAccount": 50
   },
 
   /*

@@ -30,6 +30,7 @@ import {isApiTokenAuthorized} from "../security/OidcProviderSecurity";
 import {jwtVerify} from "jose";
 import {APIFields, getApiKey} from './APIKeyHandler'
 import crypto from 'node:crypto';
+import * as loginFailureLimiter from '../security/loginFailureLimiter';
 // a list of all functions
 const version:MapArrayType<any> = {};
 
@@ -165,7 +166,7 @@ exports.version = version;
  * @param req express request object
  */
 exports.handle = async function (apiVersion: string, functionName: string, fields: APIFields,
-                                 req: Http2ServerRequest) {
+                                 req: Http2ServerRequest, res?: any) {
   // say goodbye if this is an unknown API version
   if (!(apiVersion in version)) {
     throw new createHTTPError.NotFound('no such api version');
@@ -196,6 +197,20 @@ exports.handle = async function (apiVersion: string, functionName: string, field
       const provided = Buffer.from(String(value ?? ''), 'utf8');
       return provided.length === want.length && crypto.timingSafeEqual(provided, want);
     };
+    // Repeated wrong keys from one IP are refused with 429 for a while. Only requests that carry a
+    // key count; the header is checked on its own, as below.
+    const keySupplied = [fields.apikey, req.headers.apikey].some((v) => v != null && v !== '');
+    if (keySupplied) {
+      const ip = (req as any).ip;
+      const retryAfter = await loginFailureLimiter.attempt(ip, null, 'apikey');
+      if (retryAfter > 0) {
+        if (typeof res?.setHeader === 'function') res.setHeader('Retry-After', String(retryAfter));
+        throw new createHTTPError.TooManyRequests('too many failed attempts');
+      }
+      if (isKey(fields.apikey) || isKey(req.headers.apikey)) {
+        await loginFailureLimiter.recordSuccess(ip, null, 'apikey');
+      }
+    }
     // The OpenAPI documents also announce an `apikey` header. Check it on its own: a proxy may use
     // that header, or `authorization`, for credentials of its own.
     if (!isKey(fields.apikey) && !isKey(req.headers.apikey)) {

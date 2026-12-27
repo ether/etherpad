@@ -301,9 +301,24 @@ test('the keyboard inset follows a final height that arrives many frames after t
             (window as unknown as {__setFakeViewportSilently: (c: FakeViewport) => void})
                 .__setFakeViewportSilently;
         set({height: window.innerHeight - 120});
-        const framesToWait = 30;
-        for (let frame = 0; frame < framesToWait; frame++) {
+        // Wait on wall clock, not a fixed frame count: the resampling window is
+        // 1000ms of wall clock, so a frame-counted wait overshoots it on a slow
+        // runner (30 frames take ~1s at 30fps) and the silent change then lands
+        // after sampling has stopped. Both conditions must hold before the
+        // silent change: at least 12 frames (clearly past the ten unchanged
+        // frames an older heuristic gave up on, ~170ms at 60fps) AND at least
+        // 250ms elapsed. The 5000ms cap only stops the test hanging; hitting it
+        // first is a failure, not something to carry on past.
+        const startedAt = Date.now();
+        let frames = 0;
+        while (!(frames >= 12 && Date.now() - startedAt >= 250)) {
+          if (Date.now() - startedAt > 5000) {
+            throw new Error(
+                `keyboard inset wait timed out after ${frames} frames and ` +
+                `${Date.now() - startedAt}ms without reaching 12 frames and 250ms`);
+          }
           await new Promise((resolve) => requestAnimationFrame(resolve));
+          frames++;
         }
         setSilently({height: window.innerHeight - keyboardHeight});
       }, KEYBOARD_HEIGHT);

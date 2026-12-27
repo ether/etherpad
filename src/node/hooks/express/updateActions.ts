@@ -8,6 +8,7 @@ import {spawn as crossSpawn} from 'cross-spawn';
 import log4js from 'log4js';
 import {ArgsExpressType} from '../../types/ArgsExpressType';
 import settings, {getEpVersion} from '../../utils/Settings';
+import {revalidateSessionUser} from '../../utils/sessionUser';
 import {
   getDetectedInstallMethod, stateFilePath, getRollbackDeps, notifyApplyFailure, isVerificationArmed,
 } from '../../updater';
@@ -17,7 +18,7 @@ import {acquireLock, releaseLock} from '../../updater/lock';
 import {executeUpdate, SpawnFn} from '../../updater/UpdateExecutor';
 import {createDrainer, DrainBroadcastKey, Drainer} from '../../updater/SessionDrainer';
 import {gitWorkingTreeClean, runPreflight} from '../../updater/preflight';
-import {verifyReleaseTag} from '../../updater/trustedKeys';
+import {defaultAllowedSignersPath, fetchAndPinTargetTag, verifyPinnedTargetTag} from '../../updater/trustedKeys';
 import {tailLines, appendLine} from '../../updater/updateLog';
 import {performRollback} from '../../updater/RollbackHandler';
 import {UpdateState} from '../../updater/types';
@@ -35,6 +36,8 @@ const backupDir = (): string => path.join(settings.root, 'var', 'update-backup')
 let drainer: Drainer | null = null;
 
 const requireAdmin = (req: any, res: any): boolean => {
+  // Re-check the session user against the live settings.users before trusting its flags.
+  revalidateSessionUser(req.session);
   const u = req.session?.user;
   if (!u) { res.status(401).send('Authentication required'); return false; }
   if (!u.is_admin) { res.status(403).send('Forbidden'); return false; }
@@ -121,14 +124,21 @@ const buildPreflightDeps = (installMethod: ReturnType<typeof getDetectedInstallM
     c.on('close', () => resolve(out.trim().length > 0));
     c.on('error', () => resolve(false));
   }),
-  verifyTag: () => verifyReleaseTag({
-    tag: '', // overridden below — we close over targetTag
+  verifyTag: (tag: string) => verifyPinnedTargetTag({
+    tag,
     repoDir: settings.root,
     requireSignature: settings.updates.requireSignature,
     trustedKeysPath: settings.updates.trustedKeysPath,
+    allowedSignersPath: settings.updates.allowedSignersPath ||
+      defaultAllowedSignersPath(settings.root),
   }),
   readTargetEnginesNode: (tag: string) => new Promise<string | null>((resolve) => {
-    const c = spawn('git', ['show', `${tag}:package.json`],
+    // With a required signature the tag lives only in the private namespace
+    // verifyTag just filled, so read it from there.
+    const spec = settings.updates.requireSignature
+      ? `refs/etherpad-updater/tags/${tag}:package.json`
+      : `${tag}:package.json`;
+    const c = spawn('git', ['show', spec],
                     {cwd: settings.root, stdio: ['ignore', 'pipe', 'ignore']});
     let out = '';
     c.stdout.on('data', (b) => { out += b.toString(); });
@@ -234,12 +244,8 @@ export const expressCreateServer = (
               },
               {
                 ...baseDeps,
-                verifyTag: () => verifyReleaseTag({
-                  tag,
-                  repoDir: settings.root,
-                  requireSignature: settings.updates.requireSignature,
-                  trustedKeysPath: settings.updates.trustedKeysPath,
-                }),
+                // Fetch the target tag first: it may not exist locally yet.
+                verifyTag: () => baseDeps.verifyTag(tag),
               },
             );
           },
@@ -270,6 +276,18 @@ export const expressCreateServer = (
             targetTag: tag,
             now: () => new Date(),
             exit: (code: number) => process.exit(code),
+            // Only when a signature is required: resolve the verified tag to
+            // the exact commit to check out.
+            ...(settings.updates.requireSignature ? {
+              resolveTarget: () => fetchAndPinTargetTag({
+                tag,
+                repoDir: settings.root,
+                requireSignature: true,
+                trustedKeysPath: settings.updates.trustedKeysPath,
+                allowedSignersPath: settings.updates.allowedSignersPath ||
+                  defaultAllowedSignersPath(settings.root),
+              }),
+            } : {}),
           }),
           performRollback: (s) => performRollback(s, getRollbackDeps()),
           appendLog: (line) => appendLine(logPath(), line),

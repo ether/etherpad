@@ -11,6 +11,7 @@ import {Server, Socket} from 'socket.io'
 import {
   checkSocketOrigin, isValidAdminSocketToken, isValidPadSocketToken, padCredentialBinding,
 } from '../../utils/socketOrigin';
+import {revalidateSessionUser} from '../../utils/sessionUser';
 const socketIORouter = require('../../handler/SocketIORouter');
 const hooks = require('../../../static/js/pluginfw/hooks');
 const padMessageHandler = require('../../handler/PadMessageHandler');
@@ -68,7 +69,14 @@ const socketSessionMiddleware = (args: any) => (socket: any, next: Function) => 
     // socketio.js-client on node.js doesn't support cookies, so pass them via a query parameter.
     req.headers.cookie = socket.handshake.query.cookie;
   }
-  express.sessionMiddleware(req, {}, next);
+  express.sessionMiddleware(req, {}, (err: any) => {
+    if (err) return next(err);
+    // The session was loaded at the handshake and may be days old: re-check its user against the
+    // live settings.users. This changes this connection's copy; handleConnection() may save that
+    // copy later, which writes the dropped user back to the store (fails closed).
+    revalidateSessionUser(req.session);
+    next();
+  });
 };
 
 // The admin SPA's Vite dev server (`pnpm --filter admin dev`) is served from
