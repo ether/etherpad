@@ -1,3 +1,33 @@
+# 3.5.0
+
+3.5.0 fixes two security problems in logins: sessions kept the rights an account had when it logged in, even after its password was changed, its admin flag was removed or the account was deleted; and nothing limited how many failed logins a client could make. It also adds support for signed release tags in the updater and fixes a translation loop that could freeze the browser. The new `loginFailureRateLimiting` setting and the new re-login rules (see Behaviour changes) are why this is a minor release. Upgrading is strongly recommended.
+
+### Security
+
+- **Sessions — account changes now reach existing sessions (#8787).** Accounts from `settings.users` were copied into the session at login and never checked again. Sessions are stored in the database and renewed on use, so a session, including an admin session, kept the rights the account had at login after the password was changed, `is_admin` was set to false or the account was removed, and after a restart. Sessions created through an authentication plugin also kept working after that plugin was removed. This affects 3.4.0 and earlier. Every request, admin socket event and pad socket message (when `requireAuthentication` is on) now re-checks the session against the current `settings.users`: a changed password or a removed account ends the session, and changed flags (`is_admin`, `readOnly`, ...) apply at once; an open pad connection whose account became read-only is disconnected. Restarting from the admin page now also drops accounts removed from the settings files. Reported by Muhammad Subhan (@Subhan1794).
+- **Logins — failed logins are rate limited (#8788).** Failed logins waited one second before the answer, but nothing limited how many a client could try in total. Failed logins are now limited per client IP and per username by the new `loginFailureRateLimiting` setting; once a limit is reached the answer is HTTP 429 with a `Retry-After` header, without checking the password. This covers HTTP basic auth (pads and `/admin-auth/`, including passwords checked by an `authenticate` plugin), the built-in OIDC provider's login form and the HTTP API key. This affects 3.4.0 and earlier. Reported by Muhammad Subhan (@Subhan1794).
+
+### Behaviour changes
+
+- **Logins — users of the built-in login log in once more after upgrading (#8787).** Sessions created by the built-in login of an older version are ended when no authentication plugin is installed, when the user name is an account in `settings.users`, or when the session has `is_admin` set.
+- **Logins — removing the last authentication plugin logs everyone out (#8787).** Sessions created by an authentication plugin (one that registers the `authenticate` hook, such as `ep_openid_connect` or `ep_hash_auth`) stay managed by that plugin, but they end once no installed plugin registers the hook any more. To switch plugins from the admin page, install the new one before removing the old one.
+- **Logins — new key file `var/session-credential.key` (#8787).** Built-in login sessions store a keyed hash of the password (never the password itself); the key is kept in `var/session-credential.key` (mode 0600), not in the database. Deleting it ends every built-in login session. In Docker, keep `var/` on a volume so the key survives a new container, otherwise users log in again after each new container.
+- **Logins — new `loginFailureRateLimiting` setting (#8788).** Defaults: `windowMs` 900000 (15 minutes), `maxPerIp` 100 failed logins per client IP and `maxPerAccount` 50 per username, from any IP; `0` turns a limit off. Docker variables `LOGIN_FAILURE_RATE_LIMIT_WINDOW`, `LOGIN_FAILURE_MAX_PER_IP` and `LOGIN_FAILURE_MAX_PER_ACCOUNT`. Successful logins and requests without credentials do not count. Anyone who knows a username can keep that account from logging in for the window by failing its logins; set `maxPerAccount` to `0` if that is the bigger risk for you. Behind a reverse proxy, set `trustProxy` so the limit applies to client addresses rather than the proxy's.
+
+### New features
+
+- **Updates — release tags can be signed and verified before checkout (#8782).** The release workflow can sign release tags with an SSH key, and the updater can verify a tag's signature before it checks it out (`updates.requireSignature`, default `false`; new `updates.allowedSignersPath` for forks that sign with their own key). Defaults are unchanged and no signing key is published yet. See the "Release tag signing" section of `doc/admin/updates.md`.
+
+### Notable fixes
+
+- **Translations — an unknown macro in a translation no longer freezes the browser (#8783).** A translation string with a macro name other than `plural` made the page loop forever for every user of that language. Unknown macros are now left as they are.
+- **Export — `.etherpad` exports of a revision tolerate damaged saved-revision records (#8762).** A pad whose stored `savedRevisions` was `null` or contained `null` entries made a revision export answer 500. Such entries are now skipped.
+- **CLI — `importSqlFile` writes the right keys again (#8768, thanks @mdabydeen).** Since the TypeScript port, every row was stored under a wrong key while the import reported success, so no imported pad could be found. Dumps imported with the broken script have to be imported again.
+- **Hosts — bracketed IPv6 hosts are accepted and invalid ports rejected (#8765, thanks @baimocn; #8770).** Host values such as `[2001:db8::1]:9001` were rejected, so social meta tags and the OpenAPI document fell back to `localhost` for IPv6 requests and `publicURL` could not be an IPv6 URL; ports outside 1–65535 were accepted. Non-string host values are now rejected instead of throwing.
+- **Documentation — supported versions are stated in `SECURITY.md` (#8784).** Security fixes go into the latest release only; 1.x and 2.x are end of life.
+- **Documentation — pull requests must disclose AI use (#8769).** `AGENTS.MD` asks contributors to say when a tool wrote or changed code.
+- **Tests — longer hook timeouts for the signed-tag tests on Windows (#8786).**
+
 # 3.4.0
 
 3.4.0 fixes one security problem: an open connection to a group pad kept receiving the pad's text and chat after its access had been withdrawn — plus a batch of fixes for revision delivery, `EP__` environment overrides, editing on iPhone, `.etherpad` export and pad retention. The 30 s access sweep also now runs on every server (see Behaviour changes), which is why this is a minor release. Upgrading is strongly recommended.
