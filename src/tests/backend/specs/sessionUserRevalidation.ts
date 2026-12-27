@@ -15,6 +15,7 @@ import settings from '../../../node/utils/Settings';
 import {
   buildSessionUserFromSettings, revalidateSessionUser, anyAuthenticateHookRegistered,
   AUTH_SOURCE_KEY, CREDENTIAL_FINGERPRINT_KEY, SETTINGS_USERS_MARKER, fingerprintKeyPath,
+  resetFingerprintKeyForTests,
 } from '../../../node/utils/sessionUser';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -224,6 +225,25 @@ describe(__filename, function () {
         await agent.get('/admin-auth/').set('Cookie', cookie).expect(200);
         await agent.get('/').set('Cookie', cookie).expect(200);
       }
+    });
+  });
+
+  describe('sessions from an authentication plugin that is no longer installed', function () {
+    it('are refused once no plugin handles logins', async function () {
+      plugins.hooks.authenticate = [makeHook('authenticate',
+          (_hookName: string, ctx: any, cb: Function) => {
+            if (ctx.req.headers['x-login'] !== '1') return cb([false]);
+            ctx.req.session.user = {username: 'from-plugin', is_admin: true};
+            return cb([true]);
+          })];
+      settings.users = {};
+      const res = await agent.get('/admin-auth/').set('x-login', '1').expect(200);
+      const cookie = `${sessionCookieName()}=${getSetCookie(res, sessionCookieName())}`;
+      await agent.get('/admin-auth/socket-token').set('Cookie', cookie).expect(200);
+      // The plugin is uninstalled.
+      plugins.hooks.authenticate = [];
+      await agent.get('/admin-auth/socket-token').set('Cookie', cookie).expect(401);
+      await agent.get('/admin-auth/').set('Cookie', cookie).expect(401);
     });
   });
 
@@ -532,6 +552,69 @@ describe(__filename, function () {
       const session: any = {id: 'legacy-session', user: {username: 'old-admin', is_admin: true}};
       assert.equal(revalidateSessionUser(session), false);
       assert.equal(session.user, undefined);
+    });
+
+    it('drops plugin-stamped session users when no plugin handles logins', function () {
+      plugins.hooks.authenticate = [];
+      const session: any =
+          {id: 'abc', user: {username: 'from-plugin', is_admin: true, [AUTH_SOURCE_KEY]: 'plugin'}};
+      assert.equal(revalidateSessionUser(session), false);
+      assert.equal(session.user, undefined);
+    });
+
+    describe('the key file', function () {
+      let tmpRoot: string;
+      let realRoot: string;
+      let realLinkSync: any;
+
+      beforeEach(function () {
+        realRoot = settings.root;
+        realLinkSync = fs.linkSync;
+        tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sessreval-key-'));
+        settings.root = tmpRoot;
+        resetFingerprintKeyForTests();
+      });
+
+      afterEach(function () {
+        settings.root = realRoot;
+        (fs as any).linkSync = realLinkSync;
+        resetFingerprintKeyForTests();
+        fs.rmSync(tmpRoot, {recursive: true, force: true});
+      });
+
+      const keyFileIsSound = () => {
+        const key = fs.readFileSync(fingerprintKeyPath());
+        assert.equal(key.length, 32);
+        if (process.platform !== 'win32') {
+          assert.equal(fs.statSync(fingerprintKeyPath()).mode & 0o077, 0,
+              'the key file must not be readable by others');
+        }
+        // The key on disk is the one in use: after a restart the session still matches.
+        const session: any = {user: build('admin')};
+        resetFingerprintKeyForTests();
+        assert.equal(revalidateSessionUser(session), true);
+        assert.deepEqual(fs.readFileSync(fingerprintKeyPath()), key);
+      };
+
+      it('is created on a filesystem without hard links', function () {
+        (fs as any).linkSync = () => {
+          throw Object.assign(new Error('operation not permitted'), {code: 'EPERM'});
+        };
+        build('admin');
+        assert.ok(fs.existsSync(fingerprintKeyPath()), 'the key file was not created');
+        keyFileIsSound();
+        assert.deepEqual(fs.readdirSync(path.dirname(fingerprintKeyPath())),
+            ['session-credential.key'], 'a temporary file was left behind');
+      });
+
+      it('is replaced when it is too short', function () {
+        fs.mkdirSync(path.dirname(fingerprintKeyPath()), {recursive: true});
+        fs.writeFileSync(fingerprintKeyPath(), 'short', {mode: 0o600});
+        build('admin');
+        keyFileIsSound();
+        assert.deepEqual(fs.readdirSync(path.dirname(fingerprintKeyPath())),
+            ['session-credential.key'], 'a temporary file was left behind');
+      });
     });
 
     it('does nothing without a session user', function () {

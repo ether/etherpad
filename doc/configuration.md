@@ -236,7 +236,8 @@ HTTP basic authentication knows (`password`, `is_admin`, `readOnly`, `canCreate`
 see the fully-commented template for the full list). Sessions created by an
 authentication plugin (one that registers the `authenticate` hook, such as
 `ep_openid_connect` or `ep_hash_auth`) are managed by that plugin and are not
-affected by what is described here.
+affected by what is described here, except that they end when no authentication
+plugin is installed any more.
 
 * **Account changes reach existing sessions.** Etherpad reads `settings.json` when
   it starts and when an admin restarts it from the admin page. After that, every
@@ -248,7 +249,8 @@ affected by what is described here.
 * **The key file.** Sessions from the built-in login store a keyed hash of the
   password (never the password itself). The key is kept in
   `var/session-credential.key`, not in the database. Deleting that file and
-  restarting Etherpad makes every built-in login session log in again. If Etherpad cannot read or create the file,
+  restarting Etherpad makes every built-in login session log in again. A key file
+  shorter than 32 bytes is replaced with a new key. If Etherpad cannot read or create the file,
   it logs a warning and uses a temporary key, so those sessions have to log in
   again after each restart. In Docker, keep `var/` on a volume so the key survives
   a new container.

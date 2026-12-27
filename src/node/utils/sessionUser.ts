@@ -62,52 +62,79 @@ let fingerprintKey: Buffer|null = null;
 export const fingerprintKeyPath = (): string =>
   path.join(settings.root, 'var', 'session-credential.key');
 
-const loadFingerprintKey = (): Buffer => {
-  if (fingerprintKey != null) return fingerprintKey;
-  const file = fingerprintKeyPath();
+const KEY_BYTES = 32;
+
+// Errors from linkSync on a filesystem that has no hard links (some network and FAT volumes).
+const NO_HARD_LINK_CODES = ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'];
+
+// Reads the key file, creating it when it is missing and replacing it when it is too short.
+// Returns null (after logging why) when that is not possible.
+const readOrCreateKeyFile = (file: string): Buffer|null => {
+  let existing: Buffer|null = null;
   try {
-    const existing = fs.readFileSync(file);
-    if (existing.length >= 32) {
-      fingerprintKey = existing;
-      return fingerprintKey;
-    }
-    logger.warn(`${file} is too short; using a temporary key. ` +
-        'Sessions from the built-in login must log in again after a restart.');
+    existing = fs.readFileSync(file);
   } catch (err: any) {
-    if (err?.code === 'ENOENT') {
-      const key = crypto.randomBytes(32);
-      // Written to a temporary file first and then linked into place, so that another process
-      // starting at the same time never reads a partly written key.
-      const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-      try {
-        fs.mkdirSync(path.dirname(file), {recursive: true});
-        fs.writeFileSync(tmp, key, {flag: 'wx', mode: 0o600});
-        fs.linkSync(tmp, file);
-        fingerprintKey = key;
-        return fingerprintKey;
-      } catch (writeErr: any) {
-        if (writeErr?.code === 'EEXIST') {
-          // Another process created it first: use theirs.
-          try {
-            const raced = fs.readFileSync(file);
-            if (raced.length >= 32) {
-              fingerprintKey = raced;
-              return fingerprintKey;
-            }
-          } catch (readErr) { /* fall through to the temporary key */ }
-        }
-        logger.warn(`Cannot create ${file} (${writeErr?.code ?? writeErr}); using a temporary ` +
-            'key. Sessions from the built-in login must log in again after a restart.');
-      } finally {
-        try { fs.unlinkSync(tmp); } catch (unlinkErr) { /* never created */ }
-      }
-    } else {
+    if (err?.code !== 'ENOENT') {
       logger.warn(`Cannot read ${file} (${err?.code ?? err}); using a temporary key. ` +
           'Sessions from the built-in login must log in again after a restart.');
+      return null;
     }
   }
+  if (existing != null && existing.length >= KEY_BYTES) return existing;
+  if (existing != null) {
+    logger.warn(`${file} is shorter than ${KEY_BYTES} bytes; replacing it with a new key. ` +
+        'Sessions from the built-in login must log in again.');
+  }
+  const key = crypto.randomBytes(KEY_BYTES);
+  // Written to a temporary file first and then moved into place, so that another process starting
+  // at the same time never reads a partly written key.
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(tmp, key, {flag: 'wx', mode: 0o600});
+    if (existing == null) {
+      // A link never replaces a key that another process created in the meantime.
+      try {
+        fs.linkSync(tmp, file);
+      } catch (linkErr: any) {
+        if (linkErr?.code === 'EEXIST') {
+          // Another process created it first: theirs is read below.
+        } else if (NO_HARD_LINK_CODES.includes(linkErr?.code)) {
+          // No hard links on this filesystem: create the file directly.
+          try {
+            fs.writeFileSync(file, key, {flag: 'wx', mode: 0o600});
+          } catch (writeErr: any) {
+            if (writeErr?.code !== 'EEXIST') throw writeErr;
+          }
+        } else {
+          throw linkErr;
+        }
+      }
+    } else {
+      // Replace the short file.
+      fs.renameSync(tmp, file);
+    }
+  } catch (writeErr: any) {
+    logger.warn(`Cannot create ${file} (${writeErr?.code ?? writeErr}); using a temporary ` +
+        'key. Sessions from the built-in login must log in again after a restart.');
+    return null;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch (unlinkErr) { /* moved into place or never created */ }
+  }
+  // Use what is on disk now: another process may have written its key first.
+  try {
+    const onDisk = fs.readFileSync(file);
+    if (onDisk.length >= KEY_BYTES) return onDisk;
+  } catch (readErr) { /* handled below */ }
+  logger.warn(`Cannot read back ${file}; using a temporary key. ` +
+      'Sessions from the built-in login must log in again after a restart.');
+  return null;
+};
+
+const loadFingerprintKey = (): Buffer => {
+  if (fingerprintKey != null) return fingerprintKey;
   // Fail closed: a per-process key only means older sessions no longer match.
-  fingerprintKey = crypto.randomBytes(32);
+  fingerprintKey = readOrCreateKeyFile(fingerprintKeyPath()) ?? crypto.randomBytes(KEY_BYTES);
   return fingerprintKey;
 };
 
@@ -123,11 +150,18 @@ export const resetFingerprintKeyForTests = (): void => {
 // in memory only, next to settings.users, which holds the same passwords in clear.
 const PASSWORD_DIGEST_CACHE_MAX = 1000;
 const passwordDigests = new Map<string, Buffer>();
+// The settings.users object the cached digests were made for. reloadSettings() replaces it, and the
+// cache is then emptied so that old passwords do not stay in memory.
+let passwordDigestsUsers: unknown = null;
 
 // UTF-16LE keeps every code unit as it is, like the login's password comparison in webaccess.ts:
 // UTF-8 would turn a lone surrogate into U+FFFD, so changing a password from "\ud800" to "\ufffd"
 // would not change the fingerprint.
 const passwordDigest = (secret: string): Buffer => {
+  if (passwordDigestsUsers !== settings.users) {
+    passwordDigests.clear();
+    passwordDigestsUsers = settings.users;
+  }
   const cached = passwordDigests.get(secret);
   if (cached != null) return cached;
   const digest = crypto.scryptSync(Buffer.from(secret, 'utf16le'), loadFingerprintKey(), 32);
@@ -241,8 +275,13 @@ export const revalidateSessionUser = (session: any): boolean => {
   const user = session.user;
   if (user == null || typeof user !== 'object') return true;
   if (user[SETTINGS_USERS_MARKER] !== true) {
-    // Authenticated by a plugin: its lifecycle belongs to the plugin.
-    if (user[AUTH_SOURCE_KEY] === 'plugin') return true;
+    if (user[AUTH_SOURCE_KEY] === 'plugin') {
+      // Authenticated by a plugin: its lifecycle belongs to the plugin, as long as one is still
+      // installed. Without any authenticate hook nothing can vouch for it any more.
+      if (anyAuthenticateHookRegistered()) return true;
+      delete session.user;
+      return false;
+    }
     // No stamp at all: a stored session from before this check existed, or a user set by a
     // plugin outside the authenticate hook. Drop it when it may be a built-in login: no plugin
     // could have authenticated it, its name is a settings.users account, or it claims admin.
