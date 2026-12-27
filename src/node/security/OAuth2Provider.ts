@@ -10,6 +10,7 @@ import {ParsedUrlQuery} from "node:querystring";
 import {alreadyParsedBody, verifyInteractiveLogin, resolveOidcCookieKeys, isOriginAllowedForOidcClient, clientCredentialsClaims} from "./OidcProviderSecurity";
 import SecretRotator from "./SecretRotator";
 import {parseFieldsOnly, parseFailureStatus} from '../utils/multipartForm';
+import * as loginFailureLimiter from './loginFailureLimiter';
 
 // Held at module scope so the rotator (and its refresh timer) is not garbage
 // collected for the lifetime of the process, mirroring express.ts.
@@ -226,6 +227,16 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
                     // Own-property lookup plus a constant-time compare that
                     // fails closed when the account has no usable string
                     // password (missing, null, or an ep_hash_auth `hash`).
+                    // Refuse once this IP or account has too many failed
+                    // logins, before the credentials are checked.
+                    const retryAfter = await loginFailureLimiter.attempt(req.ip, login);
+                    if (retryAfter > 0) {
+                        res.statusCode = 429;
+                        res.setHeader('Retry-After', String(retryAfter));
+                        res.setHeader('Content-Type', 'application/json');
+                        res.end(JSON.stringify({error: "Too many failed login attempts"}));
+                        break;
+                    }
                     const account = verifyInteractiveLogin(users, login, password);
                     if (!account) {
                         // Apply the failure delay and stop here (explicit break)
@@ -237,6 +248,7 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
                         break;
                     }
 
+                    await loginFailureLimiter.recordSuccess(req.ip, login);
                     await oidc.interactionFinished(req, res, {
                         login: {accountId: account.username}
                     }, {mergeWithLastSubmission: false});

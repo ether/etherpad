@@ -12,6 +12,7 @@ import {anonymizeIp} from '../../utils/anonymizeIp';
 import {adminSocketToken, padCredentialBinding, padSocketToken} from '../../utils/socketOrigin';
 const hooks = require('../../../static/js/pluginfw/hooks');
 import readOnlyManager from '../../db/ReadOnlyManager';
+import * as loginFailureLimiter from '../../security/loginFailureLimiter';
 
 // Constant-time compare, same as the API key check in APIHandler.ts, so the
 // response time doesn't reveal how much of the password was right. UTF-16LE keeps
@@ -522,6 +523,13 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     // problem unless the attacker can also set Object.prototype.password.
     if (ctx.username === '__proto__') ctx.username = null;
     ctx.password = userpass.join(':');
+    // Refuse once this IP or account has too many failed logins, before any
+    // credential check (including an authenticate plugin's).
+    const retryAfter = await loginFailureLimiter.attempt(req.ip, ctx.username);
+    if (retryAfter > 0) {
+      res.set('Retry-After', String(retryAfter));
+      return res.status(429).send('Too Many Requests');
+    }
   }
   if (!(await aCallFirst0('authenticate', ctx))) {
     // Fall back to HTTP basic auth.
@@ -562,6 +570,7 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     httpLogger.error('authenticate hook failed to add user settings to session');
     return res.status(500).send('Internal Server Error');
   }
+  if (httpBasicAuth) await loginFailureLimiter.recordSuccess(req.ip, ctx.username);
   // Session fixation defense (GHSA-73h9-c5xp-gfg4): rotate the session id
   // whenever authentication changed the principal — an anonymous session
   // becoming authenticated, OR an authenticated session changing identity or

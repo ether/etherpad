@@ -1013,6 +1013,25 @@
   },
 
   /*
+   * Failed logins per window. Once a client IP or a username reaches its limit,
+   * logins are refused with HTTP 429 until the window ends. Successful logins
+   * and requests without credentials do not count. Anyone who knows a username
+   * can keep that account from logging in this way; set maxPerAccount to 0 to
+   * turn that limit off. Behind a reverse proxy, set trustProxy (see above) or
+   * all clients share the proxy's IP. See doc/configuration.md.
+   */
+  "loginFailureRateLimiting": {
+    // duration of the window (milliseconds)
+    "windowMs": 900000,
+
+    // failed logins allowed per client IP per window (0 = no per-IP limit)
+    "maxPerIp": 100,
+
+    // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+    "maxPerAccount": 50
+  },
+
+  /*
    * From Etherpad 1.8.3 onwards, the maximum allowed size for a single imported
    * file is always bounded.
    *
