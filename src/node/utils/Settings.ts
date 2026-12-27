@@ -1461,6 +1461,10 @@ export const reloadSettings = () => {
     // Same for securityContact: a removed contact must stop being served at
     // /.well-known/security.txt right away, not only on the next full start.
     settings.securityContact = DEFAULT_SECURITY_CONTACT;
+    // Same for users: storeSettings() merges objects into the current value, so an
+    // account removed from the files would otherwise survive the in-process
+    // restart (and keep logging in) until the next full start.
+    settings.users = {};
 
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);

@@ -250,7 +250,8 @@ affected by what is described here.
   `var/session-credential.key`, not in the database. Deleting that file makes every
   built-in login session log in again. If Etherpad cannot read or create the file,
   it logs a warning and uses a temporary key, so those sessions have to log in
-  again after each restart.
+  again after each restart. In Docker, keep `var/` on a volume so the key survives
+  a new container.
 * **After upgrading**, sessions created by the built-in login of an older version
   have to log in once more. A session from an older version is ended when no
   authentication plugin is installed, when its user name is an account in `users`,

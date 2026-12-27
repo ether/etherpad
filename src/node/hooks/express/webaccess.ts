@@ -549,8 +549,12 @@ const checkAccess = async (req:any, res:any, next: Function) => {
   const authenticatedByPlugin = !!(await aCallFirst0('authenticate', ctx));
   if (authenticatedByPlugin) {
     // Record that a plugin authenticated this user, so that the settings.users re-check
-    // (utils/sessionUser.ts) leaves it to the plugin.
-    markPluginSessionUser(req.session.user);
+    // (utils/sessionUser.ts) leaves it to the plugin. Stamp a copy: plugins often store a
+    // settings.users entry itself, which must not be modified.
+    if (req.session.user != null && typeof req.session.user === 'object') {
+      req.session.user = {...req.session.user};
+      markPluginSessionUser(req.session.user);
+    }
   } else {
     // Fall back to HTTP basic auth.
     // @ts-ignore

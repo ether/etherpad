@@ -17,6 +17,25 @@ import {
   AUTH_SOURCE_KEY, CREDENTIAL_FINGERPRINT_KEY, SETTINGS_USERS_MARKER, fingerprintKeyPath,
 } from '../../../node/utils/sessionUser';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const {restartServerInProcess} = require('../../../node/hooks/express/adminsettings');
+const hookRunner = require('../../../static/js/pluginfw/hooks');
+
+// Runs the admin page's in-process restart (reloadSettings, the loadSettings hook, ...) without
+// the final 'restartServer' hook, which re-binds the HTTP listener and is not under test here.
+const adminRestartWithoutRebind = async () => {
+  const realACallAll = hookRunner.aCallAll;
+  hookRunner.aCallAll = async (hookName: string, ...args: any[]) =>
+    hookName === 'restartServer' ? [] : await realACallAll.call(hookRunner, hookName, ...args);
+  const port = settings.port;
+  try {
+    await restartServerInProcess();
+  } finally {
+    hookRunner.aCallAll = realACallAll;
+    settings.port = port;
+  }
+};
 
 const io = require('socket.io-client');
 
@@ -148,6 +167,45 @@ describe(__filename, function () {
     });
   });
 
+  describe('an account removed from the settings files', function () {
+    let tmpDir: string;
+    let originalCredentialsFilename: any;
+    const writeCredentials = (users: any) => fs.writeFileSync(
+        path.join(tmpDir, 'credentials.json'), JSON.stringify({users}), 'utf8');
+
+    beforeEach(function () {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sessreval-'));
+      originalCredentialsFilename = settings.credentialsFilename;
+      settings.credentialsFilename = path.join(tmpDir, 'credentials.json');
+    });
+
+    afterEach(async function () {
+      settings.credentialsFilename = originalCredentialsFilename;
+      await adminRestartWithoutRebind();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    });
+
+    it('is gone after the admin restart, and its session with it', async function () {
+      writeCredentials({
+        keeper: {password: 'keeper-password', is_admin: true},
+        leaver: {password: 'leaver-password', is_admin: true},
+      });
+      await adminRestartWithoutRebind();
+      const res = await agent.get('/admin-auth/').auth('leaver', 'leaver-password').expect(200);
+      const cookie = `${sessionCookieName()}=${getSetCookie(res, sessionCookieName())}`;
+      await agent.get('/admin-auth/socket-token').set('Cookie', cookie).expect(200);
+
+      writeCredentials({keeper: {password: 'keeper-password', is_admin: true}});
+      await adminRestartWithoutRebind();
+
+      assert.equal(Object.prototype.hasOwnProperty.call(settings.users, 'leaver'), false,
+          'the removed account survived the in-process restart');
+      await agent.get('/admin-auth/socket-token').set('Cookie', cookie).expect(401);
+      await agent.get('/admin-auth/').auth('leaver', 'leaver-password').expect(401);
+      await agent.get('/admin-auth/').auth('keeper', 'keeper-password').expect(200);
+    });
+  });
+
   describe('sessions from an authenticate plugin hook', function () {
     it('are left alone even when settings.users has no such account', async function () {
       plugins.hooks.authenticate = [makeHook('authenticate',
@@ -166,6 +224,21 @@ describe(__filename, function () {
         await agent.get('/admin-auth/').set('Cookie', cookie).expect(200);
         await agent.get('/').set('Cookie', cookie).expect(200);
       }
+    });
+  });
+
+  describe('a plugin that logs in a settings.users entry itself', function () {
+    it('keeps working and the settings entry is not modified', async function () {
+      plugins.hooks.authenticate = [makeHook('authenticate',
+          (_hookName: string, ctx: any, cb: Function) => {
+            if (ctx.req.headers['x-login'] !== '1') return cb([false]);
+            ctx.req.session.user = ctx.users.admin;
+            return cb([true]);
+          })];
+      const res = await agent.get('/admin-auth/').set('x-login', '1').expect(200);
+      const cookie = `${sessionCookieName()}=${getSetCookie(res, sessionCookieName())}`;
+      assert.deepEqual(Object.keys(settings.users.admin).sort(), ['is_admin', 'password', 'username']);
+      await agent.get('/admin-auth/socket-token').set('Cookie', cookie).expect(200);
     });
   });
 

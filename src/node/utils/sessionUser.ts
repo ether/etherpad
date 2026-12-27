@@ -7,7 +7,7 @@
  * cookie used to keep whatever privileges the account had at login time: an operator who lowered
  * `is_admin`, changed the password or deleted the account in settings.json did not affect sessions
  * that were already established. Every authorization decision therefore re-checks the session user
- * here, against the LIVE `settings.users` (it is replaced wholesale on reload, so it is never
+ * here, against the LIVE `settings.users` (reloadSettings() replaces it, so it is never
  * cached).
  *
  * Session users carry a provenance stamp set by webaccess.ts at authentication time:
@@ -76,9 +76,13 @@ const loadFingerprintKey = (): Buffer => {
   } catch (err: any) {
     if (err?.code === 'ENOENT') {
       const key = crypto.randomBytes(32);
+      // Written to a temporary file first and then linked into place, so that another process
+      // starting at the same time never reads a partly written key.
+      const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
       try {
         fs.mkdirSync(path.dirname(file), {recursive: true});
-        fs.writeFileSync(file, key, {flag: 'wx', mode: 0o600});
+        fs.writeFileSync(tmp, key, {flag: 'wx', mode: 0o600});
+        fs.linkSync(tmp, file);
         fingerprintKey = key;
         return fingerprintKey;
       } catch (writeErr: any) {
@@ -94,6 +98,8 @@ const loadFingerprintKey = (): Buffer => {
         }
         logger.warn(`Cannot create ${file} (${writeErr?.code ?? writeErr}); using a temporary ` +
             'key. Sessions from the built-in login must log in again after a restart.');
+      } finally {
+        try { fs.unlinkSync(tmp); } catch (unlinkErr) { /* never created */ }
       }
     } else {
       logger.warn(`Cannot read ${file} (${err?.code ?? err}); using a temporary key. ` +
