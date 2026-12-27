@@ -17,17 +17,41 @@ import semver from 'semver';
 import log4js from 'log4js';
 import {MapArrayType} from "../../types/MapType";
 import settings from "../../utils/Settings";
+import {revalidateSessionUser} from '../../utils/sessionUser';
 
 const pluginDefs = require('../../../static/js/pluginfw/plugin_defs');
 const logger = log4js.getLogger('adminPlugins');
 
 
+// Re-checks the socket's session user against the live settings.users and reports whether it is
+// still an admin (see hooks/express/adminsettings.ts for the same helper).
+const stillAdmin = (socket: any): boolean => {
+  const session = socket.conn?.request?.session;
+  if (!revalidateSessionUser(session)) return false;
+  return !!session?.user?.is_admin;
+};
+
 exports.socketio = (hookName:string, args:ArgsExpressType, cb:Function) => {
   const io = args.io.of('/pluginfw/installer');
   io.on('connection', (socket:any) => {
-    // @ts-ignore
-    const {session: {user: {is_admin: isAdmin} = {}} = {}} = socket.conn.request;
-    if (!isAdmin) return;
+    if (!stillAdmin(socket)) {
+      socket.emit('admin_auth_error',
+          {message: 'Not authenticated as admin. Re-authenticate and retry.'});
+      socket.disconnect(true);
+      return;
+    }
+
+    // The connect check only covers the handshake: re-check before every event this namespace
+    // handles, so a privilege change made while the socket is open takes effect too.
+    socket.use((_packet: any, next: Function) => {
+      if (!stillAdmin(socket)) {
+        socket.emit('admin_auth_error',
+            {message: 'Not authenticated as admin. Re-authenticate and retry.'});
+        socket.disconnect(true);
+        return;
+      }
+      next();
+    });
 
     const checkPluginForUpdates = async () => (await checkUpdatesAgainstCatalog()).updatable;
 

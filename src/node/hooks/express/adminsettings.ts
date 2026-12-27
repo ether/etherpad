@@ -12,6 +12,7 @@ import settings, {getEpVersion, getGitCommit, reloadSettings} from '../../utils/
 import {getLatestVersion} from '../../utils/UpdateCheck';
 import {redactSettings} from '../../utils/AdminSettingsRedact';
 import {hasSecurityContact} from '../../utils/securityContacts';
+import {revalidateSessionUser} from '../../utils/sessionUser';
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
@@ -89,11 +90,19 @@ async function mapWithConcurrency<T, R>(
 }
 
 
+// Re-checks the socket's session user against the live settings.users and reports whether it is
+// still an admin. A session that outlived its account (password changed, is_admin lowered, account
+// deleted) must not keep running admin handlers just because the socket connected while it was
+// still valid.
+const stillAdmin = (socket: any): boolean => {
+  const session = socket.conn?.request?.session;
+  if (!revalidateSessionUser(session)) return false;
+  return !!session?.user?.is_admin;
+};
+
 exports.socketio = (hookName: string, {io}: any) => {
   io.of('/settings').on('connection', (socket: any) => {
-    // @ts-ignore
-    const {session: {user: {is_admin: isAdmin} = {}} = {}} = socket.conn.request;
-    if (!isAdmin) {
+    if (!stillAdmin(socket)) {
       // Previously this branch silently returned, so a non-admin client
       // (e.g. a misrouted Traefik / OIDC session that didn't carry the
       // admin cookie) would connect, emit load/save, and get nothing
@@ -118,6 +127,18 @@ exports.socketio = (hookName: string, {io}: any) => {
     // The engine.io socket (`socket.conn`) emits "close", never "disconnect";
     // registering there would leak the socket in `adminSockets` forever.
     socket.on('disconnect', () => adminSockets.delete(socket));
+
+    // The connect check above only covers the handshake: re-check before every event this
+    // namespace handles, so a privilege change made while the socket is open takes effect too.
+    socket.use((_packet: any, next: Function) => {
+      if (!stillAdmin(socket)) {
+        socket.emit('admin_auth_error',
+            {message: 'Not authenticated as admin. Re-authenticate and retry.'});
+        socket.disconnect(true);
+        return;
+      }
+      next();
+    });
 
     socket.on('load', async (query: string): Promise<any> => {
       // Refreshed first, so the flag never depends on the file read below.

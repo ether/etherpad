@@ -8,6 +8,7 @@ import {spawn as crossSpawn} from 'cross-spawn';
 import log4js from 'log4js';
 import {ArgsExpressType} from '../../types/ArgsExpressType';
 import settings, {getEpVersion} from '../../utils/Settings';
+import {revalidateSessionUser} from '../../utils/sessionUser';
 import {
   getDetectedInstallMethod, stateFilePath, getRollbackDeps, notifyApplyFailure, isVerificationArmed,
 } from '../../updater';
@@ -35,6 +36,8 @@ const backupDir = (): string => path.join(settings.root, 'var', 'update-backup')
 let drainer: Drainer | null = null;
 
 const requireAdmin = (req: any, res: any): boolean => {
+  // Re-check the session user against the live settings.users before trusting its flags.
+  revalidateSessionUser(req.session);
   const u = req.session?.user;
   if (!u) { res.status(401).send('Authentication required'); return false; }
   if (!u.is_admin) { res.status(403).send('Forbidden'); return false; }
