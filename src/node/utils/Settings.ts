@@ -397,6 +397,8 @@ export type SettingsType = {
     requireSignature: boolean,
     /** Override the OS keyring location (passed to git verify-tag via $GNUPGHOME). */
     trustedKeysPath: string | null,
+    /** Allowed-signers file for SSH-signed tags. Null = the file shipped in src/node/updater. */
+    allowedSignersPath: string | null,
     /**
      * Tier 4: nightly window during which the scheduler is allowed to fire.
      * Null = tier 4 disabled (canAutonomous is denied with reason
@@ -686,6 +688,7 @@ const settings: SettingsType = {
     diskSpaceMinMB: 500,
     requireSignature: false,
     trustedKeysPath: null,
+    allowedSignersPath: null,
     // Tier 4: night-window during which the scheduler may fire. Null disables tier 4 only.
     // Example: { start: "03:00", end: "05:00", tz: "local" } or tz: "utc".
     maintenanceWindow: null,

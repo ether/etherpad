@@ -227,6 +227,8 @@
     "diskSpaceMinMB": 500,
     "requireSignature": false,
     "trustedKeysPath": null,
+    // Allowed-signers file for SSH-signed release tags; null = the shipped one.
+    "allowedSignersPath": null,
     "maintenanceWindow": null
   },
 

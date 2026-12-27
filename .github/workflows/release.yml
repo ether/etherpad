@@ -20,6 +20,8 @@ env:
 jobs:
   releases:
     runs-on: ubuntu-latest
+    # The tag-signing key is an environment secret, limited to this job.
+    environment: release
     steps:
       # Short-lived token from the "etherpad-release-bot" GitHub App; app
       # credentials don't expire like a PAT does. The built-in GITHUB_TOKEN
@@ -97,12 +99,44 @@ jobs:
       - uses: reitzig/actions-asciidoctor@v2.0.6
         with:
           version: 2.0.18
+      - name: Configure release tag signing
+        id: signing
+        env:
+          SIGNING_KEY: ${{ secrets.RELEASE_TAG_SIGNING_KEY }}
+          REQUIRE_SIGNED: ${{ vars.RELEASE_REQUIRE_SIGNED_TAGS }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            KEY_FILE="$RUNNER_TEMP/release-tag-signing-key"
+            (umask 077; printf '%s\n' "$SIGNING_KEY" > "$KEY_FILE")
+            git config --global gpg.format ssh
+            git config --global user.signingkey "$KEY_FILE"
+            git config --global tag.gpgSign true
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$REQUIRE_SIGNED" = "true" ]; then
+            echo "::error::RELEASE_TAG_SIGNING_KEY is not set but RELEASE_REQUIRE_SIGNED_TAGS=true"
+            exit 1
+          else
+            echo "::warning::RELEASE_TAG_SIGNING_KEY is not set; release tags will be unsigned"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Prepare release
         working-directory: etherpad
         run: |
           cd bin
           pnpm install
           pnpm run release ${{ inputs.release_type }}
+      # Fail before pushing anything if the tags did not come out signed with a
+      # key whose public half is in src/node/updater/allowed_signers.
+      - name: Verify signed release tags
+        if: steps.signing.outputs.enabled == 'true'
+        working-directory: etherpad
+        run: |
+          VERSION=$(jq -r .version src/package.json)
+          git -c gpg.ssh.allowedSignersFile=src/node/updater/allowed_signers verify-tag -- "$VERSION"
+          git -c gpg.ssh.allowedSignersFile=src/node/updater/allowed_signers verify-tag -- "v$VERSION"
+      - name: Remove release tag signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-tag-signing-key"
       - name: Push after release
         working-directory: etherpad
         run: |

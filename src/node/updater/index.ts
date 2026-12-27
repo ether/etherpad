@@ -18,7 +18,7 @@ import {parseWindow} from './MaintenanceWindow';
 import {applyUpdate, ApplyPipelineDeps} from './applyPipeline';
 import {acquireLock, releaseLock} from './lock';
 import {gitWorkingTreeClean, runPreflight} from './preflight';
-import {verifyReleaseTag} from './trustedKeys';
+import {defaultAllowedSignersPath, fetchAndVerifyTargetTag, verifyTargetTag} from './trustedKeys';
 import {createDrainer} from './SessionDrainer';
 import {appendLine} from './updateLog';
 import {isValidTag} from './refSafety';
@@ -374,11 +374,14 @@ const buildSchedulerApplyDeps = (): ApplyPipelineDeps => ({
         c.on('close', () => resolve(out.trim().length > 0));
         c.on('error', () => resolve(false));
       }),
-      verifyTag: () => verifyReleaseTag({
+      // Fetch the target tag first: it may not exist locally yet.
+      verifyTag: () => fetchAndVerifyTargetTag({
         tag,
         repoDir: settings.root,
         requireSignature: settings.updates.requireSignature,
         trustedKeysPath: settings.updates.trustedKeysPath,
+        allowedSignersPath: settings.updates.allowedSignersPath ||
+          defaultAllowedSignersPath(settings.root),
       }),
       readTargetEnginesNode: (tagName: string) => new Promise<string | null>((resolve) => {
         // Read the target tag's package.json *without* mutating the working
@@ -425,6 +428,15 @@ const buildSchedulerApplyDeps = (): ApplyPipelineDeps => ({
     targetTag,
     now: () => new Date(),
     exit: (code: number) => process.exit(code),
+    // Re-check the signature of the tag we just fetched, before checkout.
+    verifyTag: () => verifyTargetTag({
+      tag: targetTag,
+      repoDir: settings.root,
+      requireSignature: settings.updates.requireSignature,
+      trustedKeysPath: settings.updates.trustedKeysPath,
+      allowedSignersPath: settings.updates.allowedSignersPath ||
+        defaultAllowedSignersPath(settings.root),
+    }),
   }),
   performRollback: (s) => performRollback(s, getRollbackDeps()),
   appendLog: (line: string) => appendLine(logPath(), line),

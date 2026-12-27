@@ -241,6 +241,8 @@ Configured via `settings.json`. A template is available at `settings.json.templa
 
 ## Releasing
 
+Release tags are signed with an SSH key held as the `RELEASE_TAG_SIGNING_KEY` environment secret of the `release` environment; see "Release tag signing" in `doc/admin/updates.md` for the key setup, rotation and verification steps.
+
 Releases are driven almost entirely by GitHub Actions. A maintainer dispatches **one** workflow; the version bump, tagging, GitHub Release, Docker images, and snap all cascade off the pushed tag. The npm publish is a separate manual dispatch.
 
 ### Prerequisites (check these before dispatching)

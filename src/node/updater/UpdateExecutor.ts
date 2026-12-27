@@ -4,6 +4,7 @@ import {SpawnOptions} from 'node:child_process';
 import {UpdateState} from './types';
 import {appendLine} from './updateLog';
 import {assertValidTag, refsTagsForm} from './refSafety';
+import type {VerifyResult} from './trustedKeys';
 
 const logger = log4js.getLogger('updater');
 
@@ -39,6 +40,11 @@ export interface ExecutorDeps {
   now: () => Date;
   /** process.exit injection so tests can assert exit code without actually exiting. */
   exit: (code: number) => void;
+  /**
+   * Optional signature check for the target tag. Runs after `git fetch --tags`
+   * and before the checkout; a not-ok result aborts the update.
+   */
+  verifyTag?: () => Promise<VerifyResult>;
 }
 
 export type ExecutorResult =
@@ -158,6 +164,12 @@ export const executeUpdate = async (deps: ExecutorDeps): Promise<ExecutorResult>
 
     let r = await runStep(deps.spawnFn, deps.repoDir, logPath, 'git', ['fetch', '--tags', 'origin']);
     if (r.code !== 0) return fail('failed-checkout', `git fetch exit ${r.code}: ${r.stderr.trim()}`);
+
+    // Verify the freshly fetched tag before checking it out.
+    if (deps.verifyTag) {
+      const sig = await deps.verifyTag();
+      if (!sig.ok) return fail('failed-checkout', 'tag signature verification failed');
+    }
 
     // Use the refs/tags/<tag> form so even an unforeseen edge-case in the tag
     // string can't be parsed as a git option. assertValidTag above already

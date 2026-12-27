@@ -17,7 +17,7 @@ import {acquireLock, releaseLock} from '../../updater/lock';
 import {executeUpdate, SpawnFn} from '../../updater/UpdateExecutor';
 import {createDrainer, DrainBroadcastKey, Drainer} from '../../updater/SessionDrainer';
 import {gitWorkingTreeClean, runPreflight} from '../../updater/preflight';
-import {verifyReleaseTag} from '../../updater/trustedKeys';
+import {defaultAllowedSignersPath, fetchAndVerifyTargetTag, verifyTargetTag} from '../../updater/trustedKeys';
 import {tailLines, appendLine} from '../../updater/updateLog';
 import {performRollback} from '../../updater/RollbackHandler';
 import {UpdateState} from '../../updater/types';
@@ -121,11 +121,13 @@ const buildPreflightDeps = (installMethod: ReturnType<typeof getDetectedInstallM
     c.on('close', () => resolve(out.trim().length > 0));
     c.on('error', () => resolve(false));
   }),
-  verifyTag: () => verifyReleaseTag({
-    tag: '', // overridden below — we close over targetTag
+  verifyTag: (tag: string) => fetchAndVerifyTargetTag({
+    tag,
     repoDir: settings.root,
     requireSignature: settings.updates.requireSignature,
     trustedKeysPath: settings.updates.trustedKeysPath,
+    allowedSignersPath: settings.updates.allowedSignersPath ||
+      defaultAllowedSignersPath(settings.root),
   }),
   readTargetEnginesNode: (tag: string) => new Promise<string | null>((resolve) => {
     const c = spawn('git', ['show', `${tag}:package.json`],
@@ -234,12 +236,8 @@ export const expressCreateServer = (
               },
               {
                 ...baseDeps,
-                verifyTag: () => verifyReleaseTag({
-                  tag,
-                  repoDir: settings.root,
-                  requireSignature: settings.updates.requireSignature,
-                  trustedKeysPath: settings.updates.trustedKeysPath,
-                }),
+                // Fetch the target tag first: it may not exist locally yet.
+                verifyTag: () => baseDeps.verifyTag(tag),
               },
             );
           },
@@ -270,6 +268,15 @@ export const expressCreateServer = (
             targetTag: tag,
             now: () => new Date(),
             exit: (code: number) => process.exit(code),
+            // Re-check the signature of the tag we just fetched, before checkout.
+            verifyTag: () => verifyTargetTag({
+              tag,
+              repoDir: settings.root,
+              requireSignature: settings.updates.requireSignature,
+              trustedKeysPath: settings.updates.trustedKeysPath,
+              allowedSignersPath: settings.updates.allowedSignersPath ||
+                defaultAllowedSignersPath(settings.root),
+            }),
           }),
           performRollback: (s) => performRollback(s, getRollbackDeps()),
           appendLog: (line) => appendLine(logPath(), line),
