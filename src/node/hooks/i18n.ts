@@ -100,6 +100,8 @@ const getAllLocales = () => {
     });
   }
 
+  // Plugins can provide sr.json, but core Serbian strings live in sr-ec.json.
+  if (locales.sr) locales.sr = {...locales['sr-ec'], ...locales.sr};
   return locales;
 };
 

@@ -85,12 +85,14 @@ describe(__filename, function () {
     expectLocale(localize(undefined, browser, 'en'), code);
   });
 
-  it('prefers a plugin-provided sr locale over sr-ec', function () {
-    index.sr = {'plugin.title': 'Plugin'};
+  it.each(['sr', 'sr-RS'])('uses the merged plugin locale for %s', function (lang) {
+    index.sr = {...read('sr-ec'), 'plugin.title': 'Plugin'};
     try {
-      const html10n = localize('sr', 'en');
+      const html10n = localize(lang, 'en');
       expect(html10n.getLanguage()).toBe('sr');
       expect(html10n.get('plugin.title')).toBe('Plugin');
+      expect(localize('sr-el', lang, 'en').get('pad.settings.about'))
+          .toBe(read('en')['pad.settings.about']);
     } finally {
       delete index.sr;
     }
