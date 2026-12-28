@@ -40,6 +40,9 @@ export class Html10n {
         str = opts['two'];
       } else if (index in opts) {
         str = opts[index];
+      } else {
+        // Serbian asks for "few"/"many", which its translations don't provide.
+        str = opts['other'];
       }
 
       return str;
@@ -475,15 +478,18 @@ export class Html10n {
     if ('string' === typeof langs) {
       langs = [langs];
     }
-    let i = 0
-    langs.forEach((lang) => {
-      if(!lang) return;
-      langs[i++] = lang;
-      if(~lang.indexOf('-')) langs[i++] = lang.substring(0, lang.indexOf('-'));
-    })
+    // Follow each tag with its base language ('pt-br' -> 'pt') in a new list, so
+    // later fallbacks (such as 'en') are never overwritten.
+    const expanded: string[] = []
+    for (const lang of langs) {
+      if (!lang) continue;
+      expanded.push(lang)
+      if (lang.includes('-')) expanded.push(lang.substring(0, lang.indexOf('-')))
+    }
 
-    this.build(langs, (er: null, translations: Map<string, any>) =>{
+    this.build(expanded, (er: null, translations: Map<string, any>) =>{
       this.translations = translations
+      this._pluralRules = undefined
       this.translateElement(translations)
       this.mt.trigger('localized')
     })
@@ -530,29 +536,19 @@ export class Html10n {
       if(!lang) return next();
       this.loader!.load(lang, next)
     }, () =>{
-      let lang;
-      langs.reverse()
+      // Use the locale each requested tag was loaded as ('sr-Cyrl-RS' -> 'sr-ec', 'zh-CN' -> 'zh-hans').
+      const loaded = langs.map((lang) => lang && this.loader!.resolve(lang)).reverse()
 
       // loop through the priority array...
-      for (let i=0, n=langs.length; i < n; i++) {
-        lang = langs[i]
+      for (let i=0, n=loaded.length; i < n; i++) {
+        const lang = loaded[i]
         if(!lang) continue;
-        if(!langs.includes(lang)) {// uh, we don't have this lang availbable..
-          // then check for related langs
-          if(~lang.indexOf('-') != -1) {
-            lang = lang.split('-')[0];
-          }
-          let l: string|undefined = ''
-          for(l of langs) {
-            if(l && lang != l && l.indexOf(lang) === 0) {
-              lang = l
-              break;
-            }
-          }
-
-          // @ts-ignore
-          if(lang != l) continue;
-        }
+        // Don't fill gaps with another variant of a language that a higher-priority
+        // entry provides: 'sr' loads 'sr-ec', which must not mix Cyrillic into
+        // 'sr-el' (likewise 'zh-hans' into 'zh-hant').
+        const base = lang.split('-')[0]
+        if (lang !== base && loaded.slice(i + 1).some((higher) => higher && higher !== lang &&
+            higher.split('-')[0] === base && this.loader!.langs.has(higher))) continue;
 
 
         // ... and apply all strings of the current lang in the list
@@ -727,7 +723,8 @@ export class Html10n {
   }
 
   substMacros(key: string, str:string, args:any) {
-    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((\s*([a-zA-Z]+)\: ?([ a-zA-Z{}]+),?)+)*\s*\]\}/ //.exec('{[ plural(n) other: are {{n}}, one: is ]}')
+    // Keep all options in capture 3 and require a separator so they can't be split ambiguously.
+    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((?:\s*[a-zA-Z]+:[ a-zA-Z\p{Script=Cyrillic}{}]+(?:,|(?=\])))*)\s*\]\}/u
       , match
 
     // Where the next search starts. Advanced past unknown macros so they are
@@ -750,7 +747,7 @@ export class Html10n {
       const index = match.index + start
 
       if(optv) {
-        optv.match(/(?=\s*)([a-zA-Z]+)\: ?([ a-zA-Z{}]+)(?=,?)/g)!.forEach(function(arg) {
+        optv.match(/(?=\s*)([a-zA-Z]+): ?([ a-zA-Z\p{Script=Cyrillic}{}]+)(?=,?)/gu)!.forEach(function(arg) {
           const parts = arg.split(':')
             , name = parts[0];
           opts[name] = parts[1].trim()
@@ -855,11 +852,18 @@ class Loader {
   private resources: any
   private cache: Map<string, any>
   langs: Map<string, any>
+  // Requested tag -> locale code its strings are stored under in `langs`.
+  private resolved: Map<string, string>
 
   constructor(resources: any) {
     this.resources = resources;
     this.cache = new Map();
     this.langs = new Map();
+    this.resolved = new Map();
+  }
+
+  resolve(lang: string) {
+    return this.resolved.get(lang) ?? lang
   }
 
   load(lang: string, callback: LoaderFunc) {
@@ -938,10 +942,14 @@ class Loader {
     // NOTE: translatewiki.net use all lowercase form by default ('en-gb' insted of 'en-GB')
     function getJsonLangCode(bcp47Lang: string) {
       const jsonLang = bcp47Lang.toLowerCase();
+      // A plugin may provide its own locales/sr.json.
+      if (jsonLang === 'sr' && data[jsonLang]) return jsonLang;
       // BCP 47 => JSON
       const langCodeMap = new Map([
-        ['sr-ec', 'sr-cyrl'],
-        ['sr-el', 'sr-latn'],
+        ['sr', 'sr-ec'],
+        ['sr-cyrl', 'sr-ec'],
+        ['sr-latn', 'sr-el'],
+        ['sr-me', 'sr-el'],
         ['zh-hk', 'zh-hant-hk'],
       ])
 
@@ -995,6 +1003,7 @@ class Loader {
     }
 
 
+    this.resolved.set(lang, jsonLangCode)
     lang = jsonLangCode
 
     if('string' === typeof data[lang]) {

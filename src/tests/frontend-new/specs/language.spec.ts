@@ -114,4 +114,51 @@ test.describe('Language select and change', function () {
       await context.close()
     }
   });
+
+  for (const [lang, bold] of [['sr-ec', 'Подебљано (Ctrl+B)'], ['sr-el', 'Podebljano (Ctrl+B)']]) {
+    test(`translates the toolbar to ${lang} and back to English`, async function ({page}) {
+      const boldItem = page.locator('.buttonicon-bold').locator('..');
+      const pick = async (code: string) => {
+        await langDropdown(page).locator('.current').click();
+        await page.locator('.nice-select.open').locator(`[data-value=${code}]`).click();
+      };
+      await showSettings(page);
+
+      await pick(lang);
+      await expect(boldItem).toHaveAttribute('title', bold);
+      if (lang === 'sr-el') {
+        await expect(page.locator('[data-l10n-id="pad.settings.about"]'))
+            .not.toHaveText(/[\u0400-\u04FF]/);
+      }
+
+      // The choice comes from the language cookie after a reload.
+      await page.reload();
+      await expect(boldItem).toHaveAttribute('title', bold);
+
+      await showSettings(page);
+      await pick('en');
+      await expect(boldItem).toHaveAttribute('title', 'Bold (Ctrl+B)');
+    });
+  }
+
+  for (const [locale, bold, name] of [
+    ['sr-Cyrl-RS', 'Подебљано (Ctrl+B)', 'српски (ћирилица)'],
+    ['sr-Latn-RS', 'Podebljano (Ctrl+B)', 'srpski (latinica)'],
+    ['zh-CN', '粗体（Ctrl-B）', '中文（简体）'],
+    ['zh-TW', '粗體（Ctrl+B）', '中文（繁體）'],
+  ]) {
+    test(`detects the browser language ${locale}`, async function ({browser}) {
+      const context = await browser.newContext({locale});
+      const page = await context.newPage();
+      try {
+        await goToNewPad(page);
+        await expect(page.locator('.buttonicon-bold').locator('..'))
+            .toHaveAttribute('title', bold);
+        await showSettings(page);
+        await expect(langDropdown(page).locator('.current')).toContainText(name);
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });
