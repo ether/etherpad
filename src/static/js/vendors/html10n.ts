@@ -724,7 +724,7 @@ export class Html10n {
 
   substMacros(key: string, str:string, args:any) {
     // Keep all options in capture 3 and require a separator so they can't be split ambiguously.
-    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((?:\s*[a-zA-Z]+:[ a-zA-Z\p{Script=Cyrillic}{}]+(?:,|(?=\])))*)\s*\]\}/u
+    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((?:\s*[a-zA-Z]+:[^,:[\]]+(?:,|(?=\])))*)\s*\]\}/u
       , match
 
     // Where the next search starts. Advanced past unknown macros so they are
@@ -746,12 +746,8 @@ export class Html10n {
       }
       const index = match.index + start
 
-      if(optv) {
-        optv.match(/(?=\s*)([a-zA-Z]+): ?([ a-zA-Z\p{Script=Cyrillic}{}]+)(?=,?)/gu)!.forEach(function(arg) {
-          const parts = arg.split(':')
-            , name = parts[0];
-          opts[name] = parts[1].trim()
-        })
+      for (const [, name, value] of optv.matchAll(/([a-zA-Z]+):([^,]+)/g)) {
+        opts[name] = value.trim()
       }
 
       let param
