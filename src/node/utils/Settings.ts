@@ -421,9 +421,10 @@ export type SettingsType = {
   /**
    * Contacts for the RFC 9116 security.txt endpoint (/.well-known/security.txt
    * and the legacy /security.txt). Null (the default) means no contact is
-   * configured and both paths answer 404. A value is either a single entry, a
-   * comma/semicolon-separated string of entries (what the one-line admin
-   * settings field produces for several contacts), or an array of entries;
+   * configured and both paths answer 404. A value is either a single entry
+   * or an array of entries, and an entry may itself be a
+   * comma/semicolon-separated string of contacts (what the one-line admin
+   * settings field produces for several contacts);
    * each entry is a plain email address ("admin@example.org",
    * served as "mailto:admin@example.org") or a URI starting with "mailto:",
    * "https://" or "tel:". Entries containing control characters or whitespace,

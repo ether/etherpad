@@ -110,42 +110,71 @@ const normalizeOne = (raw: unknown): string | null => {
   return trimmed;
 };
 
+// A comma/semicolon only separates two contacts when what follows it starts
+// another contact: a mailto:/https://tel: URI or a bare email address. A
+// separator inside a single contact — the ";v=1" in an https path, the
+// ";ext=12" in a tel: URI — is not followed by a contact start, so it is
+// never a split point and the value is never silently truncated there.
+const CONTACT_SEPARATOR_RE = /\s*[,;]\s*(?=mailto:|https:\/\/|tel:|[^\s,;:\/@]+@)/gi;
+
+/**
+ * Expand one configured entry into the contacts it holds, or null when it
+ * holds none. The split form is preferred when it produces two or more
+ * parts that all validate — that is also what rescues a list like
+ * "https://example.org/security,admin@example.org", which parses as one
+ * https URI with a comma in its path and would otherwise swallow the email
+ * silently. When the split does not fully validate, the whole value is
+ * treated as a single entry, so a malformed list is rejected (and warned
+ * about) as written instead of serving a truncated subset of it.
+ */
+const expandEntry = (trimmed: string): string[] | null => {
+  const parts = trimmed.split(CONTACT_SEPARATOR_RE)
+      .map((part) => part.trim()).filter(Boolean);
+  if (parts.length >= 2) {
+    const normalized = parts.map(normalizeOne);
+    if (normalized.every((contact) => contact != null)) {
+      return normalized as string[];
+    }
+  }
+  const single = normalizeOne(trimmed);
+  return single == null ? null : [single];
+};
+
 /**
  * Turn the configured `securityContact` value (null, a string, or an array of
  * strings) into the list of contact URIs to serve. Invalid entries are dropped
  * and reported back so the caller can warn about them once.
  *
- * A single string may also hold several contacts separated by commas or
- * semicolons: the admin settings field is a one-line text input, so that is
- * how an operator naturally enters more than one contact there. Without this,
- * the whole value was rejected as one malformed entry — the admin page kept
+ * An entry may also hold several contacts separated by commas or semicolons:
+ * the admin settings field is a one-line text input, so that is how an
+ * operator naturally enters more than one contact there. Without this, the
+ * whole value was rejected as one malformed entry — the admin page kept
  * showing "No security contact is configured" and security.txt answered 404
- * even though a contact was plainly set in settings.json (#8767). The value
- * is tried whole first, so a single URI that legitimately contains a comma
- * or semicolon (an https:// path or query) is never split apart.
+ * even though a contact was plainly set in settings.json (#8767). This
+ * applies to a single string and to array elements alike. See expandEntry()
+ * for how a separated string is told apart from a single contact that merely
+ * contains a comma or semicolon.
  */
 export const parseSecurityContacts = (value: unknown): SecurityContactsResult => {
   const entries = value == null ? [] : (Array.isArray(value) ? value : [value]);
   const contacts: string[] = [];
   const rejected: string[] = [];
   for (const entry of entries) {
-    const normalized = normalizeOne(entry);
-    if (normalized != null) {
-      contacts.push(normalized);
+    if (typeof entry !== 'string') {
+      rejected.push(JSON.stringify(entry ?? null));
       continue;
     }
-    if (typeof entry === 'string' && /[,;]/.test(entry)) {
-      const parts = entry.split(/[,;]/).map((part) => part.trim()).filter(Boolean);
-      if (parts.length > 0) {
-        for (const part of parts) {
-          const partNormalized = normalizeOne(part);
-          if (partNormalized == null) rejected.push(part);
-          else contacts.push(partNormalized);
-        }
-        continue;
-      }
+    const trimmed = entry.trim();
+    let expanded = trimmed ? expandEntry(trimmed) : null;
+    if (expanded == null && /[,;]$/.test(trimmed)) {
+      // A trailing separator ("a@b.co,") is list punctuation with nothing
+      // after it, not part of the contact. Only reached when the value as
+      // written does not validate, so a URI legitimately ending in a comma
+      // or semicolon is still served exactly as written.
+      expanded = expandEntry(trimmed.replace(/[,;\s]+$/, ''));
     }
-    rejected.push(typeof entry === 'string' ? entry : JSON.stringify(entry ?? null));
+    if (expanded == null) rejected.push(entry);
+    else contacts.push(...expanded);
   }
   return {contacts, rejected};
 };

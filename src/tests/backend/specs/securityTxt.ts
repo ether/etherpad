@@ -448,10 +448,39 @@ describe(__filename, function () {
       assert.equal(hasSecurityContact('a@b.co, c@d.ef'), true);
     });
 
-    it('keeps the valid parts of a separated string and reports the rest', function () {
+    it('splits array elements the same way as a single string', function () {
+      assert.deepEqual(parseSecurityContacts(['a@b.co, c@d.ef']).contacts,
+          ['mailto:a@b.co', 'mailto:c@d.ef']);
+    });
+
+    // A separator inside a single contact is not a list separator: splitting
+    // there would publish a truncated contact the operator never wrote.
+    it('does not truncate a contact at a semicolon inside it', function () {
+      assert.deepEqual(
+          parseSecurityContacts('https://example.org/report;v=1, https://example.org/other')
+              .contacts,
+          ['https://example.org/report;v=1', 'https://example.org/other']);
+      const tel = parseSecurityContacts('tel:+1-555-1234;ext=12');
+      assert.deepEqual(tel.contacts, []);
+      assert.deepEqual(tel.rejected, ['tel:+1-555-1234;ext=12']);
+    });
+
+    // The mirror image: a list whose first entry is an https URI parses as
+    // one URI with a comma/semicolon in its path, so the later contacts must
+    // be split out explicitly or they disappear without a warning.
+    it('splits a list that would otherwise parse as one https URI', function () {
+      assert.deepEqual(
+          parseSecurityContacts('https://example.org/security,admin@example.org').contacts,
+          ['https://example.org/security', 'mailto:admin@example.org']);
+      assert.deepEqual(
+          parseSecurityContacts('https://a.example/sec;https://b.example/sec').contacts,
+          ['https://a.example/sec', 'https://b.example/sec']);
+    });
+
+    it('rejects a separated string as a whole when a part is invalid', function () {
       const r = parseSecurityContacts('a@b.co, not-an-email, http://example.org');
-      assert.deepEqual(r.contacts, ['mailto:a@b.co']);
-      assert.deepEqual(r.rejected, ['not-an-email', 'http://example.org']);
+      assert.deepEqual(r.contacts, []);
+      assert.deepEqual(r.rejected, ['a@b.co, not-an-email, http://example.org']);
     });
 
     it('does not split a single URI that contains a comma or semicolon', function () {
