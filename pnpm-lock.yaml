@@ -214,8 +214,8 @@ importers:
         specifier: ^5.108.11
         version: 5.108.11(@types/react@19.3.4)(react@19.3.1)
       '@tanstack/react-query-devtools':
-        specifier: ^5.108.9
-        version: 5.108.9(@tanstack/react-query@5.108.11(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1)
+        specifier: ^5.108.11
+        version: 5.108.11(@tanstack/react-query@5.108.11(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1)
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
@@ -1894,16 +1894,13 @@ packages:
   '@tanstack/query-core@5.108.11':
     resolution: {integrity: sha512-+sNEl9tmsH9Zb2uQYH72ykLzINthofxFpaJP0F4vXpER7ok+EDXeJDq4bv50rMEpADd/RsTWuVkFecUOmnfbhQ==}
 
-  '@tanstack/query-core@5.108.9':
-    resolution: {integrity: sha512-ymbA7PTXmWQPAxCnw6FyOzsQuUQih6RbA0SE3hUIVitjIbgR0uni2RBg/hmCs5TiPJlQTidtDfwK6DRUrb7zRw==}
+  '@tanstack/query-devtools@5.108.11':
+    resolution: {integrity: sha512-k8X53I0Es++WUJp/Ph7CapX3tyrBhzPuTLvkAiNVXfGs6g/wYpBjVwO+HI4OjTAmMX07x86YChYRs1VaUN/bew==}
 
-  '@tanstack/query-devtools@5.108.9':
-    resolution: {integrity: sha512-cEFjN67tCiIZnEZF+DxtBJPzcgmbkoC4MTe841uyyTsEAbeY2XvPNc808oUETRsLXLrOCSOsVe5P5MyU/TXakA==}
-
-  '@tanstack/react-query-devtools@5.108.9':
-    resolution: {integrity: sha512-beqxNtVyCv5BkairWsNS8moazD0KfgiVjehbviAeYjJq2xmDjP/8p2JEFfPI7kUXFk4c5JgmDYvyPzyDGF+8yg==}
+  '@tanstack/react-query-devtools@5.108.11':
+    resolution: {integrity: sha512-WDRXuSAoGJWqYEIqscLFROpbHYC8sLsUeVyIzamhX6+19ui9sdEaIsDQ06P4EephzDRwvAI8iBdAn5lNLXNNAg==}
     peerDependencies:
-      '@tanstack/react-query': ^5.108.9
+      '@tanstack/react-query': ^5.108.11
       '@types/react': ^18 || ^19
       react: ^18 || ^19
     peerDependenciesMeta:
@@ -5252,8 +5249,8 @@ packages:
     resolution: {integrity: sha512-LJhUYUvItdQ0LkJTmPeaEObWXAqFyfmP85x0tch/ez9cahmhlBBLbIqDFnvBnUJGagb0JbIQrkBs1wJ+yRYpEw==}
     engines: {node: '>= 10.0.0', npm: '>= 3.0.0'}
 
-  solid-js@1.9.20:
-    resolution: {integrity: sha512-7zEbPxRU5/hHX8O/rYtQ34p/wq44w09gv0u4+myOW5Ode8unKhoG5FbcGlqRXKqqDuDW9yOJ1OXoHgUUl/1f3Q==}
+  solid-js@1.9.21:
+    resolution: {integrity: sha512-KN9H1aPHJHJG3si1y1PUJVohSellzJ2U2ls7HyfaRgYhBuVcXt7djyrLrEShDERfF1V0KfRvNa/QoMowawQbVQ==}
 
   solid-presence@0.2.0:
     resolution: {integrity: sha512-YM92o+jvpzX3XGaD4rLYmq/Kc2ZVh47GSCLEufHBFQQIurvZTs8SoGJxO8BJGNDxBKdcS8F3dYhW1SDXp4BNjA==}
@@ -6271,10 +6268,10 @@ snapshots:
       hashery: 1.5.1
       keyv: 5.6.0
 
-  '@corvu/utils@0.4.2(solid-js@1.9.20)':
+  '@corvu/utils@0.4.2(solid-js@1.9.21)':
     dependencies:
       '@floating-ui/dom': 1.8.0
-      solid-js: 1.9.20
+      solid-js: 1.9.21
 
   '@docsearch/css@4.7.1': {}
 
@@ -6518,27 +6515,27 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@kobalte/core@0.13.14(solid-js@1.9.20)':
+  '@kobalte/core@0.13.14(solid-js@1.9.21)':
     dependencies:
       '@floating-ui/dom': 1.8.0
       '@internationalized/number': 3.6.8
-      '@kobalte/utils': 0.9.2(solid-js@1.9.20)
-      '@solid-primitives/props': 3.2.4(solid-js@1.9.20)
-      '@solid-primitives/resize-observer': 2.2.0(solid-js@1.9.20)
-      solid-js: 1.9.20
-      solid-presence: 0.2.0(solid-js@1.9.20)
-      solid-prevent-scroll: 0.1.11(solid-js@1.9.20)
+      '@kobalte/utils': 0.9.2(solid-js@1.9.21)
+      '@solid-primitives/props': 3.2.4(solid-js@1.9.21)
+      '@solid-primitives/resize-observer': 2.2.0(solid-js@1.9.21)
+      solid-js: 1.9.21
+      solid-presence: 0.2.0(solid-js@1.9.21)
+      solid-prevent-scroll: 0.1.11(solid-js@1.9.21)
 
-  '@kobalte/utils@0.9.2(solid-js@1.9.20)':
+  '@kobalte/utils@0.9.2(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/event-listener': 2.4.6(solid-js@1.9.20)
-      '@solid-primitives/keyed': 1.5.3(solid-js@1.9.20)
-      '@solid-primitives/map': 0.4.13(solid-js@1.9.20)
-      '@solid-primitives/media': 2.3.6(solid-js@1.9.20)
-      '@solid-primitives/props': 3.2.4(solid-js@1.9.20)
-      '@solid-primitives/refs': 1.1.4(solid-js@1.9.20)
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/event-listener': 2.4.6(solid-js@1.9.21)
+      '@solid-primitives/keyed': 1.5.3(solid-js@1.9.21)
+      '@solid-primitives/map': 0.4.13(solid-js@1.9.21)
+      '@solid-primitives/media': 2.3.6(solid-js@1.9.21)
+      '@solid-primitives/props': 3.2.4(solid-js@1.9.21)
+      '@solid-primitives/refs': 1.1.4(solid-js@1.9.21)
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
   '@mongodb-js/saslprep@1.5.5':
     dependencies:
@@ -7051,73 +7048,73 @@ snapshots:
 
   '@socket.io/component-emitter@3.1.2': {}
 
-  '@solid-primitives/event-listener@2.4.6(solid-js@1.9.20)':
+  '@solid-primitives/event-listener@2.4.6(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/keyed@1.5.3(solid-js@1.9.20)':
+  '@solid-primitives/keyed@1.5.3(solid-js@1.9.21)':
     dependencies:
-      solid-js: 1.9.20
+      solid-js: 1.9.21
 
-  '@solid-primitives/map@0.4.13(solid-js@1.9.20)':
+  '@solid-primitives/map@0.4.13(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/trigger': 1.2.4(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/trigger': 1.2.4(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/media@2.3.6(solid-js@1.9.20)':
+  '@solid-primitives/media@2.3.6(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/event-listener': 2.4.6(solid-js@1.9.20)
-      '@solid-primitives/rootless': 1.5.4(solid-js@1.9.20)
-      '@solid-primitives/static-store': 0.1.4(solid-js@1.9.20)
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/event-listener': 2.4.6(solid-js@1.9.21)
+      '@solid-primitives/rootless': 1.5.4(solid-js@1.9.21)
+      '@solid-primitives/static-store': 0.1.4(solid-js@1.9.21)
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/props@3.2.4(solid-js@1.9.20)':
+  '@solid-primitives/props@3.2.4(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/refs@1.1.4(solid-js@1.9.20)':
+  '@solid-primitives/refs@1.1.4(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/resize-observer@2.2.0(solid-js@1.9.20)':
+  '@solid-primitives/resize-observer@2.2.0(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/event-listener': 2.4.6(solid-js@1.9.20)
-      '@solid-primitives/rootless': 1.5.4(solid-js@1.9.20)
-      '@solid-primitives/static-store': 0.1.4(solid-js@1.9.20)
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/event-listener': 2.4.6(solid-js@1.9.21)
+      '@solid-primitives/rootless': 1.5.4(solid-js@1.9.21)
+      '@solid-primitives/static-store': 0.1.4(solid-js@1.9.21)
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/rootless@1.5.4(solid-js@1.9.20)':
+  '@solid-primitives/rootless@1.5.4(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/static-store@0.1.4(solid-js@1.9.20)':
+  '@solid-primitives/static-store@0.1.4(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/storage@1.3.11(solid-js@1.9.20)':
+  '@solid-primitives/storage@1.3.11(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/transition-group@1.1.2(solid-js@1.9.20)':
+  '@solid-primitives/transition-group@1.1.2(solid-js@1.9.21)':
     dependencies:
-      solid-js: 1.9.20
+      solid-js: 1.9.21
 
-  '@solid-primitives/trigger@1.2.4(solid-js@1.9.20)':
+  '@solid-primitives/trigger@1.2.4(solid-js@1.9.21)':
     dependencies:
-      '@solid-primitives/utils': 6.4.1(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/utils': 6.4.1(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  '@solid-primitives/utils@6.4.1(solid-js@1.9.20)':
+  '@solid-primitives/utils@6.4.1(solid-js@1.9.21)':
     dependencies:
-      solid-js: 1.9.20
+      solid-js: 1.9.21
 
   '@surrealdb/cbor@2.0.0-alpha.4': {}
 
@@ -7138,24 +7135,22 @@ snapshots:
 
   '@tanstack/query-core@5.108.11': {}
 
-  '@tanstack/query-core@5.108.9': {}
-
-  '@tanstack/query-devtools@5.108.9':
+  '@tanstack/query-devtools@5.108.11':
     dependencies:
-      '@kobalte/core': 0.13.14(solid-js@1.9.20)
-      '@solid-primitives/keyed': 1.5.3(solid-js@1.9.20)
-      '@solid-primitives/resize-observer': 2.2.0(solid-js@1.9.20)
-      '@solid-primitives/storage': 1.3.11(solid-js@1.9.20)
+      '@kobalte/core': 0.13.14(solid-js@1.9.21)
+      '@solid-primitives/keyed': 1.5.3(solid-js@1.9.21)
+      '@solid-primitives/resize-observer': 2.2.0(solid-js@1.9.21)
+      '@solid-primitives/storage': 1.3.11(solid-js@1.9.21)
       '@tanstack/match-sorter-utils': 9.1.2
-      '@tanstack/query-core': 5.108.9
-      '@tanstack/solid-virtual': 3.13.53(solid-js@1.9.20)
-      solid-js: 1.9.20
-      solid-transition-group: 0.2.3(solid-js@1.9.20)
+      '@tanstack/query-core': 5.108.11
+      '@tanstack/solid-virtual': 3.13.53(solid-js@1.9.21)
+      solid-js: 1.9.21
+      solid-transition-group: 0.2.3(solid-js@1.9.21)
       superjson: 2.2.6
 
-  '@tanstack/react-query-devtools@5.108.9(@tanstack/react-query@5.108.11(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1)':
+  '@tanstack/react-query-devtools@5.108.11(@tanstack/react-query@5.108.11(@types/react@19.3.4)(react@19.3.1))(@types/react@19.3.4)(react@19.3.1)':
     dependencies:
-      '@tanstack/query-devtools': 5.108.9
+      '@tanstack/query-devtools': 5.108.11
       '@tanstack/react-query': 5.108.11(@types/react@19.3.4)(react@19.3.1)
       react: 19.3.1
     optionalDependencies:
@@ -7168,10 +7163,10 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.4
 
-  '@tanstack/solid-virtual@3.13.53(solid-js@1.9.20)':
+  '@tanstack/solid-virtual@3.13.53(solid-js@1.9.21)':
     dependencies:
       '@tanstack/virtual-core': 3.19.11
-      solid-js: 1.9.20
+      solid-js: 1.9.21
 
   '@tanstack/virtual-core@3.19.11': {}
 
@@ -10833,27 +10828,27 @@ snapshots:
       ip-address: 10.7.6
       smart-buffer: 4.2.0
 
-  solid-js@1.9.20:
+  solid-js@1.9.21:
     dependencies:
       csstype: 3.2.3
       seroval: 1.6.12
       seroval-plugins: 1.6.12(seroval@1.6.12)
 
-  solid-presence@0.2.0(solid-js@1.9.20):
+  solid-presence@0.2.0(solid-js@1.9.21):
     dependencies:
-      '@corvu/utils': 0.4.2(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@corvu/utils': 0.4.2(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  solid-prevent-scroll@0.1.11(solid-js@1.9.20):
+  solid-prevent-scroll@0.1.11(solid-js@1.9.21):
     dependencies:
-      '@corvu/utils': 0.4.2(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@corvu/utils': 0.4.2(solid-js@1.9.21)
+      solid-js: 1.9.21
 
-  solid-transition-group@0.2.3(solid-js@1.9.20):
+  solid-transition-group@0.2.3(solid-js@1.9.21):
     dependencies:
-      '@solid-primitives/refs': 1.1.4(solid-js@1.9.20)
-      '@solid-primitives/transition-group': 1.1.2(solid-js@1.9.20)
-      solid-js: 1.9.20
+      '@solid-primitives/refs': 1.1.4(solid-js@1.9.21)
+      '@solid-primitives/transition-group': 1.1.2(solid-js@1.9.21)
+      solid-js: 1.9.21
 
   source-map-js@1.2.2: {}
 
