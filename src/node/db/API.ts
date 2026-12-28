@@ -691,6 +691,24 @@ exports.restoreRevision = async (padID: string, rev: number, authorId = '') => {
   if (lastLineStart > 0) builder.remove(lastLineStart, removed.match(/\n/g).length);
   builder.remove(removed.length - lastLineStart, 0);
 
+  // Restore the attributes on the retained final newline to match the target revision.
+  const lastCharAttribs = (attribs: string): string => {
+    let last = '';
+    for (const op of deserializeOps(attribs)) last = op.attribs;
+    return last;
+  };
+  const oldFinalAttribs = AttributeMap.fromString(lastCharAttribs(pad.atext.attribs), pad.pool);
+  const newFinalAttribs = AttributeMap.fromString(lastCharAttribs(atext.attribs), pad.pool);
+  const finalDiff = new AttributeMap(pad.pool);
+  for (const [key, value] of oldFinalAttribs) {
+    if (newFinalAttribs.get(key) !== value) finalDiff.set(key, newFinalAttribs.get(key) || '');
+  }
+  for (const [key, value] of newFinalAttribs) {
+    if (oldFinalAttribs.get(key) !== value) finalDiff.set(key, value);
+  }
+  const finalDiffStr = finalDiff.toString();
+  if (finalDiffStr) builder.keep(1, 1, finalDiffStr);
+
   const changeset = builder.toString();
 
   await pad.appendRevision(changeset, authorId);
