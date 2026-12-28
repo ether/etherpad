@@ -42,7 +42,7 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "express-session": "^1.19.0",
-    "formidable": "^3.5.4",
+    "formidable": "^3.5.6",
     "html-to-docx": "^2.0.0",
     "entities": "^9.0.0",
     "htmlparser2": "^12.0.0",
