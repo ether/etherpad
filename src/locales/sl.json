@@ -60,6 +60,7 @@
 	"security.contact.fieldLabel": "Varnostni stik",
 	"security.contact.usage": "Karkoli nastavite tukaj, je javno – kdorkoli si to lahko prebere na /.well-known/security.txt, zato uporabite naslov vloge, kot je varnost@vaša-domena, namesto osebnega. Projekt Etherpad ga uporablja le za obveščanje o varnostni težavi z vašo instanco, nikoli za kaj drugega.",
 	"index.newPad": "Nov blokec",
+	"index.copyLinkManualHint": "Kopiranje v tem brskalniku ni mogoče. Izberite zgornjo kodo in jo skopirajte ročno.",
 	"index.createOpenPad": "ali pa ustvari/odpri blokec z imenom:",
 	"index.openPad": "odpri obstoječ blokec z imenom:",
 	"pad.toolbar.bold.title": "Krepko (Ctrl + B)",

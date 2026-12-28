@@ -250,6 +250,7 @@
 	"index.copyLink": "2. Copia o código de transferencia",
 	"index.copyLinkDescription": "Fai clic no botón de embaixo para copiar o código de transferencia no portapapeis. O código só se pode usar unha vez e caduca aos 5 minutos.",
 	"index.copyLinkButton": "Copiar o código no portapapeis",
+	"index.copyLinkManualHint": "A copia non está dispoñible neste navegador. Selecciona o código de arriba e cópiao manualmente.",
 	"index.sessionTransferError": "Non se pode transferir a sesión. Inténtao de novo.",
 	"index.transferToSystem": "3. Pega o código de transferencia",
 	"index.transferToSystemDescription": "Pega o código de transferencia que copiaches no outro navegador ou dispositivo no campo de embaixo.",
