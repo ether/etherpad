@@ -29,18 +29,23 @@ const run = (lang: string, calls: any[]): any[] | null => {
     ['--import', 'tsx', '--input-type=module', '-e', script, JSON.stringify([lang, calls])],
     {cwd: srcDir, encoding: 'utf8', timeout: 20000},
   );
-  if (r.status !== 0 || !r.stdout) return null;
+  if (r.status !== 0 || !r.stdout) {
+    console.error(r.stderr);
+    return null;
+  }
   return JSON.parse(r.stdout);
 };
 
 describe(__filename, function () {
   it('uses the general form when the parameter is missing', function () {
     const res = run('en', [['k', '{[ plural(n) one: file, other: files ]}', {count: 3}]]);
+    expect(res).not.toBeNull();
     expect(res).toEqual(['files']);
   }, 30000);
 
   it('inserts nothing when the parameter is missing and there is no general form', function () {
     const res = run('en', [['k', 'a{[ plural(n) one: file ]}b', {}]]);
+    expect(res).not.toBeNull();
     expect(res).toEqual(['ab']);
   }, 30000);
 
@@ -62,6 +67,7 @@ describe(__filename, function () {
       ['k', '{[ plural(count) one: day, other: days ]}', {count: 1}],
       ['k', '{[ plural(count) one: day, other: days ]}', {count: 4}],
     ]);
+    expect(res).not.toBeNull();
     expect(res).toEqual(['day', 'days']);
   }, 30000);
 });
