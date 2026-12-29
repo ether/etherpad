@@ -581,12 +581,16 @@ class PadModeController {
   private setChatHeaderTime(time: string): void {
     if (!this.chatHeaderEl) return;
     this.chatHeaderEl.setAttribute('data-l10n-args', JSON.stringify({time}));
-    // html10n is not always loaded; fall back to the bare time.
+    // html10n may not be loaded, or its translations may not have arrived
+    // yet (get() then returns undefined); keep the previous literal fallback.
+    // Once html10n translates the page it renders the label from the args.
     const html10n: any = (window as any).html10n;
     const label = (html10n && typeof html10n.get === 'function')
         ? html10n.get('pad.historyMode.chat.replayHeader', {time})
-        : time;
-    this.chatHeaderEl.textContent = label;
+        : undefined;
+    this.chatHeaderEl.textContent = typeof label === 'string' && label
+        ? label
+        : `Chat as of ${time}`;
   }
 
   // Mirror the inner timeslider's #authorsList (rendered by broadcast.ts)
