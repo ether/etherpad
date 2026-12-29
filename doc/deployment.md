@@ -146,6 +146,69 @@ backend etherpad
     server pad 127.0.0.1:9001
 ```
 
+### Let security.txt through
+
+When [`securityContact`](./configuration.md) is set, Etherpad serves a
+`security.txt` file ([RFC 9116](https://www.rfc-editor.org/rfc/rfc9116)) at
+`/.well-known/security.txt` and `/security.txt`. Many proxy setups send all of
+`/.well-known/` to a local certbot/ACME folder, so requests for the first never
+reach Etherpad. If yours does, forward that one path to Etherpad and leave
+`/.well-known/acme-challenge/` as it is.
+
+Nginx, inside the HTTPS `server` block. An exact (`=`) location wins over any
+other location that matches the same path:
+
+```nginx
+location = /.well-known/security.txt {
+    proxy_pass       http://127.0.0.1:9001;
+    proxy_set_header Host $host;
+}
+```
+
+Apache, inside the `VirtualHost`, after any `<Location>` block that also matches
+the path (the last match wins):
+
+```apache
+<Location "/.well-known/security.txt">
+    ProxyPass "http://127.0.0.1:9001/.well-known/security.txt"
+</Location>
+```
+
+Caddy, inside the site block. `handle` blocks are mutually exclusive and the
+most specific path is tried first:
+
+```caddy
+handle /.well-known/security.txt {
+    reverse_proxy 127.0.0.1:9001
+}
+```
+
+Traefik, as extra labels on the Etherpad container. The high priority puts this
+router ahead of one that matches the whole of `/.well-known/`:
+
+```yaml
+labels:
+  - "traefik.http.routers.etherpad-securitytxt.rule=Host(`pad.example.com`) && Path(`/.well-known/security.txt`)"
+  - "traefik.http.routers.etherpad-securitytxt.priority=1000"
+  - "traefik.http.routers.etherpad-securitytxt.entrypoints=websecure"
+  - "traefik.http.routers.etherpad-securitytxt.tls.certresolver=myresolver"
+  - "traefik.http.routers.etherpad-securitytxt.service=etherpad"
+```
+
+HAProxy, in the `frontend`, above any other `use_backend` rule that matches
+`/.well-known/` (the first match wins):
+
+```haproxy
+use_backend etherpad if { path /.well-known/security.txt }
+```
+
+To check the result, run the command below. The response should contain one or
+more `Contact:` lines.
+
+```bash
+curl -i https://your-host/.well-known/security.txt
+```
+
 ## Hosting under a subdirectory
 
 To serve Etherpad from a path such as `https://example.com/pad` rather than from
