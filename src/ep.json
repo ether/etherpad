@@ -49,6 +49,7 @@
     {
       "name": "oauth2",
         "hooks": {
+            "expressCloseServer": "ep_etherpad-lite/node/security/OAuth2Provider",
             "expressCreateServer": "ep_etherpad-lite/node/security/OAuth2Provider"
         }
     },
