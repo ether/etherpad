@@ -218,7 +218,7 @@ export const expressPreSession = async (
   {app}: ArgsExpressType,
 ): Promise<void> => {
   // Behind a feature flag, default off. Etherpad policy
-  // (CONTRIBUTING.md, AGENTS.MD) requires new features to ship disabled by
+  // (CONTRIBUTING.md, AGENTS.md) requires new features to ship disabled by
   // default. The route is only useful for third-party tooling — codegen
   // imports generateAdminDefinition() in-process and does not depend on it.
   //
