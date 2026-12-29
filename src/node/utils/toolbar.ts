@@ -60,7 +60,8 @@ class ButtonGroup {
         const btnGroup = new ButtonGroup();
         each(array, (btnName: string) => {
             const button = Button.load(btnName) as Button
-            btnGroup.addButton(button);
+            // load() returns false for a button that is not registered
+            if (button) btnGroup.addButton(button);
         });
         return btnGroup;
     }
@@ -324,7 +325,9 @@ module.exports = {
             buttons[0].push('savedrevision');
         }
 
-        const groups = map(buttons, (group: string[]) => ButtonGroup.fromArray(group).render());
+        const groups = map(buttons, (group: string[]) => ButtonGroup.fromArray(group).render())
+            // A group without any registered button must not leave a separator
+            .filter((group: string) => group !== '');
         return groups.join(this.separator());
     },
 };
