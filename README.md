@@ -79,13 +79,16 @@ irm https://raw.githubusercontent.com/ether/etherpad/master/bin/installer.ps1 | 
 ```
 
 Both installers clone Etherpad into `./etherpad`, install dependencies, and
-build the frontend. Re-running an installer updates an existing install; an
-`./etherpad-lite` folder from an older install keeps being used. When the
-installer finishes, run:
+build the frontend. When the installer finishes, run:
 
 ```sh
 cd etherpad && pnpm run prod
 ```
+
+Re-running an installer updates an existing install. An `./etherpad-lite`
+folder from an older install keeps being used; in that case run
+`cd etherpad-lite && pnpm run prod` instead. The installer prints the right
+command when it finishes.
 
 Then open <http://localhost:9001>.
 
