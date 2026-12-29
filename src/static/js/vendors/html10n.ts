@@ -544,9 +544,10 @@ export class Html10n {
         const lang = loaded[i]
         if(!lang) continue;
         // Don't fill gaps with another variant of a language that a higher-priority
-        // entry provides: 'sr' loads 'sr-ec', which must not mix Cyrillic into
+        // entry provides: 'sr' includes 'sr-ec', which must not mix Cyrillic into
         // 'sr-el' (likewise 'zh-hans' into 'zh-hant').
         const base = lang.split('-')[0]
+        if (lang === 'sr' && loaded.slice(i + 1).includes('sr-el')) continue;
         if (lang !== base && loaded.slice(i + 1).some((higher) => higher && higher !== lang &&
             higher.split('-')[0] === base && this.loader!.langs.has(higher))) continue;
 
