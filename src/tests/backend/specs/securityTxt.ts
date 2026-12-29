@@ -6,6 +6,12 @@ import {MapArrayType} from "../../../node/types/MapType";
 const common = require('../common');
 import settings, {reloadSettings} from '../../../node/utils/Settings';
 import {parseSecurityContacts, hasSecurityContact} from '../../../node/utils/securityContacts';
+import {
+  securityContactRejectionReason,
+  securityContactStatus,
+} from '../../../node/utils/securityContacts';
+const log4js = require('log4js');
+const sinon = require('sinon');
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
@@ -344,6 +350,66 @@ describe(__filename, function () {
         socket.disconnect();
       }
     });
+    // #8767: a contact that was set but rejected must not be reported as
+    // "no contact configured" — the admin needs to know why it was refused.
+    it('reports why a set contact was rejected', async function () {
+      settings.settingsFilename = path.join(settings.root, 'var', 'does-not-exist.json');
+      settings.securityContact = 'http://example.org/security';
+      const socket = await adminSocket();
+      try {
+        assert.deepEqual(await socket.flagOnConnect,
+            {configured: false, rejected: ['http-not-allowed']});
+      } finally {
+        socket.disconnect();
+      }
+    });
+
+    it('reports rejected entries next to usable ones', async function () {
+      settings.settingsFilename = path.join(settings.root, 'var', 'does-not-exist.json');
+      settings.securityContact = ['admin@example.org', 'Security Team <sec@example.org>'];
+      const socket = await adminSocket();
+      try {
+        assert.deepEqual(await socket.flagOnConnect,
+            {configured: true, rejected: ['display-name']});
+      } finally {
+        socket.disconnect();
+      }
+    });
+
+    it('never sends the rejected value itself', async function () {
+      settings.settingsFilename = path.join(settings.root, 'var', 'does-not-exist.json');
+      settings.securityContact = 'http://secret-host.example/contact';
+      const socket = await adminSocket();
+      try {
+        const payload = await socket.flagOnConnect;
+        assert(!JSON.stringify(payload).includes('secret-host'), JSON.stringify(payload));
+      } finally {
+        socket.disconnect();
+      }
+    });
+
+    it('includes the reasons in the settings payload flags', async function () {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-security-contact-'));
+      try {
+        const file = path.join(tmp, 'settings.json');
+        fs.writeFileSync(file, '{}');
+        settings.settingsFilename = file;
+        settings.securityContact = 'mailto: admin@example.org';
+        const socket = await adminSocket();
+        try {
+          await socket.flagOnConnect;
+          const payload = waitFor(socket, 'settings');
+          socket.emit('load');
+          const {flags} = await payload;
+          assert.equal(flags.securityContactConfigured, false);
+          assert.deepEqual(flags.securityContactRejected, ['whitespace']);
+        } finally {
+          socket.disconnect();
+        }
+      } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+      }
+    });
   });
 
   describe('parseSecurityContacts()', function () {
@@ -415,6 +481,116 @@ describe(__filename, function () {
       assert.equal(hasSecurityContact('http://example.org'), false);
       assert.equal(hasSecurityContact('a@b.co'), true);
       assert.equal(hasSecurityContact(['a@b.co']), true);
+    });
+  });
+  // #8767: values a person would plausibly type that the parser refuses.
+  // Each must come with a reason the admin can act on.
+  describe('securityContactRejectionReason()', function () {
+    it('accepts what parseSecurityContacts() accepts', function () {
+      for (const ok of ['security@example.org', 'mailto:security@example.org',
+        'https://example.org/security', 'tel:+49301234567', '  a@b.co  ']) {
+        assert.equal(securityContactRejectionReason(ok), null, ok);
+      }
+    });
+
+    it('gives a reason for every rejected value', function () {
+      const cases: Array<[unknown, string]> = [
+        [42, 'not-a-string'],
+        ['   ', 'empty'],
+        ['a@b.co\r\nExpires: never', 'control-characters'],
+        ['Security Team <security@example.org>', 'display-name'],
+        ['<security@example.org>', 'display-name'],
+        ['security@example.org, admin@example.org', 'several-in-one-string'],
+        ['security@example.org;admin@example.org', 'several-in-one-string'],
+        ['https://example.org/security, admin@example', 'several-in-one-string'],
+        // A comma or semicolon inside one URI is not a list separator.
+        ['mailto:security@example.org?subject=Need,help', 'invalid-email'],
+        ['mailto:security@example.org?subject=a;b', 'invalid-email'],
+        ['mailto: security@example.org', 'whitespace'],
+        ['tel:+49 30 1234567', 'whitespace'],
+        ['security@example.org // comment', 'whitespace'],
+        ['http://example.org/security', 'http-not-allowed'],
+        ['javascript:alert(1)', 'unsupported-scheme'],
+        ['mailto:security@example.org?subject=Etherpad', 'invalid-email'],
+        ['security@localhost', 'invalid-email'],
+        ['security@exämple.org', 'invalid-email'],
+        ['security@example.org:25', 'invalid-email'],
+        ['https://user@example.org/', 'invalid-https'],
+        ['tel:call-me', 'invalid-tel'],
+        ['example.org/security', 'not-email-or-uri'],
+        ['www.example.org/security', 'not-email-or-uri'],
+      ];
+      for (const [value, reason] of cases) {
+        assert.equal(securityContactRejectionReason(value), reason, JSON.stringify(value));
+        // A reason is only ever given for something the parser rejected.
+        assert.equal(parseSecurityContacts([value]).contacts.length, 0, JSON.stringify(value));
+      }
+    });
+
+    it('securityContactStatus() lists one reason per rejected entry', function () {
+      assert.deepEqual(securityContactStatus(null), {configured: false, rejected: []});
+      assert.deepEqual(securityContactStatus('a@b.co'), {configured: true, rejected: []});
+      assert.deepEqual(securityContactStatus('http://example.org'),
+          {configured: false, rejected: ['http-not-allowed']});
+      assert.deepEqual(securityContactStatus(['a@b.co', 'http://x.example', 'x y']),
+          {configured: true, rejected: ['http-not-allowed', 'whitespace']});
+    });
+
+    // An empty value (a Docker SECURITY_CONTACT= left blank) is "not set",
+    // not "set but rejected".
+    it('securityContactStatus() treats an empty value as not set', function () {
+      for (const v of ['', '   ', ['']]) {
+        assert.deepEqual(securityContactStatus(v), {configured: false, rejected: []},
+            JSON.stringify(v));
+      }
+    });
+  });
+
+  describe('startup warning for rejected contacts', function () {
+    let tmpDir:string;
+    let warnSpy:any;
+    beforeEach(function () {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ep-security-contact-'));
+      warnSpy = sinon.spy(log4js.getLogger('settings').constructor.prototype, 'warn');
+    });
+    afterEach(function () {
+      warnSpy.restore();
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    });
+    const contactWarnings = () => warnSpy.getCalls()
+        .filter((c:any) => c.thisValue.category === 'settings')
+        .map((c:any) => String(c.args[0]))
+        .filter((m:string) => m.includes('securityContact'));
+
+    it('names each rejected value and why it was rejected', function () {
+      const file = path.join(tmpDir, 'settings.json');
+      fs.writeFileSync(file, JSON.stringify({
+        securityContact: ['admin@example.org', 'http://example.org/sec', 'Sec <sec@example.org>'],
+      }));
+      settings.settingsFilename = file;
+      reloadSettings();
+      const warnings = contactWarnings();
+      assert.equal(warnings.length, 2, JSON.stringify(warnings));
+      assert.match(warnings[0], /"http:\/\/example\.org\/sec"/);
+      assert.match(warnings[0], /http:\/\/ is not allowed/);
+      assert.match(warnings[1], /"Sec <sec@example\.org>"/);
+      assert.match(warnings[1], /give only the address/);
+    });
+
+    it('says nothing for an empty value', function () {
+      const file = path.join(tmpDir, 'settings.json');
+      fs.writeFileSync(file, JSON.stringify({securityContact: ''}));
+      settings.settingsFilename = file;
+      reloadSettings();
+      assert.deepEqual(contactWarnings(), []);
+    });
+
+    it('says nothing when every entry is valid', function () {
+      const file = path.join(tmpDir, 'settings.json');
+      fs.writeFileSync(file, JSON.stringify({securityContact: 'admin@example.org'}));
+      settings.settingsFilename = file;
+      reloadSettings();
+      assert.deepEqual(contactWarnings(), []);
     });
   });
 });
