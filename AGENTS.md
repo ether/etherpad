@@ -85,7 +85,7 @@ Automated tests are not enough for UI. If an AI tool wrote or changed anything a
 - **Commits:** Maintain a linear history (no merge commits). Use meaningful messages in the format: `submodule: description`.
 - **Feature Flags:** New features should be placed behind feature flags and disabled by default.
 - **Deprecation:** Never remove features abruptly; deprecate them first with a `WARN` log.
-- **Forks:** For etherpad-lite changes, commit to `johnmclear/etherpad-lite` fork on a new branch, then PR to `ether/etherpad`. For plugins (`ep_*` repos), committing directly is acceptable.
+- **Forks:** For core changes, commit to the `johnmclear/etherpad-lite` fork on a new branch, then PR to `ether/etherpad`. For plugins (`ep_*` repos), work on a branch in the plugin repo and open a PR; never push to the default branch.
 
 ### Sponsors and adverts in the README
 - **A README listing is an advert for a third party.** Listing a company in the README is a commercial relationship and effectively an endorsement, so it is only for sponsors who donate to the Etherpad Foundation. It is an advert, and any listing must be openly presented as one. The README is documentation, not a billboard.
@@ -235,6 +235,20 @@ pnpm run plugins ls                     # List installed
 - **Plugin CI templates:** `bin/plugins/lib/` contains workflow templates pushed to standalone plugin repos via `checkPlugin.ts`
 - **Shared pipelines:** `ether/ether-pipelines` contains reusable GitHub Actions workflows for plugin CI
 - **Plugin catalog:** the admin UI lists only plugins named in `ether/plugin-list` (`package.json` dependencies, exact versions), served as `https://static.etherpad.org/plugins.json`. Publishing to npm alone does not list a plugin. When you create a new plugin, publish it to npm, then open a PR on `ether/plugin-list` adding it. Version bumps are picked up by Dependabot there, so no PR is needed for later releases. See `doc/plugins.md` ("Getting your plugin listed").
+
+### Rules for plugin repositories
+Plugins (`ether/ep_*`) follow this guide too. Each plugin's `AGENTS.md` keeps its own notes (layout, hooks, tests) and carries a shared block, copied word for word from `bin/plugins/lib/agents-shared-rules.md` between `<!-- BEGIN etherpad-shared-rules -->` and `<!-- END etherpad-shared-rules -->`. The rules that matter most in plugins:
+
+- **Name:** the project is "Etherpad". Never call it "etherpad-lite" in new text.
+- **i18n:** every user-facing string goes through i18n (see Internationalisation above). Plugin keys live in the plugin's `locales/en.json`.
+- **Tests:** every bug fix ships with a regression test. Never edit an existing test just to make it pass.
+- **UI changes:** a human clicks through the change before the PR is opened (see above), and the PR includes screenshots of the changed element.
+- **Branches:** feature branch and PR. Never push to the default branch.
+- **PRs:** conventional title (`fix: …`, `feat: …`, `docs: …`), a short plain description, and say which AI tool wrote the code.
+- **Node:** plugins declare `engines.node` `>=22`.
+- **Compatibility:** don't break existing pads, export formats or settings. New features are off by default.
+
+To change the shared rules, edit `bin/plugins/lib/agents-shared-rules.md` and this section together, then update the block in each plugin. The plugin workflow `.github/workflows/agents-rules.yml` (synced by `checkPlugin.ts` to plugins whose `AGENTS.md` has the block) fails when a plugin's copy differs from the one on `develop`.
 
 ### Settings
 Configured via `settings.json`. A template is available at `settings.json.template`. Environment variables can override any setting using `"${ENV_VAR}"` or `"${ENV_VAR:default_value}"`.
