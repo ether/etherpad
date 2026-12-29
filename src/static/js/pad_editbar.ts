@@ -42,6 +42,22 @@ const renderedHeight = (selector: string): number => {
   return element ? Math.round(element.getBoundingClientRect().height) : 0;
 };
 
+// Whether the on-screen keyboard, if one is open, is there for a text field
+// other than the pad: the chat box, a popup's input, a plugin's field. Asked
+// the other way round (is the pad focused?), a tap on a button — the chat
+// icon, a toolbar button — would count as leaving the pad, and bring the
+// bottom bar back in the middle of that very tap; the chat icon sits on the
+// editor's box, so it moves with the bar and the tap would miss it.
+const keyboardIsForAnotherField = (): boolean => {
+  const element = document.activeElement;
+  if (!element || element === document.body) return false;
+  return element.matches(
+      'textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
+      'input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"], ' +
+      '[type="radio"], [type="range"], [type="color"], [type="file"], [type="image"], ' +
+      '[type="hidden"])');
+};
+
 // Whether the line being edited is on screen at this very moment, i.e. inside
 // the box layout.css leaves the editor between the two pinned bars. Overlap,
 // not containment: a paragraph taller than the screen is never contained in
@@ -291,6 +307,14 @@ exports.padeditbar = new class {
       this.updateKeyboardInset();
       this.startKeyboardInsetResampling();
     });
+    // Focus moving into the editor's iframes fires no focusin up here, only a
+    // blur of this window (and a focus when it comes back). Both can change
+    // which field the keyboard is open for, which hides or shows the bottom
+    // bar.
+    $(window).on('blur focus', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
 
     this._registerDefaultCommands();
 
@@ -498,6 +522,18 @@ exports.padeditbar = new class {
     // ends right where that bar starts, whatever height the skin or the font
     // size gives it.
     const editbarHeight = renderedHeight('#editbar');
+    // While the keyboard is open for the pad itself on a phone, the bottom bar
+    // is hidden (toolbar.css): typing only needs the formatting toolbar, the
+    // pad gets the bar's height back, and a bar that is not there can neither
+    // end up behind the keyboard's suggestion strip nor jump about when a
+    // finger that meant to scroll lands on it. #8597. It comes back as soon as
+    // the keyboard closes or another text field (the chat box, a popup's
+    // input) takes the focus.
+    // Set before the bar is measured, so the height reserved for it below is
+    // that of the collapsed bar in the same update that hides it.
+    const typingInPad = covered > 0 &&
+        document.body.classList.contains('mobile-layout') && !keyboardIsForAnotherField();
+    document.body.classList.toggle('keyboard-open-in-pad', typingInPad);
     const actionBarHeight = renderedHeight('.toolbar .menu_right');
     // The pinned bars leave the editor only the part of the window that is
     // still visible (see toolbar.css / layout.css), so moving or resizing them
