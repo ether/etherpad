@@ -128,6 +128,9 @@ pnpm run prod
 
 Then open `http://localhost:9001` in your browser.
 
+The `master` branch always holds the latest release, so both routes install a
+released version. Development happens on `develop`.
+
 ## On a phone
 
 ### In the browser
