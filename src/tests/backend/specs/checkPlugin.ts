@@ -111,6 +111,9 @@ describe(`${__filename} templates`, function () {
     const yml = read('agents-rules.yml');
     assert.match(yml, /raw\.githubusercontent\.com\/ether\/etherpad\/develop\/bin\/plugins\/lib\/agents-shared-rules\.md/);
     assert.match(yml, /diff -u/);
+    // Runs from the base branch and never checks out the pull request.
+    assert.match(yml, /^  pull_request_target:$/m);
+    assert.doesNotMatch(yml, /actions\/checkout/);
   });
 
   it('lint.yml takes pnpm from core, not from the plugin', function () {
