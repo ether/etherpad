@@ -102,6 +102,10 @@ type StoreState = {
   // payload arrives; only the boolean is sent, never the contact itself.
   securityContactConfigured: boolean | null,
   setSecurityContactConfigured: (configured: boolean | null) => void,
+  // Reason codes for securityContact entries the server rejected (empty when
+  // nothing was rejected). Codes only — the values stay in settings.json.
+  securityContactRejected: string[],
+  setSecurityContactRejected: (rejected: string[]) => void,
 }
 
 
@@ -139,6 +143,8 @@ export const useStore = create<StoreState>()((set) => ({
   setUpdatesTier: (updatesTier) => set({updatesTier}),
   securityContactConfigured: null,
   setSecurityContactConfigured: (securityContactConfigured) => set({securityContactConfigured}),
+  securityContactRejected: [],
+  setSecurityContactRejected: (securityContactRejected) => set({securityContactRejected}),
 }));
 
 export const useResolvedAt = (path: JSONPath): unknown =>
