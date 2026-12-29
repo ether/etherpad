@@ -2,6 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 
 // Same data source as the etherpad.org /plugins page.
+// The feed's `official` flag is not shown. Core does not trust it for that label
+// and checks npm provenance instead (src/static/js/pluginfw/pluginTrust.ts).
 const SOURCE = 'https://static.etherpad.org/plugins.viewer.json'
 const PAGE_SIZE = 30
 
@@ -12,7 +14,6 @@ type Plugin = {
   created?: string
   modified?: string
   license?: string | null
-  official?: boolean
   downloads?: number
   keywords?: string[]
   compatibility?: 'compatible' | 'warning' | 'failed'
@@ -24,7 +25,6 @@ const plugins = ref<Plugin[]>([])
 const status = ref<'loading' | 'ready' | 'error'>('loading')
 const search = ref('')
 const sortKey = ref<'downloads' | 'updated' | 'newest'>('downloads')
-const officialOnly = ref(false)
 const shown = ref(PAGE_SIZE)
 
 onMounted(async () => {
@@ -54,7 +54,6 @@ const byDate = (key: 'modified' | 'created') => (a: Plugin, b: Plugin) => {
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase()
   const list = plugins.value.filter((p) => {
-    if (officialOnly.value && !p.official) return false
     if (!term) return true
     return p.name.toLowerCase().includes(term) ||
       (p.description || '').toLowerCase().includes(term) ||
@@ -67,7 +66,7 @@ const filtered = computed(() => {
 
 const visible = computed(() => filtered.value.slice(0, shown.value))
 
-watch([search, sortKey, officialOnly], () => { shown.value = PAGE_SIZE })
+watch([search, sortKey], () => { shown.value = PAGE_SIZE })
 
 const formatDate = (iso?: string) => {
   if (!iso) return ''
@@ -102,9 +101,6 @@ const compatLabel: Record<string, string> = {
           placeholder="Search plugins"
           aria-label="Search plugins"
         >
-        <label class="ep-plugins-check">
-          <input v-model="officialOnly" type="checkbox"> Official plugins only
-        </label>
         <label class="ep-plugins-sort">
           Sort by
           <select v-model="sortKey">
@@ -128,7 +124,6 @@ const compatLabel: Record<string, string> = {
             rel="noopener noreferrer"
           >{{ p.name }}</a>
           <span v-if="p.version" class="ep-plugin-version">{{ p.version }}</span>
-          <span v-if="p.official" class="ep-badge ep-badge-official">Official</span>
           <span
             v-if="p.compatibility"
             :class="['ep-badge', 'ep-badge-' + p.compatibility]"
@@ -192,7 +187,6 @@ const compatLabel: Record<string, string> = {
   border-color: var(--vp-c-brand-1);
   outline: none;
 }
-.ep-plugins-check,
 .ep-plugins-sort {
   display: flex;
   gap: 8px;
@@ -250,7 +244,6 @@ const compatLabel: Record<string, string> = {
   border-radius: 10px;
   line-height: 20px;
 }
-.ep-badge-official { background: var(--vp-c-brand-soft); color: var(--vp-c-brand-1); }
 .ep-badge-compatible { background: var(--vp-c-tip-soft); color: var(--vp-c-tip-1); }
 .ep-badge-warning { background: var(--vp-c-warning-soft); color: var(--vp-c-warning-1); }
 .ep-badge-failed { background: var(--vp-c-danger-soft); color: var(--vp-c-danger-1); }
