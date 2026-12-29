@@ -195,7 +195,6 @@
   "adminEmail.mailWhy": "An admin email is set, but mail (SMTP) is not configured, so update and security notifications never leave this server.",
   "adminEmail.mailAction": "Configure mail settings",
   "adminEmail.docs": "Read the update documentation",
-  "adminEmail.dismiss": "Dismiss",
   "adminEmail.fieldLabel": "Admin email",
   "adminEmail.usage": "Address that receives update and security notifications for this instance. It is never shown to pad users. Notifications are only sent when the mail (SMTP) settings are configured too; otherwise they are only written to the server log.",
   "update.page.unauthorized": "You are not authorised to view update status.",

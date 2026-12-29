@@ -10,7 +10,7 @@ import {
 } from './adminEmailNotice';
 import {
   ADMIN_EMAIL_SETTING,
-  MAIL_SETTING,
+  MAIL_HOST_SETTING,
   settingsFocusUrl,
 } from './settings/fillableSettings';
 
@@ -55,7 +55,7 @@ export const AdminEmailNotice = () => {
       <Link
         className="pm-btn pm-btn-primary update-banner-action"
         data-testid="admin-email-action"
-        to={settingsFocusUrl(noEmail ? ADMIN_EMAIL_SETTING : MAIL_SETTING)}
+        to={settingsFocusUrl(noEmail ? ADMIN_EMAIL_SETTING : MAIL_HOST_SETTING)}
       >
         {t(noEmail ? 'adminEmail.action' : 'adminEmail.mailAction')}
       </Link>
@@ -68,7 +68,7 @@ export const AdminEmailNotice = () => {
           setDismissedVariant(variant);
         }}
       >
-        {t('adminEmail.dismiss')}
+        {t('update.off.dismiss')}
       </button>
     </div>
   );

@@ -15,13 +15,19 @@
 
 export const SECURITY_CONTACT_SETTING = 'securityContact';
 export const ADMIN_EMAIL_SETTING = 'adminEmail';
-// Not fillable (it is an object, edited by the section widget); exported so
-// the admin-email notice can link straight to it via ?focus=mail.
-export const MAIL_SETTING = 'mail';
+// The `mail` object itself is not fillable (it is edited by the section
+// widget), but its two "unset is a real state" string leaves are: the
+// template ships them as null and the admin-email notice links straight to
+// them (?focus=mail.host), so they must be typeable in one pass just like
+// adminEmail. Listing them also lets FocusTarget add the whole block to an
+// old settings.json that has no mail section at all.
+export const MAIL_HOST_SETTING = 'mail.host';
+export const MAIL_FROM_SETTING = 'mail.from';
 
 // Query parameter used to point the Settings page at one field, e.g.
 // /settings?focus=securityContact. Generic on purpose: any top-level key can be
-// targeted, the list above only decides whether a *missing* key may be added.
+// targeted, the list below only decides whether a *missing* key may be added.
+// A dotted value (mail.host) targets a leaf under an object section.
 export const SETTINGS_FOCUS_PARAM = 'focus';
 
 // i18n keys for the curated strings shown on the row. The help replaces the
@@ -39,7 +45,10 @@ const FIELD_LABEL_I18N_KEY: Readonly<Record<string, string>> = {
 };
 
 export const isFillableSetting = (key: string): boolean =>
-    key === SECURITY_CONTACT_SETTING || key === ADMIN_EMAIL_SETTING;
+    key === SECURITY_CONTACT_SETTING ||
+    key === ADMIN_EMAIL_SETTING ||
+    key === MAIL_HOST_SETTING ||
+    key === MAIL_FROM_SETTING;
 
 export const helpI18nKeyFor = (key: string): string | undefined =>
     FIELD_HELP_I18N_KEY[key];

@@ -64,7 +64,7 @@ const src = read('admin/src/components/AdminEmailNotice.tsx');
 const en = JSON.parse(read('src/locales/en.json')) as Record<string, string>;
 
 test('every string the notice shows comes from en.json', () => {
-  const keys = [...src.matchAll(/'((?:adminEmail)\.[^']+)'/g)].map((m) => m[1]);
+  const keys = [...src.matchAll(/'((?:adminEmail|update\.off)\.[^']+)'/g)].map((m) => m[1]);
   assert.ok(keys.length >= 8, `expected several translated strings, found ${keys.length}`);
   const missing = [...new Set(keys)].filter((k) => !(k in en));
   assert.deepEqual(missing, [], `missing i18n keys in en.json: ${missing.join(', ')}`);
@@ -85,7 +85,7 @@ test('the action links to the settings field for the variant shown', () => {
   assert.ok(action, 'no element with data-testid="admin-email-action"');
   assert.match(action, /className="pm-btn pm-btn-primary update-banner-action"/);
   assert.match(action,
-      /to=\{settingsFocusUrl\(noEmail \? ADMIN_EMAIL_SETTING : MAIL_SETTING\)\}/);
+      /to=\{settingsFocusUrl\(noEmail \? ADMIN_EMAIL_SETTING : MAIL_HOST_SETTING\)\}/);
 });
 
 test('the notice is dismissible and links to the docs', () => {

@@ -30,11 +30,12 @@ type DismissStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
 export const readAdminEmailNoticeDismissed = (
     variant: AdminEmailNoticeVariant,
-    storage: DismissStorage | undefined =
-      typeof window === 'undefined' ? undefined : window.localStorage,
+    storage?: DismissStorage,
 ): boolean => {
   try {
-    return storage?.getItem(adminEmailNoticeDismissKey(variant)) === '1';
+    const target = storage ??
+      (typeof window === 'undefined' ? undefined : window.localStorage);
+    return target?.getItem(adminEmailNoticeDismissKey(variant)) === '1';
   } catch {
     return false;
   }
@@ -42,10 +43,11 @@ export const readAdminEmailNoticeDismissed = (
 
 export const writeAdminEmailNoticeDismissed = (
     variant: AdminEmailNoticeVariant,
-    storage: DismissStorage | undefined =
-      typeof window === 'undefined' ? undefined : window.localStorage,
+    storage?: DismissStorage,
 ): void => {
   try {
-    storage?.setItem(adminEmailNoticeDismissKey(variant), '1');
+    const target = storage ??
+      (typeof window === 'undefined' ? undefined : window.localStorage);
+    target?.setItem(adminEmailNoticeDismissKey(variant), '1');
   } catch { /* dismissal is best-effort; the prompt simply returns next visit */ }
 };
