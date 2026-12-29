@@ -146,7 +146,8 @@ export const attempt = async (ip: unknown, username?: unknown,
       if (!(res instanceof RateLimiterRes)) continue;
       retryAfterMs = Math.max(retryAfterMs, res.msBeforeNext);
       if (res.consumedPoints === l.points + 1) {
-        logger.warn(`Too many failed logins for this ${what}; refusing further logins ` +
+        const attempts = scope === 'oidcclient' ? 'OIDC client authentications' : 'logins';
+        logger.warn(`Too many failed ${attempts} for this ${what}; refusing further ${attempts} ` +
                     `from IP ${anonymizeIp(typeof ip === 'string' ? ip : '', settings.ipLogging)} ` +
                     `for ${Math.ceil(res.msBeforeNext / 1000)} s`);
       }

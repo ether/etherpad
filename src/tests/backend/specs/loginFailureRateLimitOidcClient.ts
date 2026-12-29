@@ -82,6 +82,22 @@ describe(__filename, function () {
     assert.equal(res.status, 401);
   });
 
+  it('neither counts nor refuses endpoints that do not authenticate a client', async function () {
+    // A bad bearer token at userinfo is answered with 401 but is not a client secret.
+    for (let i = 0; i < 5; i++) {
+      const res = await agent.post('/oidc/me').set('Authorization', 'Bearer not-a-token');
+      assert.equal(res.status, 401);
+    }
+    const ok = await tokenRequest(CLIENT_SECRET);
+    assert.notEqual(ok.status, 429);
+    // With the counter used up, logout and the authorization endpoint are still served.
+    for (let i = 0; i < 3; i++) await tokenRequest(`wrong-secret-${i}`);
+    assert.equal((await tokenRequest(CLIENT_SECRET)).status, 429);
+    assert.notEqual((await agent.post('/oidc/session/end/confirm').type('form').send({})).status, 429);
+    assert.notEqual((await agent.post('/oidc/auth').type('form').send({})).status, 429);
+    assert.notEqual((await agent.post('/oidc/me').set('Authorization', 'Bearer x')).status, 429);
+  });
+
   it('does not count failed web logins against client authentication', async function () {
     for (let i = 0; i < 3; i++) await loginFailureLimiter.attempt('::ffff:127.0.0.1', 'someone');
     for (let i = 0; i < 3; i++) await loginFailureLimiter.attempt('127.0.0.1', 'someone');

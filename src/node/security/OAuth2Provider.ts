@@ -77,15 +77,25 @@ const configuration: Configuration = {
 };
 
 
+// Provider endpoints (relative to /oidc) that never authenticate a client: the authorization
+// endpoint, userinfo (a 401 there is a bad bearer token, not a client secret), logout and dynamic
+// registration. They are neither counted nor refused, so a used-up counter does not block logins
+// and logouts. Every other POST endpoint is counted, so an endpoint enabled later is covered.
+const NO_CLIENT_AUTHENTICATION = [/^\/auth(\/|$)/i, /^\/me\/?$/i, /^\/session(\/|$)/i, /^\/reg(\/|$)/i];
+
+const authenticatesClient = (path: unknown): boolean =>
+    typeof path !== 'string' || !NO_CLIENT_AUTHENTICATION.some((re) => re.test(path));
+
 /**
  * Express middleware in front of the provider's endpoints. Each POST takes a point from the
  * client IP's counter before oidc-provider checks the client's credentials; a response other than
  * 401 (the status oidc-provider uses for a failed client authentication) gives the point back, so
  * only failures count. Once the counter is used up, requests are refused with 429 and a
- * Retry-After header without being passed to the provider.
+ * Retry-After header without being passed to the provider. A request holds its point until it is
+ * answered, so many slow requests in flight from one IP count against the limit too.
  */
 export const limitFailedClientAuthentication = async (req: any, res: any, next: Function) => {
-    if (req.method !== 'POST') return next();
+    if (req.method !== 'POST' || !authenticatesClient(req.path)) return next();
     let retryAfter = 0;
     try {
         retryAfter = await loginFailureLimiter.attempt(req.ip, null, 'oidcclient');
