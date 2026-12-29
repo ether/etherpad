@@ -1,8 +1,8 @@
 import {useStore} from "../store/store.ts";
-import {useNavigate} from "react-router-dom";
+import {useLocation, useNavigate} from "react-router-dom";
 import {SubmitHandler, useForm} from "react-hook-form";
 import {Eye, EyeOff} from "lucide-react";
-import {useState} from "react";
+import {useEffect, useState} from "react";
 import {useTranslation} from "react-i18next";
 
 type Inputs = {
@@ -14,6 +14,18 @@ export const LoginScreen = ()=>{
   const navigate = useNavigate()
   const [passwordVisible, setPasswordVisible] = useState<boolean>(false)
   const {t} = useTranslation()
+  const location = useLocation()
+
+  // Coming from the Log out button: say that the logout worked.
+  useEffect(() => {
+    if ((location.state as {loggedOut?: boolean} | null)?.loggedOut) {
+      useStore.getState().setToastState({
+        open: true,
+        title: t('admin_login.logged_out'),
+        success: true
+      })
+    }
+  }, [location.state, t])
 
   const {
     register,

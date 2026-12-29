@@ -6,7 +6,7 @@ import {NavLink, Outlet, useNavigate} from "react-router-dom";
 import {useStore} from "./store/store.ts";
 import {LoadingScreen} from "./utils/LoadingScreen.tsx";
 import {Trans, useTranslation} from "react-i18next";
-import {Cable, Construction, Crown, NotepadText, Wrench, PhoneCall, LucideMenu, Bell, Users} from "lucide-react";
+import {Cable, Construction, Crown, NotepadText, Wrench, PhoneCall, LucideMenu, Bell, Users, LogOut} from "lucide-react";
 import {UpdateBanner} from "./components/UpdateBanner";
 
 const WS_URL = import.meta.env.DEV ? 'http://localhost:9001' : ''
@@ -22,6 +22,13 @@ export const App = () => {
   const {t} = useTranslation()
   const navigate = useNavigate()
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true)
+  // Ends the admin session on the server, then shows the login page. The login page is shown even
+  // when the request fails: the session cookie is HttpOnly, so there is nothing more to clear here.
+  const logout = () => {
+    fetch('/admin-auth/logout', {method: 'POST', credentials: 'same-origin'})
+        .catch((err) => console.error(err))
+        .finally(() => navigate('/login', {state: {loggedOut: true}}))
+  }
   const updateStatus = useStore(state => state.updateStatus)
   const version = updateStatus?.currentVersion ?? null
 
@@ -255,6 +262,16 @@ export const App = () => {
               <span className="sidebar-nav-icon"><Bell size={18}/></span>
               {sidebarOpen && <span className="sidebar-nav-label"><Trans i18nKey="update.page.title"/></span>}
             </NavLink>
+            <button
+              type="button"
+              className="sidebar-nav-item sidebar-logout"
+              onClick={logout}
+              title={sidebarOpen ? undefined : t('admin.logout')}
+              aria-label={sidebarOpen ? undefined : t('admin.logout')}
+            >
+              <span className="sidebar-nav-icon"><LogOut size={18}/></span>
+              {sidebarOpen && <span className="sidebar-nav-label"><Trans i18nKey="admin.logout"/></span>}
+            </button>
           </nav>
 
           {sidebarOpen && (

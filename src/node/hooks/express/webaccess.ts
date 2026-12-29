@@ -384,6 +384,40 @@ const sendPadSocketToken = (req: any, res: any) => {
   res.json({token: padSocketToken(padCredentialBinding(req, settings.cookie?.prefix || ''))});
 };
 
+// Admin socket.io namespaces. A logout disconnects the sockets its session opened there, because
+// a connected socket keeps the copy of the session it was opened with.
+const ADMIN_SOCKET_NAMESPACES = ['/settings', '/pluginfw/installer'];
+
+// POST /admin-auth/logout ends the session: the session record is destroyed (with the login it
+// holds), the session cookie is cleared and admin sockets opened with the session are
+// disconnected. It needs no credentials: it only ever ends the caller's own session.
+const logout = async (req: any, res: any) => {
+  const sessionID = req.sessionID;
+  if (sessionID != null) {
+    const io = require('./socketio').getIo();
+    for (const name of ADMIN_SOCKET_NAMESPACES) {
+      const sockets = io?.of(name)?.sockets;
+      if (sockets == null) continue;
+      for (const socket of Array.from(sockets.values()) as any[]) {
+        if (socket?.conn?.request?.sessionID === sessionID) socket.disconnect(true);
+      }
+    }
+  }
+  if (req.session != null && typeof req.session.destroy === 'function') {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        req.session.destroy((err: any) => err != null ? reject(err) : resolve());
+      });
+    } catch (err) {
+      httpLogger.error(`failed to destroy session on logout: ${err}`);
+      return res.status(500).send('Internal Server Error');
+    }
+  }
+  res.clearCookie(`${settings.cookie.prefix || ''}express_sid`, {path: '/'});
+  res.set('Cache-Control', 'no-store');
+  return res.status(204).end();
+};
+
 const checkAccess = async (req:any, res:any, next: Function) => {
   // A session keeps the privileges its account had at login time unless every decision re-checks
   // them against the live settings.users. Do that before anything else reads req.session.user; an
@@ -403,6 +437,9 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     }
   }
   if (req.method === 'GET' && req.path === '/pad-socket-token') return sendPadSocketToken(req, res);
+  if (req.method === 'POST' && req.path.toLowerCase() === '/admin-auth/logout') {
+    return await logout(req, res);
+  }
   const requireAdmin = req.path.toLowerCase().startsWith('/admin-auth');
   for (const staticResource of staticResources) {
     if (req.path.match(staticResource)) {

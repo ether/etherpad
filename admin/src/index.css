@@ -1064,6 +1064,16 @@ input, button, select, optgroup, textarea {
   background: var(--ep-accent-h);
 }
 
+.sidebar-nav button.sidebar-logout {
+  width: 100%;
+  margin-top: 8px;
+  border: none;
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
 .sidebar-nav-icon {
   display: grid;
   place-items: center;
