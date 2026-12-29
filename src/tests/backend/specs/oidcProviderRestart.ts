@@ -90,10 +90,16 @@ describe(__filename, function () {
     // Other specs put back the clients they found, so register this one again for the new provider.
     if (withClient) settings.sso.clients = withTestClient(settings.sso.clients);
     settings.port = Number(new URL(common.baseUrl).port);
+    // The restart also rebuilds the import/export rate limiter from the current settings, which a
+    // settings reload in an earlier spec may have put back to the production limit. Build it with
+    // the limit the test runner started the server with, so the specs that follow are unaffected.
+    const importExportRateLimiting = settings.importExportRateLimiting;
+    settings.importExportRateLimiting = {max: 999999};
     try {
       await require('../../../node/hooks/express').restartServer();
     } finally {
       settings.port = port;
+      settings.importExportRateLimiting = importExportRateLimiting;
     }
   };
 
