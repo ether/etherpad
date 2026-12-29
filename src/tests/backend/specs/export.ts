@@ -1413,6 +1413,66 @@ hello<br>world
       assert.ok(visible.includes('beta'), `expected "beta" in: ${visible}`);
     });
 
+    // The visible text with the y coordinate of its line, top line first.
+    // pdfkit writes one `1 0 0 1 x y Tm` per run, with y counted from the
+    // bottom of the page.
+    const renderLines = async (html: string): Promise<{y: number, text: string}[]> => {
+      const lines = new Map<number, string>();
+      for (const [, y, ops] of (await renderText(html))
+          .matchAll(/1 0 0 1 [\d.]+ ([\d.]+) Tm([\s\S]*?)ET/g)) {
+        lines.set(Number(y), (lines.get(Number(y)) || '') + decodeVisibleText(ops));
+      }
+      return [...lines].map(([y, text]) => ({y, text: text.trim()})).sort((a, b) => b.y - a.y);
+    };
+
+    it('starts a new line for text after a list', async function () {
+      // The last one has an empty line in between.
+      for (const [after, distance] of
+        [['after<br>', 1], ['<strong>after</strong>', 1], ['<br>after<br>', 2]] as const) {
+        const lines = await renderLines(`<ul><li>one</li><li>two</li></ul>${after}`);
+        assert.deepEqual(lines.map((l) => l.text), ['\x95 one', '\x95 two', 'after']);
+        const [one, two, last] = lines.map((l) => l.y);
+        assert.ok(two - last >= distance * (one - two), `"${after}" starts ${two - last}pt ` +
+            `below the last item, the items are ${one - two}pt apart`);
+      }
+    });
+
+    it('continues the numbers of an <ol start>', async function () {
+      const lines = await renderLines(
+          '<ol><li>one</li></ol><ul><li>note</li></ul><ol start="2"><li>two</li><li>three</li></ol>');
+      assert.deepEqual(lines.map((l) => l.text), ['1. one', '\x95 note', '2. two', '3. three']);
+    });
+
+    it('draws no marker for an item that only holds a nested list', async function () {
+      // How ExportHtml writes a second-level item without a first-level one.
+      const lines = await renderLines('<ol><li><ol><li>deep</li></ol></li><li>top</li></ol>');
+      assert.deepEqual(lines.map((l) => l.text), ['1. deep', '1. top']);
+    });
+
+    it('draws no bullet for indented text', async function () {
+      // How ExportHtml writes a line that was only indented.
+      const lines = await renderLines(
+          '<ul class="indent" style="list-style-type: none;"><li>indented</li></ul>');
+      assert.deepEqual(lines.map((l) => l.text), ['indented']);
+    });
+
+    it('keeps the spaces between formatted words', async function () {
+      const lines = await renderLines(
+          '<p>\n  <strong>bold</strong> <em>italic</em> l&#224; &#233;t&#233;\n</p>\n<p>next</p>');
+      assert.deepEqual(lines.map((l) => l.text), ['bold italic l\xe0 \xe9t\xe9', 'next']);
+    });
+
+    it('ends underline, strikethrough and links with their element', async function () {
+      // pdfkit strokes one line per underlined or struck run and adds one
+      // annotation per linked run.
+      const count = async (html: string, re: RegExp) =>
+        ((await renderText(html)).match(re) || []).length;
+      assert.equal(await count('<p><u>one</u> two <b>three</b></p>', /^S$/gm), 1);
+      assert.equal(await count('<p><s>one</s> two <b>three</b></p>', /^S$/gm), 1);
+      assert.equal(await count(
+          '<p><a href="https://etherpad.org">site</a> two <b>three</b></p>', /\/URI \(/g), 1);
+    });
+
     it('emits link annotations for <a href>', async function () {
       const raw = await renderText('<p><a href="https://etherpad.org">site</a></p>');
       const visible = decodeVisibleText(raw);
