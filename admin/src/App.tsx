@@ -279,7 +279,7 @@ export const App = () => {
             </NavLink>
             <button
               type="button"
-              className="sidebar-nav-item sidebar-logout"
+              className="sidebar-logout"
               onClick={logout}
               title={sidebarOpen ? undefined : t('admin.logout')}
               aria-label={sidebarOpen ? undefined : t('admin.logout')}
