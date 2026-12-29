@@ -9,6 +9,7 @@
 import {strict as assert} from 'assert';
 const common = require('../common');
 const plugins = require('../../../static/js/pluginfw/plugin_defs');
+const webaccess = require('../../../node/hooks/express/webaccess');
 import settings from '../../../node/utils/Settings';
 
 describe(__filename, function () {
@@ -17,8 +18,15 @@ describe(__filename, function () {
   const hookNames = ['preAuthorize', 'authenticate', 'authorize',
     'preAuthzFailure', 'authnFailure', 'authzFailure', 'authFailure'];
   const backups: any = {hooks: {}, settings: {}};
+  let authnFailureDelayMs: number;
 
-  before(async function () { agent = await common.init(); });
+  before(async function () {
+    agent = await common.init();
+    authnFailureDelayMs = webaccess.authnFailureDelayMs;
+    webaccess.authnFailureDelayMs = 0;
+  });
+
+  after(function () { webaccess.authnFailureDelayMs = authnFailureDelayMs; });
 
   beforeEach(function () {
     for (const name of hookNames) {
@@ -42,10 +50,16 @@ describe(__filename, function () {
     await agent.get('/manifest.json').expect(200);
   });
 
-  for (const path of ['/manifestXjson', '/manifest-json', '/manifest/json']) {
+  for (const path of ['/manifestXjson', '/manifest-json', '/manifest/json', '/manifest.json/',
+    '/manifest%2Ejson', '/MANIFEST.JSON', '/padbootstrap-abc.min.jsx']) {
     it(`asks for credentials on ${path}`, async function () {
       const res = await agent.get(path);
       assert.equal(res.status, 401);
     });
   }
+
+  it('asks for credentials on a POST to /manifest.json', async function () {
+    const res = await agent.post('/manifest.json');
+    assert.equal(res.status, 401);
+  });
 });
