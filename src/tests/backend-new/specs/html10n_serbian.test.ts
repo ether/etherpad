@@ -117,10 +117,18 @@ describe(__filename, function () {
   it.each([
     ['sr-el', 'neimenovan(i) autor', 'neimenovan(i) autori'],
     ['sr-ec', 'неименован(и) аутор', 'неименован(и) аутори'],
+    ['pt', 'autor anónimo', 'autores anónimos'],
+    ['pl', 'nienazwany autor', 'nienazwanych autorów'],
+    ['el', 'ανώνυμος συντάκτης', 'ανώνυμοι συντάκτες'],
   ])('renders the plural forms of %s', function (code, one, other) {
     const html10n = localize(code, 'en');
     const authors = (num: number) => html10n.get('timeslider.unnamedauthors', {num});
     expect([1, 2, 5].map(authors)).toEqual([`1 ${one}`, `2 ${other}`, `5 ${other}`]);
+  });
+
+  it('renders the Czech few form', function () {
+    expect(localize('cs', 'en').get('timeslider.unnamedauthors', {num: 2}))
+        .toBe('2 nejmenovaní autoři');
   });
 
   it('leaves an unterminated plural macro unchanged without excessive backtracking', function () {
