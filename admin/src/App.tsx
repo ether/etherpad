@@ -3,6 +3,7 @@ import './App.css'
 import {connect} from 'socket.io-client'
 import {isJSONClean} from './utils/utils.ts'
 import {NavLink, Outlet, useNavigate} from "react-router-dom";
+import {LOGGED_OUT_FLAG} from "./pages/LoginScreen.tsx";
 import {useStore} from "./store/store.ts";
 import {LoadingScreen} from "./utils/LoadingScreen.tsx";
 import {Trans, useTranslation} from "react-i18next";
@@ -22,12 +23,26 @@ export const App = () => {
   const {t} = useTranslation()
   const navigate = useNavigate()
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true)
-  // Ends the admin session on the server, then shows the login page. The login page is shown even
-  // when the request fails: the session cookie is HttpOnly, so there is nothing more to clear here.
+  // Ends the admin session on the server. Only a confirmed logout leaves the page: it then loads
+  // the login page afresh, so nothing the admin pages loaded stays in memory. Otherwise the admin
+  // is told that the logout failed and stays logged in.
   const logout = () => {
-    fetch('/admin-auth/logout', {method: 'POST', credentials: 'same-origin'})
-        .catch((err) => console.error(err))
-        .finally(() => navigate('/login', {state: {loggedOut: true}}))
+    fetch('/admin-auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {'X-Requested-With': 'XMLHttpRequest'},
+    }).then((res) => {
+      if (res.status !== 204) throw new Error(`logout answered ${res.status}`)
+      sessionStorage.setItem(LOGGED_OUT_FLAG, '1')
+      window.location.replace(`${import.meta.env.BASE_URL}/login`.replace(/\/\/+/g, '/'))
+    }).catch((err) => {
+      console.error(err)
+      useStore.getState().setToastState({
+        open: true,
+        title: t('admin.logout_failed'),
+        success: false
+      })
+    })
   }
   const updateStatus = useStore(state => state.updateStatus)
   const version = updateStatus?.currentVersion ?? null

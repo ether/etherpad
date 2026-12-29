@@ -1,9 +1,12 @@
 import {useStore} from "../store/store.ts";
-import {useLocation, useNavigate} from "react-router-dom";
+import {useNavigate} from "react-router-dom";
 import {SubmitHandler, useForm} from "react-hook-form";
 import {Eye, EyeOff} from "lucide-react";
 import {useEffect, useState} from "react";
 import {useTranslation} from "react-i18next";
+
+// sessionStorage key the Log out button sets so that the login page can confirm the logout.
+export const LOGGED_OUT_FLAG = 'etherpad-admin-logged-out'
 
 type Inputs = {
   username: string
@@ -14,18 +17,18 @@ export const LoginScreen = ()=>{
   const navigate = useNavigate()
   const [passwordVisible, setPasswordVisible] = useState<boolean>(false)
   const {t} = useTranslation()
-  const location = useLocation()
 
-  // Coming from the Log out button: say that the logout worked.
+  // Set by the Log out button just before it loads this page: say that the logout worked, once.
   useEffect(() => {
-    if ((location.state as {loggedOut?: boolean} | null)?.loggedOut) {
-      useStore.getState().setToastState({
-        open: true,
-        title: t('admin_login.logged_out'),
-        success: true
-      })
-    }
-  }, [location.state, t])
+    if (sessionStorage.getItem(LOGGED_OUT_FLAG) == null) return
+    sessionStorage.removeItem(LOGGED_OUT_FLAG)
+    useStore.getState().setToastState({
+      open: true,
+      title: t('admin_login.logged_out'),
+      success: true
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const {
     register,

@@ -298,11 +298,16 @@ page, install the new one before removing the old one.
   again after each restart. In Docker, keep `var/` on a volume so the key survives
   a new container.
 * **Logging out.** The admin page has a **Log out** button. It ends the session
-  (`POST /admin-auth/logout`): the session is deleted, its cookie is cleared and
-  the admin connections it opened are closed, so the next visit asks for the
-  password again. Pads opened with the browser's own basic-auth prompt are not
-  logged out this way, because the browser keeps sending the password it was
-  given until it is closed.
+  (`POST /admin-auth/logout`): the stored session is replaced with a marker that
+  keeps requests still running with it from bringing it back, its cookie is
+  cleared, and the pad and admin connections it opened on this Etherpad process
+  are closed, so the next visit asks for the password again. Browsers must send
+  the `X-Requested-With` header the admin page sends, so another site cannot log
+  an admin out. If you typed the password into the browser's own basic-auth
+  prompt (with `requireAuthentication`), the browser keeps sending it until it is
+  closed, which logs the admin page and pads straight back in. With several
+  Etherpad processes sharing one database, connections open on the other
+  processes are not closed by the logout.
 * **After upgrading**, sessions created by the built-in login of an older version
   have to log in once more. A session from an older version is ended when no
   authentication plugin is installed, when its user name is an account in `users`,

@@ -4,6 +4,7 @@
   "admin.loading_description": "Please wait while the page is loading.",
   "admin.toggle_sidebar": "Toggle sidebar",
   "admin.logout": "Log out",
+  "admin.logout_failed": "Logout failed. You are still logged in.",
   "admin.shout": "Communication",
   "admin_shout.online_one": "There is currently {{count}} user online",
   "admin_shout.online_other": "There are currently {{count}} users online",

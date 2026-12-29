@@ -6,6 +6,7 @@
  */
 
 import {strict as assert} from 'assert';
+import http from 'node:http';
 const common = require('../common');
 const plugins = require('../../../static/js/pluginfw/plugin_defs');
 import settings from '../../../node/utils/Settings';
@@ -105,6 +106,56 @@ describe(__filename, function () {
     } finally {
       try { socket.disconnect(); } catch {}
     }
+  });
+
+  it('is not undone by a request that was still running with the session', async function () {
+    const cookie = await logIn();
+    // A slow upload: its session is loaded when the headers arrive and saved when it ends.
+    const boundary = 'logout-test-boundary';
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; ` +
+        `filename="a.txt"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--${boundary}--\r\n`;
+    let release: () => void = () => {};
+    const slow = new Promise<number>((resolve, reject) => {
+      const req = http.request(`${common.baseUrl}/p/logout-writeback/import`, {
+        method: 'POST',
+        headers: {
+          'cookie': cookie,
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+          'content-length': Buffer.byteLength(body),
+        },
+      }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode!)); });
+      req.on('error', reject);
+      req.write(body.slice(0, 20));
+      release = () => req.end(body.slice(20));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await agent.post('/admin-auth/logout').set('Cookie', cookie).expect(204);
+    release();
+    await slow;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await agent.post('/admin-auth/').set('Cookie', cookie).expect(401);
+  });
+
+  it('refuses a browser request without the X-Requested-With header', async function () {
+    const cookie = await logIn();
+    await agent.post('/admin-auth/logout')
+        .set('Cookie', cookie)
+        .set('Origin', 'https://attacker.example')
+        .set('Sec-Fetch-Site', 'cross-site')
+        .expect(403);
+    await agent.post('/admin-auth/').set('Cookie', cookie).expect(200);
+    await agent.post('/admin-auth/logout')
+        .set('Cookie', cookie)
+        .set('Sec-Fetch-Site', 'same-origin')
+        .set('X-Requested-With', 'XMLHttpRequest')
+        .expect(204);
+    await agent.post('/admin-auth/').set('Cookie', cookie).expect(401);
+  });
+
+  it('accepts a trailing slash', async function () {
+    const cookie = await logIn();
+    await agent.post('/admin-auth/logout/').set('Cookie', cookie).expect(204);
+    await agent.post('/admin-auth/').set('Cookie', cookie).expect(401);
   });
 
   it('leaves other sessions alone', async function () {

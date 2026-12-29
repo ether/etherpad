@@ -25,7 +25,33 @@ const CLEANUP_PAGE_SIZE = 500;
 // left off (the database state advances each iteration regardless).
 const CLEANUP_MAX_RUNTIME_MS = 10 * 60 * 1000; // 10 minutes
 
+// A logout replaces the session record with a tombstone instead of deleting it. A request that
+// loaded the session before the logout and finishes after it would otherwise write the session
+// (with its login) back when it ends, making the logged-out session ID valid again. The tombstone
+// outlives any such request: Node.js gives up on a request after a few minutes.
+const REVOKED_KEY = 'revokedByLogout';
+const REVOKED_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+// Session IDs revoked by this process, with the time until which they stay revoked. Shared by all
+// store instances (the in-process restart builds a new one) and read by isRevoked().
+const revokedSessions = new Map<string, number>();
+
+const isRevokedRecord = (sess: any) => sess != null && sess[REVOKED_KEY] === true;
+
 class SessionStore extends expressSession.Store {
+  /**
+   * Whether `sid` was ended by a logout in this process. Admin socket handlers use it to drop a
+   * socket whose handshake loaded the session just before the logout.
+   */
+  static isRevoked(sid: unknown): boolean {
+    if (typeof sid !== 'string') return false;
+    const until = revokedSessions.get(sid);
+    if (until == null) return false;
+    if (until > Date.now()) return true;
+    revokedSessions.delete(sid);
+    return false;
+  }
+
   /**
    * @param {?number} [refresh] - How often (in milliseconds) `touch()` will update a session's
    *     database record with the cookie's latest expiration time. If the difference between the
@@ -204,11 +230,20 @@ class SessionStore extends expressSession.Store {
   async _get(sid: string) {
     logger.debug(`GET ${sid}`);
     const s = await DB.get(`sessionstorage:${sid}`);
+    if (isRevokedRecord(s)) return null;
     return await this._updateExpirations(sid, s);
+  }
+
+  // Whether a write to `sid` must be refused because a logout ended the session.
+  async _writeRefused(sid: string) {
+    if (SessionStore.isRevoked(sid)) return true;
+    // Another Etherpad process sharing the database may have ended it.
+    return isRevokedRecord(await DB.get(`sessionstorage:${sid}`));
   }
 
   async _set(sid: string, sess:any) {
     logger.debug(`SET ${sid}`);
+    if (await this._writeRefused(sid)) return;
     sess = await this._updateExpirations(sid, sess);
     if (sess != null) await this._write(sid, sess);
   }
@@ -218,6 +253,21 @@ class SessionStore extends expressSession.Store {
     this._timers.clearTimeout((this._expirations.get(sid) || {}).timeout);
     this._expirations.delete(sid);
     await DB.remove(`sessionstorage:${sid}`);
+  }
+
+  /**
+   * Ends a session for good (a logout): the record is replaced with a tombstone so that requests
+   * still running with the session cannot write it back, and the session ID is remembered as
+   * revoked in this process. The tombstone expires on its own and is removed by the cleanup.
+   */
+  async _revoke(sid: string) {
+    logger.debug(`REVOKE ${sid}`);
+    this._timers.clearTimeout((this._expirations.get(sid) || {}).timeout);
+    this._expirations.delete(sid);
+    const until = Date.now() + REVOKED_TTL_MS;
+    revokedSessions.set(sid, until);
+    for (const [id, t] of revokedSessions) if (t <= Date.now()) revokedSessions.delete(id);
+    await this._write(sid, {cookie: {expires: new Date(until).toJSON()}, [REVOKED_KEY]: true});
   }
 
   // Note: express-session might call touch() before it calls set() for the first time. Ideally this
@@ -233,6 +283,7 @@ class SessionStore extends expressSession.Store {
     // database. The query overhead is not worth it because set() should be called soon anyway.
     if (exp == null) return;
     if (exp.db != null && (this._refresh == null || exp.real < exp.db + this._refresh)) return;
+    if (await this._writeRefused(sid)) return;
     await this._write(sid, sess);
     exp.db = new Date(sess.cookie.expires).getTime();
   }
@@ -240,7 +291,7 @@ class SessionStore extends expressSession.Store {
 
 // express-session doesn't support Promise-based methods. This is where the callbackified versions
 // used by express-session are defined.
-for (const m of ['get', 'set', 'destroy', 'touch']) {
+for (const m of ['get', 'set', 'destroy', 'touch', 'revoke']) {
   SessionStore.prototype[m] = util.callbackify(SessionStore.prototype[`_${m}`]);
 }
 
