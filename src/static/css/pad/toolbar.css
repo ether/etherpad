@@ -198,7 +198,9 @@
   border: none;
   margin-left: 5px;
 }
-.mobile-layout .toolbar ul.menu_right > li a:not(.selected) {
+/* Only the resting state goes transparent: on hover the button keeps the
+   background the skin gives it, as it does in the desktop layout. */
+.mobile-layout .toolbar ul.menu_right > li a:not(.selected):not(:hover) {
   background-color: transparent;
 }
 
