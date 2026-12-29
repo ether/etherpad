@@ -384,10 +384,6 @@ const sendPadSocketToken = (req: any, res: any) => {
   res.json({token: padSocketToken(padCredentialBinding(req, settings.cookie?.prefix || ''))});
 };
 
-// Socket.io namespaces whose sockets a logout disconnects: the pad namespace and the admin ones.
-// A connected socket keeps the copy of the session it was opened with.
-const LOGOUT_SOCKET_NAMESPACES = ['/', '/settings', '/pluginfw/installer'];
-
 // The admin UI sends this header with the logout. Only a script can add it, and another origin
 // would need a CORS preflight that Etherpad never grants, so a cross-site form cannot log anyone
 // out. Requests from outside a browser (no Sec-Fetch-Site and no Origin) do not need it.
@@ -398,7 +394,8 @@ const isLogoutPath = (path: string) => /^\/admin-auth\/logout\/?$/i.test(path);
 // POST /admin-auth/logout ends the caller's own session, so it needs no credentials. The session
 // record is replaced with a tombstone (see SessionStore.revoke) so that requests still running
 // with the session cannot bring it back, the session cookie is cleared and the sockets opened
-// with the session are disconnected.
+// with the session are disconnected (a connected socket keeps the copy of the session it was
+// opened with).
 const logout = async (req: any, res: any) => {
   const fromBrowser = req.headers['sec-fetch-site'] != null || req.headers.origin != null;
   if (fromBrowser && !req.headers[LOGOUT_HEADER]) {
@@ -415,11 +412,8 @@ const logout = async (req: any, res: any) => {
     sameSite: settings.cookie.sameSite,
   });
   if (!presented) return res.status(204).end();
-  if (req.session?.user == null) {
-    // Nobody is logged in with this session (or the cookie did not match a stored session).
-    clearCookie();
-    return res.status(204).end();
-  }
+  // Nobody is logged in with this session (or the cookie did not match a stored session).
+  if (req.session?.user == null) return res.status(204).end();
   const sessionID = req.sessionID;
   const username = req.session.user?.username;
   try {
@@ -439,11 +433,11 @@ const logout = async (req: any, res: any) => {
     httpLogger.error(`failed to end the session on logout: ${err}`);
     return res.status(500).send('Internal Server Error');
   }
+  // Every namespace, plugin ones included.
   const io = require('./socketio').getIo();
-  for (const name of LOGOUT_SOCKET_NAMESPACES) {
-    const sockets = io?.of(name)?.sockets;
-    if (sockets == null) continue;
-    for (const socket of Array.from(sockets.values()) as any[]) {
+  const namespaces: any[] = io?._nsps != null ? Array.from(io._nsps.values()) : [];
+  for (const namespace of namespaces) {
+    for (const socket of Array.from(namespace?.sockets?.values?.() ?? []) as any[]) {
       if (socket?.conn?.request?.sessionID === sessionID) socket.disconnect(true);
     }
   }

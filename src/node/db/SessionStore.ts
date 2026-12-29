@@ -250,6 +250,9 @@ class SessionStore extends expressSession.Store {
 
   async _destroy(sid:string) {
     logger.debug(`DESTROY ${sid}`);
+    // A logout's tombstone must stay until it expires (see _revoke), even if a request that was
+    // still running with the session regenerates or destroys it.
+    if (await this._writeRefused(sid)) return;
     this._timers.clearTimeout((this._expirations.get(sid) || {}).timeout);
     this._expirations.delete(sid);
     await DB.remove(`sessionstorage:${sid}`);

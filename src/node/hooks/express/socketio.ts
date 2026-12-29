@@ -12,6 +12,7 @@ import {
   checkSocketOrigin, isValidAdminSocketToken, isValidPadSocketToken, padCredentialBinding,
 } from '../../utils/socketOrigin';
 import {revalidateSessionUser} from '../../utils/sessionUser';
+const SessionStore = require('../../db/SessionStore');
 const socketIORouter = require('../../handler/SocketIORouter');
 const hooks = require('../../../static/js/pluginfw/hooks');
 const padMessageHandler = require('../../handler/PadMessageHandler');
@@ -75,6 +76,8 @@ const socketSessionMiddleware = (args: any) => (socket: any, next: Function) => 
     // live settings.users. This changes this connection's copy; handleConnection() may save that
     // copy later, which writes the dropped user back to the store (fails closed).
     revalidateSessionUser(req.session);
+    // A logout that ran while this handshake was loading the session: connect without it.
+    if (SessionStore.isRevoked(req.sessionID)) stripAmbientCredentials(req);
     next();
   });
 };
