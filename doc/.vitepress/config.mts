@@ -15,7 +15,9 @@ export default defineConfig({
     // https://vitepress.dev/reference/default-theme-config
     nav: [
       { text: 'Home', link: '/' },
-      { text: 'Getting started', link: '/install' }
+      { text: 'Getting started', link: '/install' },
+      { text: 'Plugins', link: '/plugins' },
+      { text: 'Security', link: '/security' }
     ],
     logo:'/favicon.ico',
 
