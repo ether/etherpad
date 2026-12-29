@@ -75,7 +75,7 @@ const usernameKey = (username: unknown): string | null => {
 };
 
 type Limiter = {limiter: RateLimiterMemory, points: number};
-type Limiters = {ip?: Limiter, apiIp?: Limiter, account?: Limiter};
+type Limiters = {ip?: Limiter, apiIp?: Limiter, oidcClientIp?: Limiter, account?: Limiter};
 let cached: {signature: string, limiters: Limiters} | null = null;
 
 const getLimiters = (): Limiters => {
@@ -98,6 +98,9 @@ const getLimiters = (): Limiters => {
     // The HTTP API key has its own per-IP counter, so failed web logins from
     // an IP do not stop API calls from it, and the other way round.
     apiIp: build(num(cfg.maxPerIp, DEFAULT_MAX_PER_IP), 'loginFailureApiIp'),
+    // Client authentication at the built-in OIDC provider (client_secret) is counted on its own
+    // too, for the same reason.
+    oidcClientIp: build(num(cfg.maxPerIp, DEFAULT_MAX_PER_IP), 'loginFailureOidcClientIp'),
     account: build(num(cfg.maxPerAccount, DEFAULT_MAX_PER_ACCOUNT), 'loginFailureAccount'),
   };
   cached = {signature, limiters};
@@ -109,7 +112,13 @@ const getLimiters = (): Limiters => {
  */
 export const reset = () => { cached = null; };
 
-export type Scope = 'login' | 'apikey';
+export type Scope = 'login' | 'apikey' | 'oidcclient';
+
+const ipLimiterFor = (limiters: Limiters, scope: Scope): Limiter | undefined => {
+  if (scope === 'apikey') return limiters.apiIp;
+  if (scope === 'oidcclient') return limiters.oidcClientIp;
+  return limiters.ip;
+};
 
 /**
  * Call before checking submitted credentials. Takes one point from the
@@ -120,8 +129,8 @@ export type Scope = 'login' | 'apikey';
 export const attempt = async (ip: unknown, username?: unknown,
                               scope: Scope = 'login'): Promise<number> => {
   const limiters = getLimiters();
-  const ipLimiter = scope === 'apikey' ? limiters.apiIp : limiters.ip;
-  const accountLimiter = scope === 'apikey' ? undefined : limiters.account;
+  const ipLimiter = ipLimiterFor(limiters, scope);
+  const accountLimiter = scope === 'login' ? limiters.account : undefined;
   const targets: Array<[Limiter, string, string]> = [];
   if (ipLimiter != null) targets.push([ipLimiter, ipKey(ip), 'IP address']);
   const aKey = usernameKey(username);
@@ -163,8 +172,8 @@ export const attempt = async (ip: unknown, username?: unknown,
 export const recordSuccess = async (ip: unknown, username?: unknown,
                                     scope: Scope = 'login'): Promise<void> => {
   const limiters = getLimiters();
-  const ipLimiter = scope === 'apikey' ? limiters.apiIp : limiters.ip;
-  const accountLimiter = scope === 'apikey' ? undefined : limiters.account;
+  const ipLimiter = ipLimiterFor(limiters, scope);
+  const accountLimiter = scope === 'login' ? limiters.account : undefined;
   try {
     if (ipLimiter != null) {
       // Only give back a point that is still counted: rewarding a key whose

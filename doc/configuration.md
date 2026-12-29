@@ -99,7 +99,11 @@ credentials do not count.
 
 This covers HTTP basic auth (pads with `requireAuthentication` and
 `/admin-auth/`, including passwords checked by an `authenticate` plugin), the
-built-in OIDC provider's login form and the HTTP API key. Plugins that read
+built-in OIDC provider's login form, client authentication at the built-in
+OIDC provider (a wrong `client_secret` at `/oidc/token` and the provider's
+other endpoints) and the HTTP API key. The HTTP API key and OIDC client
+authentication each have their own per-IP counter with the `maxPerIp` limit,
+separate from logins. Plugins that read
 credentials from somewhere other than an `Authorization: Basic` header are not
 covered.
 

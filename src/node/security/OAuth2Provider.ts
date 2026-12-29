@@ -77,6 +77,39 @@ const configuration: Configuration = {
 };
 
 
+/**
+ * Express middleware in front of the provider's endpoints. Each POST takes a point from the
+ * client IP's counter before oidc-provider checks the client's credentials; a response other than
+ * 401 (the status oidc-provider uses for a failed client authentication) gives the point back, so
+ * only failures count. Once the counter is used up, requests are refused with 429 and a
+ * Retry-After header without being passed to the provider.
+ */
+export const limitFailedClientAuthentication = async (req: any, res: any, next: Function) => {
+    if (req.method !== 'POST') return next();
+    let retryAfter = 0;
+    try {
+        retryAfter = await loginFailureLimiter.attempt(req.ip, null, 'oidcclient');
+    } catch (err) {
+        return next(err);
+    }
+    if (retryAfter > 0) {
+        res.statusCode = 429;
+        res.setHeader('Retry-After', String(retryAfter));
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify({
+            error: 'too_many_requests',
+            error_description: 'Too many failed client authentication attempts',
+        }));
+        return;
+    }
+    res.once('finish', () => {
+        if (res.statusCode === 401) return;
+        loginFailureLimiter.recordSuccess(req.ip, null, 'oidcclient').catch(() => {});
+    });
+    return next();
+};
+
 export let publicKeyExported: CryptoKey|null
 export let privateKeyExported: CryptoKey|null
 
@@ -350,6 +383,10 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
     oidc.on('revocation.error', (ctx, error) => {
         console.log('revocation.error', error);
     })
+    // oidc-provider checks client secrets (token, introspection and revocation endpoints) with no
+    // limit of its own, so failed client authentications are counted per client IP like failed
+    // logins. Only POST requests carry client credentials.
+    args.app.use('/oidc', limitFailedClientAuthentication);
     args.app.use("/oidc", oidc.callback());
     //cb();
 }
