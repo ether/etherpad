@@ -35,7 +35,8 @@ RestrictRealtime=true
 RestrictSUIDSGID=true
 RestrictNamespaces=true
 LockPersonality=true
-MemoryDenyWriteExecute=false     # Node's JIT needs W+X mappings
+# Node's JIT needs W+X mappings
+MemoryDenyWriteExecute=false
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0027
