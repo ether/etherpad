@@ -62,7 +62,7 @@
     "mammoth": "^1.13.1",
     "measured-core": "^2.0.0",
     "mime-types": "^3.0.2",
-    "mongodb": "^7.10.1",
+    "mongodb": "^8.0.0",
     "mssql": "^12.8.9",
     "mysql2": "^3.27.0",
     "nano": "^11.0.8",
