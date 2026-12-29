@@ -64,7 +64,7 @@ Every keystroke is attributed to its author. Every revision is preserved. The ti
 
 ### Sovereignty is the default
 
-Etherpad runs on your server, under your governance. No telemetry. No upsells. No silent updates that change the deal. The code is Apache 2.0. The data format is open. Full data export is built in. The history is yours, your users' and your institution's, never a third party's. See [Privacy](/privacy) for the two network calls Etherpad makes and how to turn each off.
+Etherpad runs on your server, under your governance. No telemetry. No upsells. No silent updates that change the deal. The code is Apache 2.0. The data format is open. Full data export is built in. The history is yours, your users' and your institution's, never a third party's. See [Privacy](/privacy) for what Etherpad stores and logs.
 
 ### Malleability is structural
 
