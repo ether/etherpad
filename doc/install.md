@@ -107,7 +107,8 @@ On Windows (PowerShell):
 irm https://raw.githubusercontent.com/ether/etherpad/master/bin/installer.ps1 | iex
 ```
 
-When it finishes, start Etherpad:
+When it finishes, start Etherpad. The installer puts it in a folder called
+`etherpad-lite` unless you set `ETHERPAD_DIR` to another folder name.
 
 ```bash
 cd etherpad-lite && pnpm run prod
