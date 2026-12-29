@@ -22,8 +22,11 @@ export class Html10n {
     this.macros.set('plural', (_key: string, param:string, opts: any)=>{
       let str
         , n = parseFloat(param);
-      if (isNaN(n))
-        return;
+      if (isNaN(n)) {
+        // No number to choose a form by, for example when a translation renamed the macro's
+        // parameter. Use the general form rather than inserting the text "undefined".
+        return typeof opts['other'] === 'string' ? opts['other'] : '';
+      }
 
       // initialize _pluralRules
       if (this._pluralRules === undefined) {
