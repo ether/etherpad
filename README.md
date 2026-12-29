@@ -78,11 +78,13 @@ curl -fsSL https://raw.githubusercontent.com/ether/etherpad/master/bin/installer
 irm https://raw.githubusercontent.com/ether/etherpad/master/bin/installer.ps1 | iex
 ```
 
-Both installers clone Etherpad into `./etherpad-lite`, install dependencies, and
-build the frontend. When the installer finishes, run:
+Both installers clone Etherpad into `./etherpad`, install dependencies, and
+build the frontend. Re-running an installer updates an existing install; an
+`./etherpad-lite` folder from an older install keeps being used. When the
+installer finishes, run:
 
 ```sh
-cd etherpad-lite && pnpm run prod
+cd etherpad && pnpm run prod
 ```
 
 Then open <http://localhost:9001>.
@@ -195,7 +197,7 @@ http://127.0.0.1:9001/admin/plugins).
 Alternatively, you can install plugins from the command line:
 
 ```sh
-cd /path/to/etherpad-lite
+cd /path/to/etherpad
 pnpm run plugins i ep_${plugin_name}
 ```
 
