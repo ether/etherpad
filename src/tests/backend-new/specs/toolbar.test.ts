@@ -13,7 +13,9 @@ describe('toolbar.menu with a button that is not registered', () => {
   // For example a plugin button that is still listed in settings.json after
   // the plugin was uninstalled.
   it('skips the button when it is alone in its group', () => {
-    expect(menu([['bold', 'italic'], ['removed_plugin_button']])).toContain('data-key="bold"');
+    const expected = menu([['bold', 'italic']]);
+    expect(menu([['bold', 'italic'], ['removed_plugin_button']])).toBe(expected);
+    expect(menu([['removed_plugin_button'], ['bold', 'italic']])).toBe(expected);
   });
 
   it.each([

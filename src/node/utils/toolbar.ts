@@ -325,7 +325,9 @@ module.exports = {
             buttons[0].push('savedrevision');
         }
 
-        const groups = map(buttons, (group: string[]) => ButtonGroup.fromArray(group).render());
+        const groups = map(buttons, (group: string[]) => ButtonGroup.fromArray(group).render())
+            // A group without any registered button must not leave a separator
+            .filter((group: string) => group !== '');
         return groups.join(this.separator());
     },
 };
