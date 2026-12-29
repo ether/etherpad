@@ -41,7 +41,8 @@ Upgrading to the latest release is the only way to get security fixes.
 - **apt:** `sudo apt-get update && sudo apt-get upgrade`.
 - **Docker:** pull the current image and recreate the container. See the
   [Docker guide](./docker.md).
-- **git install:** follow the
+- **git install:** `master` always holds the latest release. Pull it, then
+  follow the
   [upgrade steps in the README](https://github.com/ether/etherpad#upgrade-etherpad).
 - **Desktop app:** on Linux and Windows the app offers updates itself. On macOS,
   download the new version from the
