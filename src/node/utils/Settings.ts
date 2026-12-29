@@ -1550,7 +1550,8 @@ export const reloadSettings = () => {
         : (Array.isArray(securityContact) ? securityContact : [securityContact]);
     for (const entry of securityContactEntries) {
       const reason = securityContactRejectionReason(entry);
-      if (reason == null) continue;
+      // Empty means "not set" (e.g. SECURITY_CONTACT= in Docker): no warning.
+      if (reason == null || reason === 'empty') continue;
       logger.warn(
           `Ignoring invalid securityContact entry ${JSON.stringify(entry)}: ` +
           `${SECURITY_CONTACT_REJECTION_TEXT[reason]}. Each entry must be an email address ` +

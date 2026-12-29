@@ -188,8 +188,13 @@ export const securityContactRejectionReason =
       if (CONTROL_CHARS_RE.test(value)) return 'control-characters';
       // "Security Team <security@example.org>" or "<security@example.org>".
       if (/<[^<>]*@[^<>]*>/.test(value)) return 'display-name';
-      if (/[,;]/.test(value) &&
-          value.split(/[,;]/).filter((part) => part.trim() !== '').length >= 2) {
+      // Only a list when every piece looks like a contact of its own, so a
+      // comma inside one URI ("mailto:a@b.org?subject=Need,help") is not
+      // mistaken for two contacts.
+      const parts = value.split(/[,;]/).map((part) => part.trim()).filter(Boolean);
+      if (parts.length >= 2 &&
+          parts.every((part) => /^(?:mailto:|https?:\/\/|tel:)/i.test(part) ||
+              (!part.includes(':') && part.includes('@')))) {
         return 'several-in-one-string';
       }
       if (/\s/.test(value)) return 'whitespace';
@@ -225,7 +230,9 @@ export const securityContactStatus = (value: unknown): SecurityContactStatus => 
   const rejected: SecurityContactRejectionReason[] = [];
   for (const entry of entries) {
     const reason = securityContactRejectionReason(entry);
-    if (reason != null) rejected.push(reason);
+    // An empty value (e.g. a Docker SECURITY_CONTACT= left blank) means "not
+    // set", not "set but rejected".
+    if (reason != null && reason !== 'empty') rejected.push(reason);
   }
   return {configured: hasSecurityContact(value), rejected};
 };

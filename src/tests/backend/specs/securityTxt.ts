@@ -502,6 +502,10 @@ describe(__filename, function () {
         ['<security@example.org>', 'display-name'],
         ['security@example.org, admin@example.org', 'several-in-one-string'],
         ['security@example.org;admin@example.org', 'several-in-one-string'],
+        ['https://example.org/security, admin@example', 'several-in-one-string'],
+        // A comma or semicolon inside one URI is not a list separator.
+        ['mailto:security@example.org?subject=Need,help', 'invalid-email'],
+        ['mailto:security@example.org?subject=a;b', 'invalid-email'],
         ['mailto: security@example.org', 'whitespace'],
         ['tel:+49 30 1234567', 'whitespace'],
         ['security@example.org // comment', 'whitespace'],
@@ -530,6 +534,15 @@ describe(__filename, function () {
           {configured: false, rejected: ['http-not-allowed']});
       assert.deepEqual(securityContactStatus(['a@b.co', 'http://x.example', 'x y']),
           {configured: true, rejected: ['http-not-allowed', 'whitespace']});
+    });
+
+    // An empty value (a Docker SECURITY_CONTACT= left blank) is "not set",
+    // not "set but rejected".
+    it('securityContactStatus() treats an empty value as not set', function () {
+      for (const v of ['', '   ', ['']]) {
+        assert.deepEqual(securityContactStatus(v), {configured: false, rejected: []},
+            JSON.stringify(v));
+      }
     });
   });
 
@@ -562,6 +575,14 @@ describe(__filename, function () {
       assert.match(warnings[0], /http:\/\/ is not allowed/);
       assert.match(warnings[1], /"Sec <sec@example\.org>"/);
       assert.match(warnings[1], /give only the address/);
+    });
+
+    it('says nothing for an empty value', function () {
+      const file = path.join(tmpDir, 'settings.json');
+      fs.writeFileSync(file, JSON.stringify({securityContact: ''}));
+      settings.settingsFilename = file;
+      reloadSettings();
+      assert.deepEqual(contactWarnings(), []);
     });
 
     it('says nothing when every entry is valid', function () {
