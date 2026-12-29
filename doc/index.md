@@ -12,7 +12,7 @@ hero:
   actions:
     - theme: brand
       text: Install
-      link: /docker
+      link: /install
     - theme: alt
       text: Configuration
       link: /configuration
@@ -37,6 +37,6 @@ features:
     details: Use Etherpad in your preferred language. Localize the interface and documents
   - icon: 📦
     title: Easy to install
-    details: Get started quickly with Docker. Install Etherpad with a single command
+    details: Desktop app, apt, Docker or Node.js. Pick the install that suits you
 ---
 
