@@ -16,6 +16,8 @@ i18next.init({
       translation: {
         'security.contact.usage': 'PUBLIC ADDRESS WARNING',
         'security.contact.fieldLabel': 'FIELD LABEL',
+        'adminEmail.usage': 'ADMIN EMAIL WARNING',
+        'adminEmail.fieldLabel': 'ADMIN EMAIL LABEL',
       },
     },
   },
@@ -73,8 +75,19 @@ test('the translated label wins even when the file documents the key', () => {
   assert.doesNotMatch(html, /Who to report security problems to/);
 });
 
-test('other null settings keep the read-only chip', () => {
+test('a null adminEmail renders an editable input, not a read-only chip', () => {
+  // Issue #8791: the home-page prompt links here, so the field it lands on
+  // must be typeable even though the shipped template holds null.
   const html = renderRow('{\n  "adminEmail": null\n}', 'adminEmail');
+  assert.match(html, /id="field-adminEmail"/);
+  assert.match(html, /class="settings-widget settings-widget-string"/);
+  assert.doesNotMatch(html, /settings-widget-null/);
+  assert.match(html, /ADMIN EMAIL WARNING/);
+  assert.match(html, />ADMIN EMAIL LABEL</);
+});
+
+test('other null settings keep the read-only chip', () => {
+  const html = renderRow('{\n  "title": null\n}', 'title');
   assert.match(html, /settings-widget-null/);
   assert.doesNotMatch(html, /<input/);
 });

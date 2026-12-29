@@ -14,6 +14,10 @@
 // edit those without destroying anything.
 
 export const SECURITY_CONTACT_SETTING = 'securityContact';
+export const ADMIN_EMAIL_SETTING = 'adminEmail';
+// Not fillable (it is an object, edited by the section widget); exported so
+// the admin-email notice can link straight to it via ?focus=mail.
+export const MAIL_SETTING = 'mail';
 
 // Query parameter used to point the Settings page at one field, e.g.
 // /settings?focus=securityContact. Generic on purpose: any top-level key can be
@@ -27,13 +31,15 @@ export const SETTINGS_FOCUS_PARAM = 'focus';
 // module just added) — otherwise the usual template-comment label stands.
 const FIELD_HELP_I18N_KEY: Readonly<Record<string, string>> = {
   [SECURITY_CONTACT_SETTING]: 'security.contact.usage',
+  [ADMIN_EMAIL_SETTING]: 'adminEmail.usage',
 };
 const FIELD_LABEL_I18N_KEY: Readonly<Record<string, string>> = {
   [SECURITY_CONTACT_SETTING]: 'security.contact.fieldLabel',
+  [ADMIN_EMAIL_SETTING]: 'adminEmail.fieldLabel',
 };
 
 export const isFillableSetting = (key: string): boolean =>
-    key === SECURITY_CONTACT_SETTING;
+    key === SECURITY_CONTACT_SETTING || key === ADMIN_EMAIL_SETTING;
 
 export const helpI18nKeyFor = (key: string): string | undefined =>
     FIELD_HELP_I18N_KEY[key];

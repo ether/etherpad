@@ -102,6 +102,14 @@ type StoreState = {
   // payload arrives; only the boolean is sent, never the contact itself.
   securityContactConfigured: boolean | null,
   setSecurityContactConfigured: (configured: boolean | null) => void,
+  // Whether adminEmail / outbound mail (mail.host + mail.from) are
+  // configured, for the admin-email prompt (issue #8791). null until the
+  // first `settings` payload arrives; only booleans are sent, never the
+  // address or SMTP details.
+  adminEmailConfigured: boolean | null,
+  setAdminEmailConfigured: (configured: boolean | null) => void,
+  mailConfigured: boolean | null,
+  setMailConfigured: (configured: boolean | null) => void,
 }
 
 
@@ -139,6 +147,10 @@ export const useStore = create<StoreState>()((set) => ({
   setUpdatesTier: (updatesTier) => set({updatesTier}),
   securityContactConfigured: null,
   setSecurityContactConfigured: (securityContactConfigured) => set({securityContactConfigured}),
+  adminEmailConfigured: null,
+  setAdminEmailConfigured: (adminEmailConfigured) => set({adminEmailConfigured}),
+  mailConfigured: null,
+  setMailConfigured: (mailConfigured) => set({mailConfigured}),
 }));
 
 export const useResolvedAt = (path: JSONPath): unknown =>
