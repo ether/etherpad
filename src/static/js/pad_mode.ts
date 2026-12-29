@@ -534,13 +534,13 @@ class PadModeController {
         header.id = 'history-chat-header';
         header.className = 'history-chat-header';
         header.setAttribute('data-l10n-id', 'pad.historyMode.chat.replayHeader');
-        header.textContent = 'Chat as of —';
         this.chatHeaderSnapshot = {
           parent: chattext.parentNode as HTMLElement,
           sibling: chattext,
         };
         chattext.parentNode.insertBefore(header, chattext);
         this.chatHeaderEl = header;
+        this.setChatHeaderTime('—');
       }
     }
   }
@@ -572,12 +572,20 @@ class PadModeController {
     if (!this.chatHeaderEl) return;
     const d = new Date(asOf);
     const z = (n: number) => String(n).padStart(2, '0');
-    const time = `${z(d.getHours())}:${z(d.getMinutes())}`;
-    // html10n.get is not always loaded; fall back to a literal string.
+    this.setChatHeaderTime(`${z(d.getHours())}:${z(d.getMinutes())}`);
+  }
+
+  // Store the time in data-l10n-args so that html10n re-translating the page
+  // (e.g. when the language finishes loading or is changed) renders the
+  // label with the time instead of the raw "{{time}}" placeholder.
+  private setChatHeaderTime(time: string): void {
+    if (!this.chatHeaderEl) return;
+    this.chatHeaderEl.setAttribute('data-l10n-args', JSON.stringify({time}));
+    // html10n is not always loaded; fall back to the bare time.
     const html10n: any = (window as any).html10n;
     const label = (html10n && typeof html10n.get === 'function')
         ? html10n.get('pad.historyMode.chat.replayHeader', {time})
-        : `Chat as of ${time}`;
+        : time;
     this.chatHeaderEl.textContent = label;
   }
 
@@ -588,12 +596,15 @@ class PadModeController {
     const innerAuthors = (innerWin.document as Document).getElementById('authorsList');
     const tbl = document.getElementById('otheruserstable');
     if (!innerAuthors || !tbl) return;
-    const text = innerAuthors.textContent || '';
     tbl.innerHTML = '';
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.className = 'history-authors-row';
-    td.textContent = text;
+    // Copy the nodes, not just the text: the author names and the unnamed
+    // author swatches are <span>s whose colour is an inline background.
+    innerAuthors.childNodes.forEach((n) => {
+      td.appendChild(document.importNode(n, true));
+    });
     tr.appendChild(td);
     tbl.appendChild(tr);
   }
