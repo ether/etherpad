@@ -199,9 +199,16 @@
   margin-left: 5px;
 }
 /* Only the resting state goes transparent: on hover the button keeps the
-   background the skin gives it, as it does in the desktop layout. */
+   background the skin gives it, as it does in the desktop layout. Touch
+   screens keep :hover on the last tapped button, so there the bar stays
+   transparent in every state, as before. */
 .mobile-layout .toolbar ul.menu_right > li a:not(.selected):not(:hover) {
   background-color: transparent;
+}
+@media (hover: none) {
+  .mobile-layout .toolbar ul.menu_right > li a:not(.selected) {
+    background-color: transparent;
+  }
 }
 
 /* Keep that bottom bar above the on-screen keyboard instead of behind it. iOS
