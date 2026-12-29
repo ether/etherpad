@@ -60,7 +60,8 @@ class ButtonGroup {
         const btnGroup = new ButtonGroup();
         each(array, (btnName: string) => {
             const button = Button.load(btnName) as Button
-            btnGroup.addButton(button);
+            // load() returns false for a button that is not registered
+            if (button) btnGroup.addButton(button);
         });
         return btnGroup;
     }
