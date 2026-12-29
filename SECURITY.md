@@ -2,7 +2,9 @@
 
 ## Reporting a Vulnerability
 
-Please email contact@etherpad.org to report security related issues.
+Please report security problems privately on GitHub: [Report a vulnerability](https://github.com/ether/etherpad/security/advisories/new).
+
+If you do not have a GitHub account, email contact@etherpad.org instead.
 
 ## Supported versions
 
