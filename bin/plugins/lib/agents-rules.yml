@@ -1,0 +1,47 @@
+name: Agent rules
+
+# Checks that the shared block in AGENTS.md matches core's canonical copy at
+# bin/plugins/lib/agents-shared-rules.md. Synced from ether/etherpad by
+# bin/plugins/checkPlugin.ts; don't edit it in the plugin repo.
+#
+# pull_request_target runs this file as it is on the base branch, so a pull
+# request can't change the check that judges it. Nothing from the pull request
+# is checked out or run: its AGENTS.md is only downloaded and compared.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request_target:
+
+permissions:
+  contents: read
+
+jobs:
+  shared-rules:
+    name: AGENTS.md shared rules match core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare the shared block with core's copy
+        env:
+          REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 \
+            https://raw.githubusercontent.com/ether/etherpad/develop/bin/plugins/lib/agents-shared-rules.md \
+            -o canonical.md
+          if ! curl -fsSL --retry 3 "https://raw.githubusercontent.com/$REPO/$SHA/AGENTS.md" -o AGENTS.md; then
+            echo "::error::AGENTS.md is missing. Copy the block from bin/plugins/lib/agents-shared-rules.md in ether/etherpad."
+            exit 1
+          fi
+          if [ "$(grep -c '^<!-- BEGIN etherpad-shared-rules -->$' AGENTS.md || true)" != 1 ]; then
+            echo "::error::AGENTS.md must contain exactly one etherpad-shared-rules block."
+            exit 1
+          fi
+          sed -n '/^<!-- BEGIN etherpad-shared-rules -->$/,/^<!-- END etherpad-shared-rules -->$/p' \
+            AGENTS.md > block.md
+          if ! diff -u canonical.md block.md; then
+            echo "::error::The etherpad-shared-rules block in AGENTS.md differs from core's copy. Replace it with bin/plugins/lib/agents-shared-rules.md from ether/etherpad."
+            exit 1
+          fi

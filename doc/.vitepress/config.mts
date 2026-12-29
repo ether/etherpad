@@ -15,7 +15,7 @@ export default defineConfig({
     // https://vitepress.dev/reference/default-theme-config
     nav: [
       { text: 'Home', link: '/' },
-      { text: 'Getting started', link: '/docker.md' }
+      { text: 'Getting started', link: '/install' }
     ],
     logo:'/favicon.ico',
 
@@ -25,6 +25,7 @@ export default defineConfig({
             link: '/',
             text: 'About',
             items: [
+                { text: 'Install', link: '/install' },
                 { text: 'Docker', link: '/docker.md' },
                 { text: 'Configuration', link: '/configuration.md' },
                 { text: 'Deployment', link: '/deployment.md' },
@@ -39,6 +40,7 @@ export default defineConfig({
               {text: 'CLI', link: '/cli.md'},
                 { text: 'Development', link: '/development.md' },
                 { text: 'FAQ', link: '/faq.md' },
+                { text: 'Security', link: '/security' },
                 ]
           },
           {

@@ -20,7 +20,7 @@ export class MergingOpAssembler {
   /**
    * @param {boolean} [isEndDocument]
    */
-  flush = (isEndDocument?: boolean) => {
+  flush(isEndDocument?: boolean) {
     if (!this.bufOp.opcode) return;
     if (isEndDocument && this.bufOp.opcode === '=' && !this.bufOp.attribs) {
       // final merged keep, leave it implicit
@@ -36,7 +36,7 @@ export class MergingOpAssembler {
     this.bufOp.opcode = '';
   }
 
-  append = (op: Op) => {
+  append(op: Op) {
     if (op.chars <= 0) return;
     if (this.bufOp.opcode === op.opcode && this.bufOp.attribs === op.attribs) {
       if (op.lines > 0) {
@@ -57,17 +57,17 @@ export class MergingOpAssembler {
     }
   }
 
-  endDocument = () => {
+  endDocument() {
     this.flush(true);
-  };
+  }
 
-  toString = () => {
+  toString() {
     this.flush();
     return this.assem.toString();
-  };
+  }
 
-  clear = () => {
+  clear() {
     this.assem.clear();
     clearOp(this.bufOp);
-  };
+  }
 }

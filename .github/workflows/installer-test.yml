@@ -8,11 +8,13 @@ on:
     paths:
       - "bin/installer.sh"
       - "bin/installer.ps1"
+      - "bin/installer.test.sh"
       - ".github/workflows/installer-test.yml"
   pull_request:
     paths:
       - "bin/installer.sh"
       - "bin/installer.ps1"
+      - "bin/installer.test.sh"
       - ".github/workflows/installer-test.yml"
 
 permissions:
@@ -28,7 +30,22 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y shellcheck
-          shellcheck bin/installer.sh
+          shellcheck bin/installer.sh bin/installer.test.sh
+
+  default-folder:
+    name: default install folder (${{ matrix.os }}, ${{ matrix.shell }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        shell: [sh, pwsh]
+    steps:
+      - uses: actions/checkout@v7
+      # Stubs node and pnpm, so this only checks which folder is used:
+      # ./etherpad, an existing ./etherpad-lite, or $ETHERPAD_DIR.
+      - name: Check the folder the installer picks
+        run: sh ./bin/installer.test.sh ${{ matrix.shell }}
 
   installer-posix:
     name: end-to-end install (${{ matrix.os }})
