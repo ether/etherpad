@@ -21,6 +21,15 @@ function userCodeKeyFor(userCode: string) {
   return `userCode:${userCode}`;
 }
 
+/**
+ * Forgets everything the provider stored: login sessions, grants, interactions and tokens. The
+ * storage lives at module scope, so without this it outlives a provider that is built again by
+ * the in-process restart.
+ */
+export const clearStorage = () => {
+  storage.clear();
+};
+
 class MemoryAdapter implements Adapter {
   private readonly name: string;
 
