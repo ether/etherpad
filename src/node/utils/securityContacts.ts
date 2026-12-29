@@ -38,6 +38,11 @@ const DOMAIN_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 // people write numbers with. Nothing else (no letters, no "%35").
 const TEL_NUMBER_RE = /^\+?[0-9](?:[0-9().-]*[0-9])?$/;
 
+// Entries longer than this are rejected outright. The admin one-line input
+// cannot hold a legitimate contact anywhere near this size, and long entries
+// amplify the quadratic cost of the lookahead regex in expandEntry().
+const MAX_ENTRY_LEN = 4096;
+
 /**
  * Structural check for a bare email address. Deliberately stricter than a
  * loose "something@something.something" regex: a malformed address is not a
@@ -115,7 +120,7 @@ const normalizeOne = (raw: unknown): string | null => {
 // separator inside a single contact — the ";v=1" in an https path, the
 // ";ext=12" in a tel: URI — is not followed by a contact start, so it is
 // never a split point and the value is never silently truncated there.
-const CONTACT_SEPARATOR_RE = /\s*[,;]\s*(?=mailto:|https:\/\/|tel:|[^\s,;:\/@]+@)/gi;
+const CONTACT_SEPARATOR_RE = /\s*[,;]\s*(?=mailto:|https:\/\/|tel:|[^\s,;:\/@]+@|[A-Za-z][A-Za-z0-9+.\-]*:)/gi;
 
 /**
  * Expand one configured entry into the contacts it holds, or null when it
@@ -135,6 +140,15 @@ const expandEntry = (trimmed: string): string[] | null => {
     if (normalized.every((contact) => contact != null)) {
       return normalized as string[];
     }
+    // A separator was followed by something that starts like another
+    // contact but does not validate (e.g. ",javascript:alert(1)" or
+    // ",admin@example" after an https URI). Serving the whole value as one
+    // contact would silently merge the bogus part into the served URI, so
+    // reject the entry as written and let the caller warn about it. The
+    // one kept trade-off: a separator followed by a *valid* contact inside
+    // a single URL (",x@y" with a real domain) still splits/serves as
+    // before, since that is indistinguishable from a real list.
+    return null;
   }
   const single = normalizeOne(trimmed);
   return single == null ? null : [single];
@@ -165,6 +179,10 @@ export const parseSecurityContacts = (value: unknown): SecurityContactsResult =>
       continue;
     }
     const trimmed = entry.trim();
+    if (trimmed.length > MAX_ENTRY_LEN) {
+      rejected.push(entry);
+      continue;
+    }
     let expanded = trimmed ? expandEntry(trimmed) : null;
     if (expanded == null && /[,;]$/.test(trimmed)) {
       // A trailing separator ("a@b.co,") is list punctuation with nothing

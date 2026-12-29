@@ -530,6 +530,26 @@ describe(__filename, function () {
       assert.deepEqual(parseSecurityContacts([null, 7]), {contacts: [], rejected: ['null', '7']});
     });
 
+    it('rejects instead of silently merging an invalid contact-like part', function () {
+      for (const bad of [
+        'https://example.org/security,javascript:alert(1)',
+        'https://example.org/security,admin@example',
+      ]) {
+        const r = parseSecurityContacts(bad);
+        assert.deepEqual(r.contacts, [], `accepted ${JSON.stringify(bad)}`);
+        assert.deepEqual(r.rejected, [bad]);
+      }
+    });
+
+    it('rejects over-long entries instead of parsing them quadratically', function () {
+      const long = `a@b.co${' '.repeat(40000)}x`;
+      const start = Date.now();
+      const r = parseSecurityContacts(long);
+      assert.ok(Date.now() - start < 1000, 'parsing a long entry took too long');
+      assert.deepEqual(r.contacts, []);
+      assert.deepEqual(r.rejected, [long]);
+    });
+
     it('hasSecurityContact() reports whether anything is usable', function () {
       assert.equal(hasSecurityContact(null), false);
       assert.equal(hasSecurityContact('http://example.org'), false);
