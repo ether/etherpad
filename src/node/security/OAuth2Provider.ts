@@ -1,7 +1,7 @@
 import {ArgsExpressType} from "../types/ArgsExpressType";
 import Provider, {Account, Configuration} from 'oidc-provider';
 import {generateKeyPair, exportJWK, CryptoKey} from 'jose'
-import MemoryAdapter, {clearStorage as clearOidcStorage} from "./OIDCAdapter";
+import MemoryAdapter, {createAdapter as createOidcAdapter} from "./OIDCAdapter";
 import path from "path";
 import settings from '../utils/Settings';
 import express from 'express';
@@ -118,15 +118,15 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
         rotatedSecrets = oidcCookieSecretRotator.secrets;
     }
 
-    // Settings (and with them settings.users) are only reloaded by a restart. A login session,
-    // grant or token stored by the previous provider was issued for the accounts as they were
-    // then: a changed password, a removed account or a lowered is_admin must not let it go on
-    // issuing tokens, so start from empty storage, as a full process restart does. The signing key
-    // above is new too, so tokens the previous provider issued are not accepted any more either.
-    clearOidcStorage();
-
     const oidc = new Provider(settings.sso.issuer, {
         ...configuration,
+        // Settings (and with them settings.users) are only reloaded by a restart. A login session,
+        // grant or token stored by the previous provider was issued for the accounts as they were
+        // then: a changed password, a removed account or a lowered is_admin must not let it go on
+        // issuing tokens, so every build starts from empty storage of its own, as a full process
+        // restart does. The signing key above is new too, so tokens the previous provider issued
+        // are not accepted any more either.
+        adapter: createOidcAdapter(),
         cookies: {
             // Secret, deployment-stable signing keys — never a committed literal.
             // See resolveOidcCookieKeys().

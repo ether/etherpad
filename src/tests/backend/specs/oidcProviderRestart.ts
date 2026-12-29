@@ -85,10 +85,10 @@ describe(__filename, function () {
   // The restart the admin page and plugin installs use: it closes the HTTP server and builds the
   // Express app, and with it the OIDC provider, again. The test server listens on a port chosen
   // at startup, so the restart is pinned to that port to keep the test agent working.
-  const restart = async () => {
+  const restart = async (withClient = true) => {
     const port = settings.port;
     // Other specs put back the clients they found, so register this one again for the new provider.
-    settings.sso.clients = withTestClient(settings.sso.clients);
+    if (withClient) settings.sso.clients = withTestClient(settings.sso.clients);
     settings.port = Number(new URL(common.baseUrl).port);
     try {
       await require('../../../node/hooks/express').restartServer();
@@ -114,7 +114,15 @@ describe(__filename, function () {
     settings.loginFailureRateLimiting = originalLimiting;
     settings.authenticationMethod = originalAuthMethod;
     settings.sso.clients = originalClients;
+    // Leave a provider built from the restored settings for the specs that follow.
+    await restart(false);
   });
+
+  const exchange = (code: string|null) => agent.post('/oidc/token')
+      .auth(CLIENT_ID, CLIENT_SECRET)
+      .type('form')
+      .send({grant_type: 'authorization_code', code, redirect_uri: REDIRECT_URI,
+        resource: RESOURCE});
 
   it('asks for a new login after a restart that changed the password', async function () {
     settings.users = {bob: {password: 'bob-new-password', is_admin: true}};
@@ -130,14 +138,27 @@ describe(__filename, function () {
   it('issues working API tokens after the restart', async function () {
     await restart();
     assert.equal(await authorize('bob-password'), 'code');
-    const res = await agent.post('/oidc/token')
-        .auth(CLIENT_ID, CLIENT_SECRET)
-        .type('form')
-        .send({grant_type: 'authorization_code', code: lastCode, redirect_uri: REDIRECT_URI,
-          resource: RESOURCE});
+    const res = await exchange(lastCode);
     assert.equal(res.status, 200, JSON.stringify(res.body));
     await agent.get('/api/1.3.1/listAllPads')
         .set('Authorization', `Bearer ${res.body.access_token}`)
         .expect(200);
+  });
+
+  it('refuses an access token and a code issued before the restart', async function () {
+    const before = await exchange(lastCode);
+    assert.equal(before.status, 200, JSON.stringify(before.body));
+    await agent.get('/api/1.3.1/listAllPads')
+        .set('Authorization', `Bearer ${before.body.access_token}`)
+        .expect(200);
+    assert.equal(await authorize(null), 'code');
+    const unusedCode = lastCode;
+    await restart();
+    await agent.get('/api/1.3.1/listAllPads')
+        .set('Authorization', `Bearer ${before.body.access_token}`)
+        .expect(401);
+    const res = await exchange(unusedCode);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.equal(res.body.error, 'invalid_grant');
   });
 });
