@@ -122,6 +122,7 @@ To do the same steps by hand, install [pnpm](https://pnpm.io/) 12 or newer
 ```bash
 git clone -b master https://github.com/ether/etherpad.git
 cd etherpad
+git checkout "$(git describe --tags --abbrev=0)"
 pnpm i
 pnpm run build:etherpad
 pnpm run prod
@@ -129,8 +130,8 @@ pnpm run prod
 
 Then open `http://localhost:9001` in your browser.
 
-The `master` branch always holds the latest release, so both routes install a
-released version. Development happens on `develop`.
+The `master` branch always holds the latest release, and the `git checkout`
+line pins you to that release's tag. Development happens on `develop`.
 
 ## On a phone
 
