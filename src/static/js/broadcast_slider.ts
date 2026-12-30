@@ -166,7 +166,9 @@ const loadBroadcastSliderJS = (fireWhenAllScriptsAreLoaded) => {
         }
       });
       if (numAnonymous > 0) {
-        const anonymousAuthorString = html10n.get('timeslider.unnamedauthors', {num: numAnonymous});
+        // html10n.get() returns undefined until the locale has loaded.
+        const anonymousAuthorString =
+            html10n.get('timeslider.unnamedauthors', {num: numAnonymous}) ?? '';
 
         // Translations are plain text: append them as text nodes so markup in
         // a locale string is shown literally rather than parsed as HTML.
@@ -186,7 +188,8 @@ const loadBroadcastSliderJS = (fireWhenAllScriptsAreLoaded) => {
         }
       }
       if (authors.length === 0) {
-        authorsList.append(document.createTextNode(html10n.get('timeslider.toolbar.authorsList')));
+        authorsList.append(
+            document.createTextNode(html10n.get('timeslider.toolbar.authorsList') ?? ''));
       }
     };
 
