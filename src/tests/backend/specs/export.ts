@@ -1160,6 +1160,38 @@ hello<br>world
       assert.strictEqual(out,
           '<p>Welcome!</p><p></p><p>Body text.<br>More text.</p>');
     });
+
+    it('does not put lists inside a <p>', function () {
+      const list = '<ul><li>x<ul title="a > b"><li>y</li></ul></li></ul>';
+      assert.strictEqual(wrapLooseLines(`A<br>${list}B<br>`), `<p>A</p>${list}<p>B</p>`);
+      assert.strictEqual(wrapLooseLines(`${list}${list}`), `${list}${list}`);
+    });
+
+    it('keeps the blank lines around a list', function () {
+      // The end of a list is the end of its line, so one <br> after it is a blank line.
+      const list = '<ol><li>x</li></ol>';
+      assert.strictEqual(wrapLooseLines(`A<br><br>${list}<br>B<br>`),
+          `<p>A</p><p></p>${list}<p></p><p>B</p>`);
+      assert.strictEqual(wrapLooseLines(`${list}<br>`), `${list}<p></p>`);
+      assert.strictEqual(wrapLooseLines('<br><ul><li>x</li></ul>'),
+          '<p></p><ul><li>x</li></ul>');
+      assert.strictEqual(wrapLooseLines('<br><br><ul><li>x</li></ul>A<br>'),
+          '<p></p><p></p><ul><li>x</li></ul><p>A</p>');
+    });
+
+    it('ignores one <br> after the block of a plugin', function () {
+      assert.strictEqual(wrapLooseLines('A<br><h1>T</h1><br>B<br><h1>T</h1><br><br>C<br>'),
+          '<p>A</p><h1>T</h1><p>B</p><h1>T</h1><p></p><p>C</p>');
+    });
+
+    it('gives each line of a list its own paragraph in Word', async function () {
+      let mammoth: any;
+      try { mammoth = require('mammoth'); } catch { return this.skip(); }
+      const buffer = await require('html-to-docx')(
+          wrapLooseLines('A<br><ul><li>B</li><li>C</li></ul>D<br>'));
+      const {value} = await mammoth.convertToHtml({buffer});
+      assert.strictEqual(value, '<p>A</p><ul><li>B</li><li>C</li></ul><p>D</p>');
+    });
   });
 
   describe('dropEmptyBlocks', function () {
