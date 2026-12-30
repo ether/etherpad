@@ -87,9 +87,9 @@ describe(__filename, function () {
     const socket = io(`${common.baseUrl}/settings`, {
       forceNew: true,
       transports: ['websocket'],
-      // socket.io-client on node.js has no cookie jar: the cookie travels as a query parameter
-      // (see tests/backend/common.ts connect()).
-      query: {cookie},
+      // socket.io-client on node.js has no cookie jar: send the cookie as a header, the same way
+      // tests/backend/common.ts connect() does. The server ignores a cookie in the query string.
+      extraHeaders: {cookie},
     });
     try {
       const admitted = new Promise<boolean>((resolve) => {
