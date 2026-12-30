@@ -19,11 +19,16 @@ export class Html10n {
     this.translations = new Map()
     this.macros = new Map()
 
-    this.macros.set('plural', (_key: string, param:string, opts: any)=>{
+    this.macros.set('plural', (key: string, param:string, opts: any)=>{
       let str
         , n = parseFloat(param);
-      if (isNaN(n))
-        return;
+      if (isNaN(n)) {
+        // No number to choose a form by, for example when a translation renamed the macro's
+        // parameter. Use the general form rather than inserting the text "undefined", and say so
+        // so that the translation can be found and fixed.
+        console.warn(`No number for the plural macro in [${key}]; using its general form`)
+        return typeof opts['other'] === 'string' ? opts['other'] : '';
+      }
 
       // initialize _pluralRules
       if (this._pluralRules === undefined) {
