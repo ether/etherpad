@@ -19,6 +19,12 @@ hero:
     - theme: alt
       text: API documentation
       link: /api/
+    - theme: alt
+      text: Plugin catalogue
+      link: /plugins
+    - theme: alt
+      text: Security
+      link: /security
 features:
   - icon: ⚡️
     title: Real-time editing
