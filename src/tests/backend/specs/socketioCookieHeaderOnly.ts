@@ -44,18 +44,35 @@ const settingsSocketOutcome = (opts: any) => new Promise<string>((resolve, rejec
 describe(__filename, function () {
   this.timeout(60000);
   let savedUsers: any;
+  let savedRequireAuthentication: boolean | undefined;
   let cookie: string;
+  const sockets: any[] = [];
 
   before(async function () {
     await common.init();
+    // An authenticate-hook plugin can refuse the plain-text test users (see
+    // anonymizeAuthorSocket.ts), which would make the negative cases below pass for the wrong
+    // reason. Core registers no such hook.
+    if ((plugins.hooks.authenticate || []).length > 0) this.skip();
     savedUsers = settings.users;
+    savedRequireAuthentication = settings.requireAuthentication;
     settings.users = {...(settings.users || {})};
     cookie = await adminCookieHeader();
     assert.match(cookie, /express_sid=/);
   });
 
   after(function () {
-    settings.users = savedUsers;
+    if (savedUsers !== undefined) settings.users = savedUsers;
+    if (savedRequireAuthentication !== undefined) {
+      settings.requireAuthentication = savedRequireAuthentication;
+    }
+  });
+
+  afterEach(function () {
+    for (const s of sockets.splice(0)) s.close();
+    if (savedRequireAuthentication !== undefined) {
+      settings.requireAuthentication = savedRequireAuthentication;
+    }
   });
 
   it('ignores a session cookie passed in the query string', async function () {
@@ -68,10 +85,36 @@ describe(__filename, function () {
   });
 
   it('still accepts the session cookie from the Cookie header', async function () {
-    // An authenticate-hook plugin can refuse the plain-text test admin (see
-    // anonymizeAuthorSocket.ts). Core registers no such hook, so without plugins the header
-    // must authenticate.
-    if ((plugins.hooks.authenticate || []).length > 0) this.skip();
     assert.equal(await settingsSocketOutcome({extraHeaders: {cookie}}), 'admin');
+  });
+
+  // The pad namespace: with requireAuthentication on, only a session loaded from the Cookie
+  // header may open a pad.
+  const padOutcome = async (opts: any) => {
+    settings.users['test-user'] = {password: 'test-user-password'};
+    settings.requireAuthentication = true;
+    const res = await (common.agent as any).get('/p/pad').auth('test-user', 'test-user-password')
+        .expect(200);
+    const resCookies = setCookieParser.parse(res, {map: true});
+    const userCookie = Object.entries(resCookies)
+        .map(([name, c]: [string, any]) => `${name}=${encodeURIComponent(c.value)}`)
+        .join('; ');
+    const socket = io(`${common.baseUrl}/`, {
+      forceNew: true, reconnection: false, ...opts(userCookie),
+    });
+    sockets.push(socket);
+    await common.waitForSocketEvent(socket, 'connect', 5000);
+    return await common.handshake(socket, 'pad');
+  };
+
+  it('pad socket: ignores a session cookie passed in the query string', async function () {
+    const msg = await padOutcome((c: string) => ({query: {cookie: c, padId: 'pad'}}));
+    assert.equal(msg.accessStatus, 'deny');
+  });
+
+  it('pad socket: accepts the session cookie from the Cookie header', async function () {
+    const msg = await padOutcome(
+        (c: string) => ({query: {padId: 'pad'}, extraHeaders: {cookie: c}}));
+    assert.equal(msg.type, 'CLIENT_VARS');
   });
 });

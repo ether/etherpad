@@ -11,9 +11,8 @@ const authorManager = require('../../../../node/db/AuthorManager');
 /**
  * Connects to the /settings admin namespace using cookie-based auth.
  * The /settings namespace reads is_admin from socket.conn.request.session,
- * which is populated by the express session middleware using the cookie passed
- * as a query parameter (socket.io-client on Node.js doesn't support cookies
- * natively).
+ * which is populated by the express session middleware from the Cookie header
+ * passed via extraHeaders.
  */
 const adminSocket = async () => {
   // Ensure an admin user exists in settings.
