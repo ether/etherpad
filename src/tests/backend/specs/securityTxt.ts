@@ -541,6 +541,13 @@ describe(__filename, function () {
       }
     });
 
+    it('does not publish a trailing comma at the end of a list', function () {
+      const r = parseSecurityContacts('admin@example.org, https://example.org/security,');
+      assert.deepEqual(r.contacts,
+          ['mailto:admin@example.org', 'https://example.org/security']);
+      assert.deepEqual(r.rejected, []);
+    });
+
     it('rejects over-long entries instead of parsing them quadratically', function () {
       const long = `a@b.co${' '.repeat(40000)}x`;
       const start = Date.now();
@@ -562,7 +569,11 @@ describe(__filename, function () {
   describe('securityContactRejectionReason()', function () {
     it('accepts what parseSecurityContacts() accepts', function () {
       for (const ok of ['security@example.org', 'mailto:security@example.org',
-        'https://example.org/security', 'tel:+49301234567', '  a@b.co  ']) {
+        'https://example.org/security', 'tel:+49301234567', '  a@b.co  ',
+        // Several contacts in one string are accepted by this PR (#8776),
+        // so they no longer get the several-in-one-string reason.
+        'security@example.org, admin@example.org',
+        'security@example.org;admin@example.org']) {
         assert.equal(securityContactRejectionReason(ok), null, ok);
       }
     });
@@ -574,8 +585,7 @@ describe(__filename, function () {
         ['a@b.co\r\nExpires: never', 'control-characters'],
         ['Security Team <security@example.org>', 'display-name'],
         ['<security@example.org>', 'display-name'],
-        ['security@example.org, admin@example.org', 'several-in-one-string'],
-        ['security@example.org;admin@example.org', 'several-in-one-string'],
+        // Looks like a list, but one part is not a valid contact.
         ['https://example.org/security, admin@example', 'several-in-one-string'],
         // A comma or semicolon inside one URI is not a list separator.
         ['mailto:security@example.org?subject=Need,help', 'invalid-email'],

@@ -251,7 +251,11 @@ so that people who find a problem can reach whoever runs the instance. Set
   `tel:`. An array keeps the order you list the entries in; a single string,
   or an individual array entry, may also hold several contacts separated by
   commas or semicolons, which is how several contacts entered in the
-  one-line admin settings field arrive.
+  one-line admin settings field arrive. A single address containing a comma
+  followed by something that looks like another contact (for example
+  `https://example.org/contact?topic=bug,area:web`) is rejected, because the
+  comma is read as a list separator and the part after it is not a valid
+  contact.
 * Entries containing control characters or spaces, anything that is not a plain
   email address or one of those three schemes (`http://` URLs are not allowed by
   RFC 9116), and malformed values such as `admin..ops@example.org` or

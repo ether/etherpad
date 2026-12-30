@@ -136,7 +136,7 @@ const expandEntry = (trimmed: string): string[] | null => {
   const parts = trimmed.split(CONTACT_SEPARATOR_RE)
       .map((part) => part.trim()).filter(Boolean);
   if (parts.length >= 2) {
-    const normalized = parts.map(normalizeOne);
+    const normalized = parts.map((part) => normalizeOne(part.replace(/[,;\s]+$/, '')));
     if (normalized.every((contact) => contact != null)) {
       return normalized as string[];
     }
@@ -229,8 +229,8 @@ export const SECURITY_CONTACT_REJECTION_TEXT:
       'control-characters': 'it contains control characters such as line breaks',
       'display-name': 'it contains a name or angle brackets; give only the address, ' +
           'e.g. "security@example.org"',
-      'several-in-one-string': 'it holds several contacts in one string; list them as a JSON ' +
-          'array instead, e.g. ["security@example.org", "https://example.org/security"]',
+      'several-in-one-string': 'it looks like several contacts in one string, but at least ' +
+          'one of them is not a valid contact; check each address',
       'whitespace': 'it contains spaces',
       'http-not-allowed': 'http:// is not allowed (RFC 9116 requires https://)',
       'unsupported-scheme': 'only mailto:, https:// and tel: URIs are allowed',

@@ -200,7 +200,7 @@
   "security.contact.reason.empty": "An entry is empty.",
   "security.contact.reason.control-characters": "An entry contains control characters such as line breaks.",
   "security.contact.reason.display-name": "An entry contains a name or angle brackets. Give only the address, for example security@example.org.",
-  "security.contact.reason.several-in-one-string": "Several contacts are written in one text value. List them as a JSON array instead, for example [\"security@example.org\", \"https://example.org/security\"].",
+  "security.contact.reason.several-in-one-string": "An entry looks like several contacts in one text value, but at least one of them is not a valid contact. Check each address.",
   "security.contact.reason.whitespace": "An entry contains spaces.",
   "security.contact.reason.http-not-allowed": "An entry uses http://. security.txt (RFC 9116) requires https://.",
   "security.contact.reason.unsupported-scheme": "An entry uses an unsupported scheme. Only mailto:, https:// and tel: are allowed.",
