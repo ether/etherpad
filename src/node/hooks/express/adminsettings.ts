@@ -13,6 +13,7 @@ import {getLatestVersion} from '../../utils/UpdateCheck';
 import {redactSettings} from '../../utils/AdminSettingsRedact';
 import {securityContactStatus} from '../../utils/securityContacts';
 import {revalidateSessionUser} from '../../utils/sessionUser';
+const SessionStore = require('../../db/SessionStore');
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
@@ -102,6 +103,8 @@ async function mapWithConcurrency<T, R>(
 // still valid.
 const stillAdmin = (socket: any): boolean => {
   const session = socket.conn?.request?.session;
+  // A logout that ran while this socket's handshake was loading the session.
+  if (SessionStore.isRevoked(socket.conn?.request?.sessionID)) return false;
   if (!revalidateSessionUser(session)) return false;
   return !!session?.user?.is_admin;
 };
