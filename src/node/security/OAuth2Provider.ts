@@ -80,6 +80,12 @@ const configuration: Configuration = {
 export let publicKeyExported: CryptoKey|null
 export let privateKeyExported: CryptoKey|null
 
+// The timer of the rotator would keep the process running after the server is closed.
+export const expressCloseServer = async () => {
+    oidcCookieSecretRotator?.stop();
+    oidcCookieSecretRotator = null;
+};
+
 /*
 This function is used to initialize the OAuth2 provider
  */

@@ -110,6 +110,10 @@ type StoreState = {
   setAdminEmailConfigured: (configured: boolean | null) => void,
   mailConfigured: boolean | null,
   setMailConfigured: (configured: boolean | null) => void,
+  // Reason codes for securityContact entries the server rejected (empty when
+  // nothing was rejected). Codes only — the values stay in settings.json.
+  securityContactRejected: string[],
+  setSecurityContactRejected: (rejected: string[]) => void,
 }
 
 
@@ -151,6 +155,8 @@ export const useStore = create<StoreState>()((set) => ({
   setAdminEmailConfigured: (adminEmailConfigured) => set({adminEmailConfigured}),
   mailConfigured: null,
   setMailConfigured: (mailConfigured) => set({mailConfigured}),
+  securityContactRejected: [],
+  setSecurityContactRejected: (securityContactRejected) => set({securityContactRejected}),
 }));
 
 export const useResolvedAt = (path: JSONPath): unknown =>

@@ -245,8 +245,11 @@ so that people who find a problem can reach whoever runs the instance. Set
 * Entries containing control characters or spaces, anything that is not a plain
   email address or one of those three schemes (`http://` URLs are not allowed by
   RFC 9116), and malformed values such as `admin..ops@example.org` or
-  `https://example.org:abc` are skipped, with a single warning logged when
-  settings load.
+  `https://example.org:abc` are skipped. When settings load, Etherpad logs one
+  warning per skipped entry that names the value and the reason (for example
+  `Security Team <security@example.org>` is skipped because only the address
+  may be given), and the admin home page says that a contact is set but was
+  rejected, with the reasons, instead of saying that none is configured.
 * The default is `null`, which means no contact is configured: both paths answer
   `404`. Etherpad never invents a contact for you.
 

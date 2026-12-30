@@ -55,6 +55,15 @@ describe(__filename, function () {
         assert.equal(Pad.cleanText(input), want);
       });
     }
+
+    it('a new pad gets the same text as with setText', async function () {
+      const text = 'one\r\ntwo\rthree\tfour\n\nfive';
+      pad = await padManager.getPad(padId, text);
+      const created = pad!.text();
+      await pad!.setText(text);
+      assert.equal(created, 'one\ntwo\nthree        four\n\nfive\n');
+      assert.equal(pad!.text(), created);
+    });
   });
 
   describe('non-breaking space preservation (issue #3037)', function () {

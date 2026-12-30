@@ -43,7 +43,7 @@ export class Builder {
    *     attribute key, value pairs.
    * @returns {Builder} this
    */
-  keep =  (N: number, L?: number, attribs?: string|Attribute[], pool?: AttributePool): Builder => {
+  keep(N: number, L?: number, attribs?: string|Attribute[], pool?: AttributePool): Builder {
     this.o.opcode = '=';
     this.o.attribs = typeof attribs === 'string'
       ? attribs : new AttributeMap(pool).update(attribs || []).toString();
@@ -62,7 +62,7 @@ export class Builder {
    *     attribute key, value pairs.
    * @returns {Builder} this
    */
-  keepText= (text: string, attribs?: string|Attribute[], pool?: AttributePool): Builder=> {
+  keepText(text: string, attribs?: string|Attribute[], pool?: AttributePool): Builder {
     for (const op of opsFromText('=', text, attribs, pool)) this.assem.append(op);
     return this;
   }
@@ -76,7 +76,7 @@ export class Builder {
    *     attribute key, value pairs.
    * @returns {Builder} this
    */
-  insert= (text: string, attribs: string | Attribute[] | undefined, pool?: AttributePool | null | undefined): Builder => {
+  insert(text: string, attribs: string | Attribute[] | undefined, pool?: AttributePool | null | undefined): Builder {
     for (const op of opsFromText('+', text, attribs, pool)) this.assem.append(op);
     this.charBank.append(text);
     return this;
@@ -89,7 +89,7 @@ export class Builder {
    *     character must be a newline.
    * @returns {Builder} this
    */
-  remove= (N: number, L?: number): Builder => {
+  remove(N: number, L?: number): Builder {
     this.o.opcode = '-';
     this.o.attribs = '';
     this.o.chars = N;
@@ -98,7 +98,7 @@ export class Builder {
     return this;
   }
 
-  toString= () => {
+  toString() {
     this.assem.endDocument();
     const newLen = this.oldLen + this.assem.getLengthChange();
     return pack(this.oldLen, newLen, this.assem.toString(), this.charBank.toString());

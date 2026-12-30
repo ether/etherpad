@@ -239,6 +239,17 @@ log4js.configure({
   }));
   await checkFile('bin/plugins/lib/dependabot.yml', '.github/dependabot.yml');
 
+  // agents-rules.yml fails when the shared block in AGENTS.md differs from
+  // bin/plugins/lib/agents-shared-rules.md, so only plugins that already carry
+  // the block get it. Adding the block is a reviewed PR, not part of this sync.
+  let agentsMd = '';
+  try {
+    agentsMd = await fsp.readFile(`${pluginPath}/AGENTS.md`, 'utf8');
+  } catch (err) { /* no AGENTS.md */ }
+  if (agentsMd.includes('<!-- BEGIN etherpad-shared-rules -->')) {
+    await checkFile('bin/plugins/lib/agents-rules.yml', '.github/workflows/agents-rules.yml');
+  }
+
   if (!files.includes('package.json')) {
     logger.warn('no package.json, please create');
   } else {

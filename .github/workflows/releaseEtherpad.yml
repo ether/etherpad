@@ -15,7 +15,7 @@
 # actually publish, the npm owner of `ep_etherpad` (samtv12345) must first
 # configure a trusted publisher: npmjs.com -> ep_etherpad -> Settings ->
 # Trusted Publisher -> repo `ether/etherpad`, workflow `releaseEtherpad.yml`.
-# Decision pending: finish that config, or remove this workflow. See AGENTS.MD.
+# Decision pending: finish that config, or remove this workflow. See AGENTS.md.
 name: releaseEtherpad.yaml
 permissions:
   contents: read
@@ -42,7 +42,7 @@ jobs:
             echo "::error::releaseEtherpad is PARKED. The ep_etherpad npm publish is non-functional"
             echo "::error::(no trusted publisher configured on npmjs.com; 0 dependents on npm)."
             echo "::error::Re-run with confirm=true only after the owner configures a trusted"
-            echo "::error::publisher. See the workflow header / AGENTS.MD 'Releasing' section."
+            echo "::error::publisher. See the workflow header / AGENTS.md 'Releasing' section."
             exit 1
         - name: Checkout repository
           uses: actions/checkout@v7

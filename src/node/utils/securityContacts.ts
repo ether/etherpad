@@ -133,3 +133,106 @@ export const parseSecurityContacts = (value: unknown): SecurityContactsResult =>
 /** True when at least one usable contact is configured. */
 export const hasSecurityContact = (value: unknown): boolean =>
   parseSecurityContacts(value).contacts.length > 0;
+
+/**
+ * Why a configured entry was not published. The admin UI turns each code into
+ * a translated sentence, and the startup warning into English, so an operator
+ * who set a contact learns why the notice is still up instead of being told
+ * that no contact is configured at all (#8767).
+ */
+export type SecurityContactRejectionReason =
+  | 'not-a-string'
+  | 'empty'
+  | 'control-characters'
+  | 'display-name'
+  | 'several-in-one-string'
+  | 'whitespace'
+  | 'http-not-allowed'
+  | 'unsupported-scheme'
+  | 'invalid-email'
+  | 'invalid-https'
+  | 'invalid-tel'
+  | 'not-email-or-uri';
+
+/** English explanation of each reason, for the server log. */
+export const SECURITY_CONTACT_REJECTION_TEXT:
+    Readonly<Record<SecurityContactRejectionReason, string>> = {
+      'not-a-string': 'it is not a string',
+      'empty': 'it is empty',
+      'control-characters': 'it contains control characters such as line breaks',
+      'display-name': 'it contains a name or angle brackets; give only the address, ' +
+          'e.g. "security@example.org"',
+      'several-in-one-string': 'it holds several contacts in one string; list them as a JSON ' +
+          'array instead, e.g. ["security@example.org", "https://example.org/security"]',
+      'whitespace': 'it contains spaces',
+      'http-not-allowed': 'http:// is not allowed (RFC 9116 requires https://)',
+      'unsupported-scheme': 'only mailto:, https:// and tel: URIs are allowed',
+      'invalid-email': 'it is not a valid email address',
+      'invalid-https': 'it is not a valid https:// URL',
+      'invalid-tel': 'a tel: contact may only contain digits, "+", "-", ".", "(" and ")"',
+      'not-email-or-uri': 'it is neither an email address nor a mailto:, https:// or tel: URI; ' +
+          'web addresses must start with https://',
+    };
+
+/**
+ * The reason one configured entry is rejected, or null when it is accepted.
+ * Only explains the decision parseSecurityContacts() already made — it never
+ * accepts anything that function rejects.
+ */
+export const securityContactRejectionReason =
+    (raw: unknown): SecurityContactRejectionReason | null => {
+      if (parseSecurityContacts([raw]).rejected.length === 0) return null;
+      if (typeof raw !== 'string') return 'not-a-string';
+      const value = raw.trim();
+      if (!value) return 'empty';
+      if (CONTROL_CHARS_RE.test(value)) return 'control-characters';
+      // "Security Team <security@example.org>" or "<security@example.org>".
+      if (/<[^<>]*@[^<>]*>/.test(value)) return 'display-name';
+      // Only a list when every piece looks like a contact of its own, so a
+      // comma inside one URI ("mailto:a@b.org?subject=Need,help") is not
+      // mistaken for two contacts.
+      const parts = value.split(/[,;]/).map((part) => part.trim()).filter(Boolean);
+      if (parts.length >= 2 &&
+          parts.every((part) => /^(?:mailto:|https?:\/\/|tel:)/i.test(part) ||
+              (!part.includes(':') && part.includes('@')))) {
+        return 'several-in-one-string';
+      }
+      if (/\s/.test(value)) return 'whitespace';
+      const match = value.match(/^([A-Za-z][A-Za-z0-9+.\-]*):/);
+      if (match != null) {
+        switch (match[1].toLowerCase()) {
+          case 'http': return 'http-not-allowed';
+          case 'mailto': return 'invalid-email';
+          case 'https': return 'invalid-https';
+          case 'tel': return 'invalid-tel';
+        }
+        // "admin@host:25" has a colon too, but is a broken address, not a URI.
+        if (!value.includes('@')) return 'unsupported-scheme';
+      }
+      if (value.includes('@')) return 'invalid-email';
+      return 'not-email-or-uri';
+    };
+
+export type SecurityContactStatus = {
+  /** Whether security.txt is served (at least one usable contact). */
+  configured: boolean;
+  /** One reason per rejected entry, in configured order. */
+  rejected: SecurityContactRejectionReason[];
+};
+
+/**
+ * What the admin UI needs to know about `securityContact`: whether anything is
+ * published and why the rest was not. Carries no contact values, so it can go
+ * to the admin client even when the settings page itself is hidden.
+ */
+export const securityContactStatus = (value: unknown): SecurityContactStatus => {
+  const entries = value == null ? [] : (Array.isArray(value) ? value : [value]);
+  const rejected: SecurityContactRejectionReason[] = [];
+  for (const entry of entries) {
+    const reason = securityContactRejectionReason(entry);
+    // An empty value (e.g. a Docker SECURITY_CONTACT= left blank) means "not
+    // set", not "set but rejected".
+    if (reason != null && reason !== 'empty') rejected.push(reason);
+  }
+  return {configured: hasSecurityContact(value), rejected};
+};

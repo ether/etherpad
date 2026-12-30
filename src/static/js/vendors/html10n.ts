@@ -544,9 +544,10 @@ export class Html10n {
         const lang = loaded[i]
         if(!lang) continue;
         // Don't fill gaps with another variant of a language that a higher-priority
-        // entry provides: 'sr' loads 'sr-ec', which must not mix Cyrillic into
+        // entry provides: 'sr' includes 'sr-ec', which must not mix Cyrillic into
         // 'sr-el' (likewise 'zh-hans' into 'zh-hant').
         const base = lang.split('-')[0]
+        if (lang === 'sr' && loaded.slice(i + 1).includes('sr-el')) continue;
         if (lang !== base && loaded.slice(i + 1).some((higher) => higher && higher !== lang &&
             higher.split('-')[0] === base && this.loader!.langs.has(higher))) continue;
 
@@ -724,7 +725,7 @@ export class Html10n {
 
   substMacros(key: string, str:string, args:any) {
     // Keep all options in capture 3 and require a separator so they can't be split ambiguously.
-    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((?:\s*[a-zA-Z]+:[ a-zA-Z\p{Script=Cyrillic}{}]+(?:,|(?=\])))*)\s*\]\}/u
+    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((?:\s*[a-zA-Z]+:[^,:[\]]+(?:,|(?=\])))*)\s*\]\}/u
       , match
 
     // Where the next search starts. Advanced past unknown macros so they are
@@ -746,12 +747,8 @@ export class Html10n {
       }
       const index = match.index + start
 
-      if(optv) {
-        optv.match(/(?=\s*)([a-zA-Z]+): ?([ a-zA-Z\p{Script=Cyrillic}{}]+)(?=,?)/gu)!.forEach(function(arg) {
-          const parts = arg.split(':')
-            , name = parts[0];
-          opts[name] = parts[1].trim()
-        })
+      for (const [, name, value] of optv.matchAll(/([a-zA-Z]+):([^,]+)/g)) {
+        opts[name] = value.trim()
       }
 
       let param

@@ -328,6 +328,7 @@ test.describe('in-pad history mode', () => {
 
   test('users panel shows authors-at-this-revision in history mode', async ({page}) => {
     await goToNewPad(page);
+    await page.context().addCookies([{name: 'language', value: 'el', url: page.url()}]);
     await clearPadContent(page);
     await writeToPad(page, 'hello');
     await page.waitForTimeout(400);
@@ -339,7 +340,7 @@ test.describe('in-pad history mode', () => {
     // The authors row replaces the live-users table contents while in
     // history mode. Restored on exit.
     const tbl = page.locator('#otheruserstable');
-    await expect(tbl.locator('.history-authors-row')).toBeAttached();
+    await expect(tbl.locator('.history-authors-row')).toContainText('1 ανώνυμος συντάκτης');
 
     await page.locator('#history-banner-return').click();
     await expect(page.locator('body.history-mode')).toHaveCount(0);

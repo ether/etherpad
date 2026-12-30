@@ -85,12 +85,14 @@ describe(__filename, function () {
     expectLocale(localize(undefined, browser, 'en'), code);
   });
 
-  it('prefers a plugin-provided sr locale over sr-ec', function () {
-    index.sr = {'plugin.title': 'Plugin'};
+  it.each(['sr', 'sr-RS'])('uses the merged plugin locale for %s', function (lang) {
+    index.sr = {...read('sr-ec'), 'plugin.title': 'Plugin'};
     try {
-      const html10n = localize('sr', 'en');
+      const html10n = localize(lang, 'en');
       expect(html10n.getLanguage()).toBe('sr');
       expect(html10n.get('plugin.title')).toBe('Plugin');
+      expect(localize('sr-el', lang, 'en').get('pad.settings.about'))
+          .toBe(read('en')['pad.settings.about']);
     } finally {
       delete index.sr;
     }
@@ -117,10 +119,18 @@ describe(__filename, function () {
   it.each([
     ['sr-el', 'neimenovan(i) autor', 'neimenovan(i) autori'],
     ['sr-ec', 'неименован(и) аутор', 'неименован(и) аутори'],
+    ['pt', 'autor anónimo', 'autores anónimos'],
+    ['pl', 'nienazwany autor', 'nienazwanych autorów'],
+    ['el', 'ανώνυμος συντάκτης', 'ανώνυμοι συντάκτες'],
   ])('renders the plural forms of %s', function (code, one, other) {
     const html10n = localize(code, 'en');
     const authors = (num: number) => html10n.get('timeslider.unnamedauthors', {num});
     expect([1, 2, 5].map(authors)).toEqual([`1 ${one}`, `2 ${other}`, `5 ${other}`]);
+  });
+
+  it('renders the Czech few form', function () {
+    expect(localize('cs', 'en').get('timeslider.unnamedauthors', {num: 2}))
+        .toBe('2 nejmenovaní autoři');
   });
 
   it('leaves an unterminated plural macro unchanged without excessive backtracking', function () {

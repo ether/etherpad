@@ -3,10 +3,11 @@
 # Etherpad one-line installer.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/ether/etherpad-lite/master/bin/installer.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ether/etherpad/master/bin/installer.sh | sh
 #
 # Optional environment variables:
-#   ETHERPAD_DIR     Directory to install into (default: ./etherpad-lite)
+#   ETHERPAD_DIR     Directory to install into (default: ./etherpad, or an
+#                    existing ./etherpad-lite from an older install)
 #   ETHERPAD_BRANCH  Branch / tag to clone (default: master)
 #   ETHERPAD_RUN     If set to 1, start Etherpad after install
 #   NO_COLOR         If set, disables coloured output
@@ -31,12 +32,25 @@ fatal() { printf '%s==>%s %s\n' "$red" "$reset" "$*" >&2; exit 1; }
 is_cmd() { command -v "$1" >/dev/null 2>&1; }
 
 # ---------- defaults ----------
-ETHERPAD_DIR="${ETHERPAD_DIR:-etherpad-lite}"
+# Installs made before the folder was renamed live in ./etherpad-lite. Keep
+# updating that folder on re-runs so existing installs are not duplicated.
+LEGACY_DIR_NOTE=''
+if [ -z "${ETHERPAD_DIR:-}" ]; then
+  if [ -d etherpad-lite ] && [ ! -e etherpad ]; then
+    ETHERPAD_DIR=etherpad-lite
+    LEGACY_DIR_NOTE=1
+  else
+    ETHERPAD_DIR=etherpad
+  fi
+fi
 ETHERPAD_BRANCH="${ETHERPAD_BRANCH:-master}"
 ETHERPAD_REPO="${ETHERPAD_REPO:-https://github.com/ether/etherpad.git}"
 REQUIRED_NODE_MAJOR=24
 
 step "Etherpad installer"
+if [ -n "$LEGACY_DIR_NOTE" ]; then
+  warn "Found an existing ./etherpad-lite install; using it (new installs go to ./etherpad)."
+fi
 
 # ---------- prerequisite checks ----------
 is_cmd git || fatal "git is required but not installed. See https://git-scm.com/downloads"

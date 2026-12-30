@@ -11,6 +11,11 @@ import {UpdateBanner} from "./components/UpdateBanner";
 
 const WS_URL = import.meta.env.DEV ? 'http://localhost:9001' : ''
 
+// securityContact rejection reason codes from the server; anything else
+// (an older server sends nothing) means "none rejected".
+const rejectionCodes = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+
 export const App = () => {
   const setSettings = useStore(state => state.setSettings);
   const erasureEnabled = useStore(state => state.gdprAuthorErasureEnabled)
@@ -84,6 +89,8 @@ export const App = () => {
         if (typeof settings.flags.securityContactConfigured === 'boolean') {
           useStore.getState().setSecurityContactConfigured(
               settings.flags.securityContactConfigured);
+          useStore.getState().setSecurityContactRejected(
+              rejectionCodes(settings.flags.securityContactRejected));
         }
         if (typeof settings.flags.adminEmailConfigured === 'boolean') {
           useStore.getState().setAdminEmailConfigured(
@@ -111,6 +118,8 @@ export const App = () => {
     settingSocket.on('securityContactConfigured', (payload: any) => {
       if (typeof payload?.configured === 'boolean') {
         useStore.getState().setSecurityContactConfigured(payload.configured);
+        // Absent when nothing was rejected.
+        useStore.getState().setSecurityContactRejected(rejectionCodes(payload.rejected));
       }
     });
 

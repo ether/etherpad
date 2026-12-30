@@ -75,3 +75,11 @@
     --vp-custom-block-tip-text: var(--vp-c-brand-lightest);
     --vp-custom-block-tip-bg: var(--vp-c-brand-dimm);
 }
+
+/**
+ * Home page: keep the long-form text below the hero at a readable width.
+ * -------------------------------------------------------------------------- */
+
+.VPHomeContent.vp-doc {
+    max-width: 840px;
+}
