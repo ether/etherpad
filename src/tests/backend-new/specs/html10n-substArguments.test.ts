@@ -19,7 +19,9 @@ const html10n = (mod.default && typeof mod.default.substArguments === 'function'
 html10n.language = 'en';
 const [translations, calls] = JSON.parse(process.argv[1]);
 html10n.translations = new Map(Object.entries(translations));
-const res = calls.map(([str, args]) => html10n.substArguments(str, args));
+// A third element asks for the macros to be applied first, as html10n.get() does.
+const res = calls.map(([str, args, macros]) => html10n.substArguments(
+  macros ? html10n.substMacros('k', str, args) : str, args));
 process.stdout.write(JSON.stringify(res));
 `;
 
@@ -72,5 +74,14 @@ describe(__filename, function () {
     ]);
     expect(res).not.toBeNull();
     expect(res).toEqual(['{{constructor}}', '{{size}}', '{{toString}} x']);
+  }, 30000);
+
+  it('macros take their parameter from own arguments or a translation key', function () {
+    const res = run({n: '1'}, [
+      ['{[ plural(n) one: file, other: files ]}', {}, true],
+      ['{[ plural(n) one: file, other: files ]}', {n: 3}, true],
+    ]);
+    expect(res).not.toBeNull();
+    expect(res).toEqual(['file', 'files']);
   }, 30000);
 });
