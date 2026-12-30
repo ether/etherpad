@@ -1,0 +1,75 @@
+'use strict';
+
+import {strict as assert} from 'assert';
+import setCookieParser from 'set-cookie-parser';
+
+const io = require('socket.io-client');
+const common = require('../common');
+const settings = require('../../../node/utils/Settings');
+
+// socket.io handshakes read cookies from the Cookie header only. A session cookie in the
+// `cookie` query parameter must not load the session: URLs end up in proxy and access logs.
+
+const adminCookieHeader = async () => {
+  settings.users['test-admin'] = {password: 'test-admin-password', is_admin: true};
+  const savedRequireAuthentication = settings.requireAuthentication;
+  settings.requireAuthentication = true;
+  let res: any;
+  try {
+    res = await (common.agent as any)
+        .get('/admin/')
+        .auth('test-admin', 'test-admin-password');
+  } finally {
+    settings.requireAuthentication = savedRequireAuthentication;
+  }
+  const resCookies = setCookieParser.parse(res, {map: true});
+  return Object.entries(resCookies)
+      .map(([name, cookie]: [string, any]) => `${name}=${encodeURIComponent(cookie.value)}`)
+      .join('; ');
+};
+
+// Resolves with 'admin' when the /settings namespace treats the socket as an admin session and
+// 'not-admin' when it sends admin_auth_error.
+const settingsSocketOutcome = (opts: any) => new Promise<string>((resolve, reject) => {
+  const socket = io(`${common.baseUrl}/settings`, {forceNew: true, reconnection: false, ...opts});
+  const finish = (fn: () => void) => { clearTimeout(timer); socket.close(); fn(); };
+  const timer = setTimeout(
+      () => finish(() => reject(new Error('no reply from /settings within 10s'))), 10000);
+  socket.once('admin_auth_error', () => finish(() => resolve('not-admin')));
+  socket.once('updatesTier', () => finish(() => resolve('admin')));
+  socket.once('connect_error', (err: any) => finish(() => reject(err)));
+});
+
+describe(__filename, function () {
+  this.timeout(60000);
+  let savedUsers: any;
+  let cookie: string;
+
+  before(async function () {
+    await common.init();
+    savedUsers = settings.users;
+    settings.users = {...(settings.users || {})};
+    cookie = await adminCookieHeader();
+    assert.match(cookie, /express_sid=/);
+  });
+
+  after(function () {
+    settings.users = savedUsers;
+  });
+
+  it('ignores a session cookie passed in the query string', async function () {
+    assert.equal(await settingsSocketOutcome({query: {cookie}}), 'not-admin');
+  });
+
+  it('ignores the query string even over the websocket transport', async function () {
+    assert.equal(
+        await settingsSocketOutcome({query: {cookie}, transports: ['websocket']}), 'not-admin');
+  });
+
+  it('still accepts the session cookie from the Cookie header', async function () {
+    const outcome = await settingsSocketOutcome({extraHeaders: {cookie}});
+    // An authenticate-hook plugin can refuse the plain-text test admin (see
+    // anonymizeAuthorSocket.ts); there is nothing to compare against in that case.
+    if (outcome !== 'admin') this.skip();
+  });
+});

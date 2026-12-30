@@ -364,7 +364,7 @@ describe(__filename, function () {
         transports: ['websocket'],
         // The signed cookie value is already percent-encoded by express-session; encoding it a
         // second time would break the signature.
-        query: {cookie: `${sessionCookieName()}=${sid}`},
+        extraHeaders: {cookie: `${sessionCookieName()}=${sid}`},
       });
       try {
         // `updatesTier` is sent to sockets that passed the admin check on connect. Both listeners

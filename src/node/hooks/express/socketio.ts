@@ -65,10 +65,8 @@ const socketSessionMiddleware = (args: any) => (socket: any, next: Function) => 
       req.ip = socket.handshake.address;
     }
   }
-  if (!req.headers.cookie) {
-    // socketio.js-client on node.js doesn't support cookies, so pass them via a query parameter.
-    req.headers.cookie = socket.handshake.query.cookie;
-  }
+  // Cookies are only read from the Cookie header. URLs end up in proxy and access logs, so a
+  // session cookie must never be accepted from the query string.
   express.sessionMiddleware(req, {}, (err: any) => {
     if (err) return next(err);
     // The session was loaded at the handshake and may be days old: re-check its user against the

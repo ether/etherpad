@@ -47,7 +47,8 @@ describe(__filename, function () {
   const connectWithCookie = async (cookieHeader: string) => {
     const s = io(`${common.baseUrl}/`, {
       forceNew: true,
-      query: {cookie: cookieHeader, padId: 'pad'},
+      query: {padId: 'pad'},
+      extraHeaders: {cookie: cookieHeader},
     });
     await common.waitForSocketEvent(s, 'connect', 5000);
     return s;

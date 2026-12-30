@@ -42,7 +42,7 @@ const adminSocket = async () => {
 
   const socket = io(`${common.baseUrl}/settings`, {
     forceNew: true,
-    query: {cookie: reqCookieHdr},
+    extraHeaders: {cookie: reqCookieHdr},
   });
 
   await new Promise<void>((res, rej) => {

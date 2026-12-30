@@ -36,7 +36,7 @@ const adminSocket = async () => {
       .join('; ');
   const socket = io(`${common.baseUrl}/settings`, {
     forceNew: true,
-    query: {cookie: reqCookieHdr},
+    extraHeaders: {cookie: reqCookieHdr},
   });
   await new Promise<void>((res, rej) => {
     const onErr = (err: any) => { socket.off('connect', onConn); rej(err); };
