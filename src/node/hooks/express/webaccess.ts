@@ -355,7 +355,7 @@ exports.authnFailureDelayMs = 1000;
 const staticResources = [
   /^\/padbootstrap-[a-zA-Z0-9]+\.min\.js$/,
   /^\/timeSliderBootstrap-[a-zA-Z0-9]+\.min\.js$/,
-  /^\/manifest.json$/
+  /^\/manifest\.json$/
 ]
 
 // Response for an authorized admin on /admin-auth/*. GET /admin-auth/socket-token
@@ -404,10 +404,13 @@ const checkAccess = async (req:any, res:any, next: Function) => {
   }
   if (req.method === 'GET' && req.path === '/pad-socket-token') return sendPadSocketToken(req, res);
   const requireAdmin = req.path.toLowerCase().startsWith('/admin-auth');
-  for (const staticResource of staticResources) {
-    if (req.path.match(staticResource)) {
-      console.log(`Loading [${staticResource}] ${req.path}`);
-      return next()
+  // Only reads of these resources skip the access check.
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    for (const staticResource of staticResources) {
+      if (staticResource.test(req.path)) {
+        httpLogger.debug(`Serving ${req.path} without an access check`);
+        return next();
+      }
     }
   }
 
