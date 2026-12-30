@@ -25,9 +25,10 @@ export const extractBody = (html: string): string => {
 // then appends a `<br>` between lines. The `<br>` is redundant — the
 // closing block tag already ends the line — and on import the server
 // content collector counts BOTH as line breaks, so every blank line
-// between two paragraphs gets duplicated.
+// between two paragraphs gets duplicated. A list gets no `<br>` of its own,
+// so one after `</ul>` or `</ol>` is a blank line and has to stay.
 const REDUNDANT_BR_RE =
-  /(<\/(?:p|h[1-6]|div|pre|blockquote|code|ul|ol|li|table|tr|td|th)>)\s*<br\s*\/?>/gi;
+  /(<\/(?:p|h[1-6]|div|pre|blockquote|code|li|table|tr|td|th)>)\s*<br\s*\/?>/gi;
 export const collapseRedundantBrAfterBlocks = (html: string): string =>
     html.replace(REDUNDANT_BR_RE, '$1');
 
