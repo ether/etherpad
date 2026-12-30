@@ -149,6 +149,32 @@ const padimpexp = (() => {
     return false;
   }
 
+  // The "no converter" notice is translated with a link in the middle of the
+  // sentence. Only the words come from the translation: the link element and
+  // its href come from the template, and everything else is inserted as text,
+  // so markup in a locale string is never parsed into the page.
+  const renderNoConverterMessage = () => {
+    const container = document.getElementById('importmessagenoconverter');
+    const linkTemplate =
+        document.getElementById('importmessagenoconverter-link') as HTMLTemplateElement | null;
+    if (container == null || linkTemplate == null) return;
+    const templateLink = linkTemplate.content.querySelector('a');
+    const translated = html10n.get('pad.importExport.noConverter.innerHTML');
+    // DOMParser builds an inert document: nothing in it runs or loads.
+    const parsed = new DOMParser().parseFromString(translated || '', 'text/html');
+    const nodes: Node[] = [];
+    for (const node of Array.from(parsed.body.childNodes)) {
+      if (templateLink != null && node.nodeName === 'A') {
+        const link = templateLink.cloneNode(false) as HTMLAnchorElement;
+        link.textContent = node.textContent;
+        nodes.push(link);
+      } else {
+        nodes.push(document.createTextNode(node.textContent || ''));
+      }
+    }
+    container.replaceChildren(...nodes);
+  };
+
   // ///
   const self = {
     init: (_pad) => {
@@ -160,8 +186,10 @@ const padimpexp = (() => {
 
       // i10l buttom import
       $('#importsubmitinput').val(html10n.get('pad.impexp.importbutton'));
+      renderNoConverterMessage();
       html10n.bind('localized', () => {
         $('#importsubmitinput').val(html10n.get('pad.impexp.importbutton'));
+        renderNoConverterMessage();
       });
 
       // build the export links

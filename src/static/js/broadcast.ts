@@ -317,7 +317,7 @@ const loadBroadcastJS = (socket, sendSocketMsg, fireWhenAllScriptsAreLoaded, Bro
     };
 
 
-    $('#timer').html(dateFormat());
+    $('#timer').text(dateFormat());
     const revisionDate = html10n.get('timeslider.saved', {
       day: date.getDate(),
       month: [
@@ -336,7 +336,7 @@ const loadBroadcastJS = (socket, sendSocketMsg, fireWhenAllScriptsAreLoaded, Bro
       ][date.getMonth()],
       year: date.getFullYear(),
     });
-    $('#revision_date').html(revisionDate);
+    $('#revision_date').text(revisionDate);
   };
 
   updateTimer();
