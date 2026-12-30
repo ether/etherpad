@@ -559,7 +559,12 @@ pre {
 }
 
 .ToastRootSuccess {
-  background-color: lawngreen;
+  background-color: var(--ep-accent-tint);
+  border-left: 6px solid var(--ep-accent);
+}
+
+.ToastRootSuccess > .ToastTitle {
+  color: var(--ep-forest);
 }
 
 .ToastRootFailure {
