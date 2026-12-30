@@ -107,7 +107,7 @@ exports.doExport = async (req: any, res: any, padId: string, readOnlyId: string,
     if (goNative) {
       const {
         sanitizeExportHtml, extractBody, wrapLooseLines, dropEmptyBlocks,
-        applyMonospaceToCode,
+        applyMonospaceToCode, keepListStart,
       } = require('../utils/ExportSanitizeHtml');
       // The HTML pipeline returns a full document (head, style, body); the
       // legacy soffice path renders that fine, but the in-process
@@ -131,7 +131,7 @@ exports.doExport = async (req: any, res: any, padId: string, readOnlyId: string,
           // wrapLooseLines then handles `<br>` semantics: bare `<br>`
           // outside `<p>` becomes a soft break, `<br><br>` becomes a
           // paragraph boundary plus blank-line markers.
-          const docxHtml = wrapLooseLines(applyMonospaceToCode(bodyHtml));
+          const docxHtml = wrapLooseLines(applyMonospaceToCode(keepListStart(bodyHtml)));
           const htmlToDocx = require('html-to-docx');
           const buf = await htmlToDocx(docxHtml);
           res.contentType(

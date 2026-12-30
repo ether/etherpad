@@ -88,6 +88,33 @@ describe(__filename, function () {
           /application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/,
           `unexpected content-type: ${res.headers['content-type']}`);
     });
+
+    // The pad, the text export and the HTML export all show "two" as 2.
+    it('continues a numbered list after an indented bullet', async function () {
+      const pad = await padManager.getPad(`docxListNumbers_${common.randomString()}`, '');
+      try {
+        await require('../../../node/utils/ImportHtml').setPadHTML(pad,
+            '<html><body><ol class="number"><li>one<ul class="bullet"><li>note</li></ul></li>' +
+            '<li>two<ol class="number"><li>nested</li></ol></li></ol></body></html>');
+        const res = await agent.get(`/p/${pad.id}/export/docx`)
+            .buffer(true)
+            .parse((resp: any, callback: any) => {
+              const chunks: Buffer[] = [];
+              resp.on('data', (chunk: Buffer) => chunks.push(chunk));
+              resp.on('end', () => callback(null, Buffer.concat(chunks)));
+            })
+            .expect(200);
+        const zip = await require('jszip').loadAsync(res.body);
+        const xml: string = await zip.file('word/numbering.xml').async('text');
+        // The first number of each numbered list, in the order of the document.
+        const starts = xml.split('<w:abstractNum ').slice(1)
+            .filter((list) => !list.includes('w:val="bullet"'))
+            .map((list) => /<w:start w:val="(\d+)"/.exec(list)![1]);
+        assert.deepEqual(starts, ['1', '2', '1']);
+      } finally {
+        await pad.remove();
+      }
+    });
   });
 
   describe('native PDF export (#7538)', function () {
@@ -1159,6 +1186,20 @@ hello<br>world
       // trailing <br> is dropped.
       assert.strictEqual(out,
           '<p>Welcome!</p><p></p><p>Body text.<br>More text.</p>');
+    });
+  });
+
+  describe('keepListStart', function () {
+    const {keepListStart} = require('../../../node/utils/ExportSanitizeHtml');
+
+    it('renames only the start of a numbered list', function () {
+      const html = '<ol start="2" class="number"><li>start="3"</li></ol><ol class="x" start="4">';
+      assert.strictEqual(keepListStart(html),
+          '<ol data-start="2" class="number"><li>start="3"</li></ol><ol class="x" data-start="4">');
+      for (const same of ['<ol class="number">', '<ul start="2">', '<ol data-start="2">',
+        '<ol start="x">', '<ol start="-1">']) {
+        assert.strictEqual(keepListStart(same), same);
+      }
     });
   });
 
