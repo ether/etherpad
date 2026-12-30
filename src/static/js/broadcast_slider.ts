@@ -33,7 +33,7 @@ const loadBroadcastSliderJS = (fireWhenAllScriptsAreLoaded) => {
   let BroadcastSlider;
 
   // Hack to ensure timeslider i18n values are in
-  $("[data-key='timeslider_returnToPad'] > a > span").html(
+  $("[data-key='timeslider_returnToPad'] > a > span").text(
       html10n.get('timeslider.toolbar.returnbutton'));
 
   (() => { // wrap this code in its own namespace
@@ -116,7 +116,7 @@ const loadBroadcastSliderJS = (fireWhenAllScriptsAreLoaded) => {
         $(this).attr('href', $(this).attr('thref').replace('%revision%', newpos));
       });
 
-      $('#revision_label').html(html10n.get('timeslider.version', {version: newpos}));
+      $('#revision_label').text(html10n.get('timeslider.version', {version: newpos}));
 
       $('#leftstar, #leftstep').toggleClass('disabled', newpos === 0);
       $('#rightstar, #rightstep').toggleClass('disabled', newpos === sliderLength);
@@ -168,11 +168,10 @@ const loadBroadcastSliderJS = (fireWhenAllScriptsAreLoaded) => {
       if (numAnonymous > 0) {
         const anonymousAuthorString = html10n.get('timeslider.unnamedauthors', {num: numAnonymous});
 
-        if (numNamed !== 0) {
-          authorsList.append(` + ${anonymousAuthorString}`);
-        } else {
-          authorsList.append(anonymousAuthorString);
-        }
+        // Translations are plain text: append them as text nodes so markup in
+        // a locale string is shown literally rather than parsed as HTML.
+        authorsList.append(document.createTextNode(
+            numNamed !== 0 ? ` + ${anonymousAuthorString}` : anonymousAuthorString));
 
         if (colorsAnonymous.length > 0) {
           authorsList.append(' (');
@@ -187,7 +186,7 @@ const loadBroadcastSliderJS = (fireWhenAllScriptsAreLoaded) => {
         }
       }
       if (authors.length === 0) {
-        authorsList.append(html10n.get('timeslider.toolbar.authorsList'));
+        authorsList.append(document.createTextNode(html10n.get('timeslider.toolbar.authorsList')));
       }
     };
 
@@ -287,7 +286,7 @@ const loadBroadcastSliderJS = (fireWhenAllScriptsAreLoaded) => {
           const maxPos = $('#ui-slider-bar').width() - 2;
           if (newloc > maxPos) newloc = maxPos;
           const version = Math.floor(newloc * sliderLength / maxPos);
-          $('#revision_label').html(html10n.get('timeslider.version', {version}));
+          $('#revision_label').text(html10n.get('timeslider.version', {version}));
           $(this).css('left', newloc);
           if (getSliderPosition() !== version) _callSliderCallbacks(version);
         });
