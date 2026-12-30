@@ -245,7 +245,7 @@ describe(__filename, function () {
           .join('; ');
       const socket = io(`${common.baseUrl}/settings`, {
         forceNew: true,
-        query: {cookie: cookieHdr},
+        extraHeaders: {cookie: cookieHdr},
       });
       // Registered before the handshake completes: the server sends the flag
       // from within its connection handler.
