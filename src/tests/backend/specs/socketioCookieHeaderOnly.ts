@@ -5,6 +5,7 @@ import setCookieParser from 'set-cookie-parser';
 
 const io = require('socket.io-client');
 const common = require('../common');
+const plugins = require('../../../static/js/pluginfw/plugin_defs');
 const settings = require('../../../node/utils/Settings');
 
 // socket.io handshakes read cookies from the Cookie header only. A session cookie in the
@@ -67,9 +68,10 @@ describe(__filename, function () {
   });
 
   it('still accepts the session cookie from the Cookie header', async function () {
-    const outcome = await settingsSocketOutcome({extraHeaders: {cookie}});
     // An authenticate-hook plugin can refuse the plain-text test admin (see
-    // anonymizeAuthorSocket.ts); there is nothing to compare against in that case.
-    if (outcome !== 'admin') this.skip();
+    // anonymizeAuthorSocket.ts). Core registers no such hook, so without plugins the header
+    // must authenticate.
+    if ((plugins.hooks.authenticate || []).length > 0) this.skip();
+    assert.equal(await settingsSocketOutcome({extraHeaders: {cookie}}), 'admin');
   });
 });
