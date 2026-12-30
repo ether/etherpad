@@ -752,9 +752,9 @@ export class Html10n {
       }
 
       let param
-      if (args && paramName in args) {
+      if (args && Object.prototype.hasOwnProperty.call(args, paramName)) {
         param = args[paramName]
-      } else if (paramName in this.translations) {
+      } else if (this.translations.has(paramName)) {
         param = this.translations.get(paramName)
       }
 
@@ -767,29 +767,21 @@ export class Html10n {
   }
 
   substArguments(str: string, args:any) {
-    let reArgs = /\{\{\s*([a-zA-Z\.]+)\s*\}\}/
-      , match
-    let translations = this.translations;
-    while (match = reArgs.exec(str)) {
-      if (!match || match.length < 2)
-        return str // argument key not found
-
-      let arg = match[1]
-        , sub = ''
-      if (args && arg in args) {
-        sub = args[arg]
-      } else if (translations && arg in translations) {
-        sub = translations.get(arg)
-      } else {
-        console.warn('Could not find argument {{' + arg + '}}')
-        return str
+    const translations = this.translations
+    // One pass over the string: inserted values are never scanned again, so a value that
+    // contains a placeholder (even its own) is inserted as-is.
+    return str.replace(/\{\{\s*([a-zA-Z\.]+)\s*\}\}/g, (placeholder: string, arg: string) => {
+      if (args && Object.prototype.hasOwnProperty.call(args, arg)) {
+        return `${args[arg]}`
       }
-
-      str = str.substring(0, match.index) + sub + str.substring(match.index + match[0].length)
-    }
-
-    return str
+      if (translations && translations.has(arg)) {
+        return `${translations.get(arg)}`
+      }
+      console.warn('Could not find argument {{' + arg + '}}')
+      return placeholder
+    })
   }
+
 
 }
 
