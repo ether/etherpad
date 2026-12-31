@@ -105,7 +105,7 @@ A portal (such as WordPress) wants to transform the contents of a pad that multi
 
 Portal retrieves the contents of the pad for entry into the db as a blog post:
 
-> Request: `http://pad.domain/api/1/getText?&padID=g.s8oes9dhwrvt0zif$123`
+> Request: `http://pad.domain/api/1/getText?padID=g.s8oes9dhwrvt0zif$123`
 >
 > Response: `{code: 0, message:"ok", data: {text:"Welcome Text"}}`
 
@@ -180,6 +180,8 @@ Responses are valid JSON in the following format:
 ### Authentication
 
 Authentication works via an OAuth token that is sent with each request as an Authorization header, i.e. `Authorization: Bearer YOUR_TOKEN`. You can add new clients that can sign in via the API by adding new entries to the sso section in the settings.json.
+
+If `authenticationMethod` is set to `apikey` in `settings.json` (the default is `sso`), the API uses a single key instead: Etherpad reads it from `APIKEY.txt` in the Etherpad folder, and creates that file with a random key if it is missing. Send it with each request as an `apikey` parameter (query string or POST body) or `apikey` header.
 
 
 #### Example for browser login clients
