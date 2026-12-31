@@ -52,6 +52,13 @@ to:
 <option data-l10n-id="ep_heading.h1" value="0"></option>
 ```
 
+Keys ending in `.title` normally translate the tooltip. Add `data-l10n-text`
+to display the translation as visible text instead, as in
+`<h1 data-l10n-id="pad.settings.title" data-l10n-text>Settings</h1>`.
+If a core locale lacks `pad.settings.title`, the heading uses that locale's
+built-in `pad.toolbar.settings.title` before plugin and administrator overrides
+are applied. You can customize the heading and tooltip independently.
+
 In the javascript files of your plugin, change all hardcoded messages/strings...
 
 from:
