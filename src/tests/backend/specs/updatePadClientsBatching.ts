@@ -270,6 +270,7 @@ describe(__filename, function () {
     }
     assert.equal(thrown, 1);
     const failed = clients.find((cl) => cl.socket.id === failing.id);
+    if (failed == null) throw new Error('the failing socket is not one of the clients');
     const others = clients.filter((cl) => cl !== failed);
     for (const cl of others) await assertReceived(cl, base, base + 1, baseTime);
     assert.deepEqual(newChanges(failed.msgs), []);
