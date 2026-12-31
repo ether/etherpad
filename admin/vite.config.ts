@@ -9,7 +9,7 @@ import { resolve } from 'node:path'
 // including settings.json and credentials.json, to anything that can
 // reach the dev server).
 const settingsTemplate = readFileSync(
-  resolve(__dirname, '..', 'settings.json.template'),
+  resolve(import.meta.dirname, '..', 'settings.json.template'),
   'utf8',
 )
 
