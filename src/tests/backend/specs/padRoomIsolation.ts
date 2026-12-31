@@ -8,9 +8,15 @@ const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
 const padMessageHandler = require('../../../node/handler/PadMessageHandler');
 
-const collectMessages = (socket: any) => {
+// Plugins may send a socket CUSTOM messages about its own pad (for example ep_set_title_on_pad
+// after a join); those are not from the other pad, so they are left out.
+const collectMessages = (socket: any, ownPadId: string|null = null) => {
   const msgs: any[] = [];
-  const handler = (msg: any) => msgs.push(msg);
+  const handler = (msg: any) => {
+    if (ownPadId != null && msg?.data?.type === 'CUSTOM' &&
+        msg.data.payload?.padId === ownPadId) return;
+    msgs.push(msg);
+  };
   socket.on('message', handler);
   return {msgs, stop: () => socket.off('message', handler)};
 };
@@ -46,8 +52,8 @@ describe(__filename, function () {
   });
 
   it('a join and chat on another pad do not reach the socket', async function () {
-    const {msgs, stop} = collectMessages(victim);
-    const otherMsgs = collectMessages(other);
+    const {msgs, stop} = collectMessages(victim, ownPadId);
+    const otherMsgs = collectMessages(other, otherPadId);
     await common.handshake(other, otherPadId);
     other.emit('message', {
       type: 'COLLABROOM',
@@ -69,8 +75,8 @@ describe(__filename, function () {
 
   it('name updates and saved revisions on another pad do not reach the socket', async function () {
     await common.handshake(other, otherPadId);
-    const {msgs, stop} = collectMessages(victim);
-    const otherMsgs = collectMessages(other);
+    const {msgs, stop} = collectMessages(victim, ownPadId);
+    const otherMsgs = collectMessages(other, otherPadId);
     other.emit('message', {
       type: 'COLLABROOM',
       component: 'pad',
@@ -90,7 +96,7 @@ describe(__filename, function () {
 
   it('server-side pad broadcasts do not reach the socket', async function () {
     await common.handshake(other, otherPadId);
-    const {msgs, stop} = collectMessages(victim);
+    const {msgs, stop} = collectMessages(victim, ownPadId);
     padMessageHandler.handleCustomMessage(otherPadId, 'customType');
     padMessageHandler.handleCustomObjectMessage(
         {type: 'COLLABROOM', data: {type: 'CUSTOM', payload: {padId: otherPadId}}}, null);
