@@ -126,8 +126,8 @@ export let privateKeyExported: CryptoKey|null
 // For tests that build a provider of their own: put back the keys of the provider they replaced,
 // so the API goes on checking tokens against the running server's key.
 export const restoreKeyPairForTests = (keys: {publicKey: CryptoKey|null, privateKey: CryptoKey|null}) => {
-    publicKeyExported = keys.publicKey;
-    privateKeyExported = keys.privateKey;
+  publicKeyExported = keys.publicKey;
+  privateKeyExported = keys.privateKey;
 };
 
 // The timer of the rotator would keep the process running after the server is closed.

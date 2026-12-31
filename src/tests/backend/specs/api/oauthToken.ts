@@ -26,12 +26,12 @@ describe(__filename, function () {
   let oidc: any;
 
   before(async function () {
-    api = await common.init();
     // Taken here and not at load time: other specs change these settings when they are loaded.
     backup = {
       authenticationMethod: settings.authenticationMethod,
       clients: settings.sso.clients,
     };
+    api = await common.init();
     // Building a provider replaces the signing keys the API checks tokens against.
     keys = {publicKey: publicKeyExported, privateKey: privateKeyExported};
     settings.authenticationMethod = 'sso';
@@ -55,9 +55,11 @@ describe(__filename, function () {
   });
 
   after(function () {
-    settings.authenticationMethod = backup.authenticationMethod;
-    settings.sso.clients = backup.clients;
-    restoreKeyPairForTests(keys);
+    if (backup) {
+      settings.authenticationMethod = backup.authenticationMethod;
+      settings.sso.clients = backup.clients;
+    }
+    if (keys) restoreKeyPairForTests(keys);
     loginFailureLimiter.reset();
   });
 
