@@ -1,30 +1,40 @@
 name: Node.js Package
 on:
   push:
+  # Pull requests from forks get no push run in this repo, so CI runs on
+  # pull_request too. A same-repo branch already has its push run on the same
+  # commit, so the test jobs below skip themselves on its pull_request run.
+  # Never use pull_request_target here: it would run fork code with secrets.
+  pull_request:
   # Invoked by automerge.yml after a Dependabot PR is merged. GitHub
   # Actions doesn't fire on:push when the push is authored by GITHUB_TOKEN
   # (the automerge action's only available identity), so without this
   # dispatch trigger the release job never runs after auto-merges.
   workflow_dispatch:
 
-# id-token: write must be granted here so the reusable npmpublish workflow
-# can request an OIDC token for npm trusted publishing.
+# Read-only by default, so test jobs (and fork code on pull_request) never get
+# a write token. The release job grants contents: write and id-token: write
+# itself for the reusable npmpublish workflow (OIDC trusted publishing).
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
   lint:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     uses: ./.github/workflows/lint.yml
     secrets: inherit
   backend:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     uses: ./.github/workflows/backend-tests.yml
     secrets: inherit
   frontend:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     uses: ./.github/workflows/frontend-tests.yml
     secrets: inherit
   release:
-    if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' }}
+    # Publish only from a push (or automerge's dispatch) on the default
+    # branch, never from a pull request.
+    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') }}
     needs:
       - lint
       - backend
