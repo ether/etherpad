@@ -275,17 +275,19 @@ const handleClientVars = (message) => {
 
   // Entry points for the outer pad shell (#7659 in-place history mode) to push
   // view settings into this iframe live when the user changes them on the pad.
-  BroadcastSlider.setShowAuthorColors = (showAuthorColors) => {
+  // Pass persist=false to show a setting without saving it to the prefs
+  // cookie, e.g. when the live pad has it from a URL parameter or a plugin.
+  BroadcastSlider.setShowAuthorColors = (showAuthorColors, persist = true) => {
     applyShowAuthorColors(showAuthorColors);
-    setPadPref('showAuthorshipColors', showAuthorColors);
+    if (persist) setPadPref('showAuthorshipColors', showAuthorColors);
   };
-  BroadcastSlider.setShowLineNumbers = (showLineNumbers) => {
+  BroadcastSlider.setShowLineNumbers = (showLineNumbers, persist = true) => {
     applyShowLineNumbers(showLineNumbers);
-    setPadPref('showLineNumbers', showLineNumbers);
+    if (persist) setPadPref('showLineNumbers', showLineNumbers);
   };
-  BroadcastSlider.setPadFontFamily = (fontFamily) => {
+  BroadcastSlider.setPadFontFamily = (fontFamily, persist = true) => {
     applyPadFontFamily(fontFamily);
-    setPadPref('padFontFamily', fontFamily);
+    if (persist) setPadPref('padFontFamily', fontFamily);
   };
 
   const savedPlaybackSpeed = Cookies.get(`${cp}${playbackSpeedCookie}`) || '100';

@@ -347,6 +347,7 @@ class PadModeController {
         win.requestAnimationFrame(registerHook);
         return;
       }
+      this.syncInitialViewSettings(BS);
       BS.onSlider((revno: number) => { this.onRevChange(revno, win); });
       // Drive the initial sync (the slider may have already fired before
       // we got here on a fast load).
@@ -628,6 +629,22 @@ class PadModeController {
   // Outer Settings popup grew a "History playback" section. Drive the inner
   // BroadcastSlider state from those controls so the user sees one set of
   // controls regardless of mode.
+  // The embedded slider starts from the prefs cookie, but the live pad can
+  // show something else: a URL parameter such as ?showLineNumbers=false, or a
+  // plugin, sets the view without saving it. Start history mode from what the
+  // live pad shows, without saving it either.
+  private syncInitialViewSettings(BS: any): void {
+    const checkbox = (id: string) => document.getElementById(id) as HTMLInputElement | null;
+    try {
+      const lineNumbers = checkbox('options-linenoscheck');
+      if (lineNumbers) BS.setShowLineNumbers?.(lineNumbers.checked, false);
+      const colors = checkbox('options-colorscheck');
+      if (colors) BS.setShowAuthorColors?.(colors.checked, false);
+      const font = document.getElementById('viewfontmenu') as HTMLSelectElement | null;
+      if (font) BS.setPadFontFamily?.(font.value, false);
+    } catch (_e) { /* best effort: the slider keeps its cookie settings */ }
+  }
+
   private wireSettingsBridges(innerWin: Window): void {
     const inner: any = innerWin as any;
     const speedSel = document.getElementById('history-playbackspeed') as HTMLSelectElement | null;
