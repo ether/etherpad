@@ -88,6 +88,33 @@ describe(__filename, function () {
           /application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/,
           `unexpected content-type: ${res.headers['content-type']}`);
     });
+
+    // The pad, the text export and the HTML export all show "two" as 2.
+    it('continues a numbered list after an indented bullet', async function () {
+      const pad = await padManager.getPad(`docxListNumbers_${common.randomString()}`, '');
+      try {
+        await require('../../../node/utils/ImportHtml').setPadHTML(pad,
+            '<html><body><ol class="number"><li>one<ul class="bullet"><li>note</li></ul></li>' +
+            '<li>two<ol class="number"><li>nested</li></ol></li></ol></body></html>');
+        const res = await agent.get(`/p/${pad.id}/export/docx`)
+            .buffer(true)
+            .parse((resp: any, callback: any) => {
+              const chunks: Buffer[] = [];
+              resp.on('data', (chunk: Buffer) => chunks.push(chunk));
+              resp.on('end', () => callback(null, Buffer.concat(chunks)));
+            })
+            .expect(200);
+        const zip = await require('jszip').loadAsync(res.body);
+        const xml: string = await zip.file('word/numbering.xml').async('text');
+        // The first number of each numbered list, in the order of the document.
+        const starts = xml.split('<w:abstractNum ').slice(1)
+            .filter((list) => !list.includes('w:val="bullet"'))
+            .map((list) => /<w:start w:val="(\d+)"/.exec(list)![1]);
+        assert.deepEqual(starts, ['1', '2', '1']);
+      } finally {
+        await pad.remove();
+      }
+    });
   });
 
   describe('native PDF export (#7538)', function () {
@@ -1160,6 +1187,52 @@ hello<br>world
       assert.strictEqual(out,
           '<p>Welcome!</p><p></p><p>Body text.<br>More text.</p>');
     });
+
+    it('does not put lists inside a <p>', function () {
+      const list = '<ul><li>x<ul title="a > b"><li>y</li></ul></li></ul>';
+      assert.strictEqual(wrapLooseLines(`A<br>${list}B<br>`), `<p>A</p>${list}<p>B</p>`);
+      assert.strictEqual(wrapLooseLines(`${list}${list}`), `${list}${list}`);
+    });
+
+    it('keeps the blank lines around a list', function () {
+      // The end of a list is the end of its line, so one <br> after it is a blank line.
+      const list = '<ol><li>x</li></ol>';
+      assert.strictEqual(wrapLooseLines(`A<br><br>${list}<br>B<br>`),
+          `<p>A</p><p></p>${list}<p></p><p>B</p>`);
+      assert.strictEqual(wrapLooseLines(`${list}<br>`), `${list}<p></p>`);
+      assert.strictEqual(wrapLooseLines('<br><ul><li>x</li></ul>'),
+          '<p></p><ul><li>x</li></ul>');
+      assert.strictEqual(wrapLooseLines('<br><br><ul><li>x</li></ul>A<br>'),
+          '<p></p><p></p><ul><li>x</li></ul><p>A</p>');
+    });
+
+    it('ignores one <br> after the block of a plugin', function () {
+      assert.strictEqual(wrapLooseLines('A<br><h1>T</h1><br>B<br><h1>T</h1><br><br>C<br>'),
+          '<p>A</p><h1>T</h1><p>B</p><h1>T</h1><p></p><p>C</p>');
+    });
+
+    it('gives each line of a list its own paragraph in Word', async function () {
+      let mammoth: any;
+      try { mammoth = require('mammoth'); } catch { return this.skip(); }
+      const buffer = await require('html-to-docx')(
+          wrapLooseLines('A<br><ul><li>B</li><li>C</li></ul>D<br>'));
+      const {value} = await mammoth.convertToHtml({buffer});
+      assert.strictEqual(value, '<p>A</p><ul><li>B</li><li>C</li></ul><p>D</p>');
+    });
+  });
+
+  describe('keepListStart', function () {
+    const {keepListStart} = require('../../../node/utils/ExportSanitizeHtml');
+
+    it('renames only the start of a numbered list', function () {
+      const html = '<ol start="2" class="number"><li>start="3"</li></ol><ol class="x" start="4">';
+      assert.strictEqual(keepListStart(html),
+          '<ol data-start="2" class="number"><li>start="3"</li></ol><ol class="x" data-start="4">');
+      for (const same of ['<ol class="number">', '<ul start="2">', '<ol data-start="2">',
+        '<ol start="x">', '<ol start="-1">']) {
+        assert.strictEqual(keepListStart(same), same);
+      }
+    });
   });
 
   describe('dropEmptyBlocks', function () {
@@ -1212,6 +1285,12 @@ hello<br>world
             collapseRedundantBrAfterBlocks(`<${tag}>x</${tag}><br>`),
             `<${tag}>x</${tag}>`,
             `expected </${tag}><br> collapsed`);
+      }
+    });
+
+    it('keeps <br> after a list, where it is a blank line', function () {
+      for (const html of ['<ul><li>x</li></ul><br>y<br>', '<ol><li>x</li></ol><br><br>y<br>']) {
+        assert.strictEqual(collapseRedundantBrAfterBlocks(html), html);
       }
     });
 

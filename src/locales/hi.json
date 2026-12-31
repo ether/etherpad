@@ -1,9 +1,28 @@
 {
 	"@metadata": {
 		"authors": [
-			"Sfic"
+			"Sfic",
+			"Shubhangi Shukla"
 		]
 	},
+	"admin.logout": "लॉग आउट करें",
+	"admin.logout_failed": "लॉग आउट विफल रहा। आप अभी भी लॉग इन हैं।",
+	"admin_login.logged_out": "आप लॉग आउट हो गए हैं।",
+	"security.contact.rejected.why": "जब तक इसे ठीक नहीं किया जाता, तब तक /.well-known/security.txt उपलब्ध नहीं कराया जाएगा। प्रत्येक प्रविष्टि एक ईमेल पता या mailto:, https:// अथवा tel: URI होनी चाहिए। सर्वर लॉग में अस्वीकार किए गए मान का नाम दर्ज है।",
+	"security.contact.rejected.action": "सुरक्षा संपर्क ठीक करें",
+	"security.contact.partlyRejected.notice": "कुछ सुरक्षा संपर्क प्रविष्टियाँ अस्वीकार कर दी गईं।",
+	"security.contact.partlyRejected.why": "उन्हें /.well-known/security.txt से बाहर रखा गया है। प्रत्येक प्रविष्टि एक ईमेल पता या mailto:, https:// अथवा tel: URI होनी चाहिए। सर्वर लॉग में अस्वीकार किए गए मानों के नाम दर्ज हैं।",
+	"security.contact.reason.not-a-string": "एक प्रविष्टि पाठ (टेक्स्ट) नहीं है।",
+	"security.contact.reason.empty": "एक प्रविष्टि रिक्त है।",
+	"security.contact.reason.control-characters": "एक प्रविष्टि में नियंत्रण वर्ण (कंट्रोल कैरेक्टर) जैसे कि लाइन ब्रेक शामिल हैं।",
+	"security.contact.reason.display-name": "एक प्रविष्टि में नाम या कोण कोष्ठक (एंगल ब्रैकेट) शामिल हैं। केवल पता दें, उदाहरण के लिए security@example.org।",
+	"security.contact.reason.whitespace": "एक प्रविष्टि में रिक्त स्थान (स्पेस) शामिल हैं।",
+	"security.contact.reason.http-not-allowed": "एक प्रविष्टि http:// का उपयोग करती है। security.txt (RFC 9116) के लिए https:// आवश्यक है।",
+	"security.contact.reason.unsupported-scheme": "एक प्रविष्टि असमर्थित स्कीम का उपयोग करती है। केवल mailto:, https:// और tel: की अनुमति है।",
+	"security.contact.reason.invalid-email": "एक प्रविष्टि मान्य ईमेल पता नहीं है।",
+	"security.contact.reason.invalid-https": "एक प्रविष्टि मान्य https:// URL नहीं है।",
+	"security.contact.reason.invalid-tel": "एक tel: प्रविष्टि में केवल अंक, +, -, ., ( और ) हो सकते हैं।",
+	"security.contact.reason.not-email-or-uri": "एक प्रविष्टि न तो ईमेल पता है और न ही mailto:, https:// या tel: URI है। वेब पते https:// से शुरू होने चाहिए।",
 	"pad.toolbar.bold.title": "गहरा (Ctrl+B)",
 	"pad.toolbar.italic.title": "तिरछा (Ctrl+I)",
 	"pad.toolbar.strikethrough.title": "काटें (Ctrl+5)",

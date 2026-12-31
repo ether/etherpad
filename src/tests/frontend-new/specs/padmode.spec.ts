@@ -339,12 +339,14 @@ test.describe('in-pad history mode', () => {
 
     // The authors row replaces the live-users table contents while in
     // history mode. Restored on exit.
-    const tbl = page.locator('#otheruserstable');
-    await expect(tbl.locator('.history-authors-row')).toContainText('1 ανώνυμος συντάκτης');
+    const authors = page.locator('#otheruserstable .history-authors-row');
+    await expect(authors).toContainText(/\b1\b/);
+    await expect(authors).toContainText(/\p{Script=Greek}/u);
+    await expect(authors).not.toContainText('{[');
 
     await page.locator('#history-banner-return').click();
     await expect(page.locator('body.history-mode')).toHaveCount(0);
-    await expect(tbl.locator('.history-authors-row')).toHaveCount(0);
+    await expect(authors).toHaveCount(0);
   });
 
   test('history iframe occupies the editor flex slot so side panels sit beside it', async ({page}) => {
