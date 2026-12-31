@@ -1506,53 +1506,78 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
   if (onlySocketId != null) roomSockets = roomSockets.filter((socket) => socket.id === onlySocketId);
   if (roomSockets.length === 0) return;
 
-  // since all clients usually get the same set of changesets, store them in local cache
-  // to remove unnecessary roundtrip to the datalayer
-  // NB: note below possibly now accommodated via the change to promises/async
-  // TODO: in REAL world, if we're working without datalayer cache,
-  // all requests to revisions will be fired
-  // BEFORE first result will be landed to our cache object.
-  // The solution is to replace parallel processing
-  // via async.forEach with sequential for() loop. There is no real
-  // benefits of running this in parallel,
-  // but benefit of reusing cached revision object is HUGE
+  // All clients usually need the same revisions, so each revision is read from the database once
+  // per call.
   const revCache:MapArrayType<any> = {};
 
-  await Promise.all(roomSockets.map(async (socket) => {
+  // Sockets that may still need revisions, with the session they had when this call started.
+  type Recipient = {socket: any, sessioninfo: any, joinGeneration: any};
+  let recipients: Recipient[] = [];
+  for (const socket of roomSockets) {
     const sessioninfo = sessioninfos[socket.id];
     // The user might have disconnected since _getRoomSockets() was called.
-    if (sessioninfo == null || sessioninfo.padId !== pad.id) return;
-    const joinGeneration = sessioninfo.joinGeneration;
+    if (sessioninfo == null || sessioninfo.padId !== pad.id) continue;
+    recipients.push({socket, sessioninfo, joinGeneration: sessioninfo.joinGeneration});
+  }
 
-    while (sessioninfo.rev < pad.getHeadRevisionNumber()) {
-      // Defensive: every iteration must either advance sessioninfo.rev by exactly 1 or leave the
-      // loop. A revision that is not a safe integer cannot produce a meaningful next revision, so
-      // stop delivering to this socket instead of throwing for everybody on the pad.
+  // Each round sends every socket that is behind the head the one revision that comes next for
+  // it. Sockets that need the same revision and have the same `time` get byte-identical
+  // NEW_CHANGES messages. Those are sent with one room broadcast, so socket.io encodes the packet
+  // once instead of once per socket (#7780). A socket that is several revisions behind gets one
+  // revision per round, so it still receives every missed revision in order, exactly once.
+  while (recipients.length > 0) {
+    const due: {recipient: Recipient, r: number}[] = [];
+    for (const recipient of recipients) {
+      const {socket, sessioninfo} = recipient;
+      if (!(sessioninfo.rev < pad.getHeadRevisionNumber())) continue;
+      // Defensive: every round must either advance sessioninfo.rev by exactly 1 or drop the socket.
+      // A revision that is not a safe integer cannot produce a meaningful next revision, so stop
+      // delivering to this socket instead of throwing for everybody on the pad.
       if (!Number.isSafeInteger(sessioninfo.rev)) {
         messageLogger.warn(`Stopping NEW_CHANGES delivery to socket ${socket.id}: ` +
                            'session revision is not a safe integer');
-        return;
+        continue;
       }
-      const r = sessioninfo.rev + 1;
-      let revision = revCache[r];
-      if (!revision) {
-        revision = await pad.getRevision(r);
-        revCache[r] = revision;
-      }
+      due.push({recipient, r: sessioninfo.rev + 1});
+    }
+    if (due.length === 0) return;
+
+    const toRead = [...new Set(due.map(({r}) => r))].filter((r) => !revCache[r]);
+    if (toRead.length > 0) {
+      await Promise.all(toRead.map(async (r) => { revCache[r] = await pad.getRevision(r); }));
+    }
+
+    // From here to the end of the round there is no await, so the checks below still hold when
+    // the messages are sent.
+    const next: Recipient[] = [];
+    const batches = new Map<string, {r: number, time: any, recipients: Recipient[]}>();
+    for (const {recipient, r} of due) {
+      const {socket, sessioninfo, joinGeneration} = recipient;
       // A join can replace the revision baseline while this DB read is in flight, even on this pad.
       if (sessioninfos[socket.id] !== sessioninfo || sessioninfo.padId !== pad.id ||
-          sessioninfo.joinGeneration !== joinGeneration) return;
+          sessioninfo.joinGeneration !== joinGeneration) continue;
       // An overlapping updatePadClients() call may have sent this revision during the DB read.
       // Sending it again would also move sessioninfo.rev backwards.
-      if (sessioninfo.rev !== r - 1) continue;
-
+      if (sessioninfo.rev !== r - 1) {
+        next.push(recipient);
+        continue;
+      }
       // Same reasoning: without the revision there is no message to build for this socket.
-      if (revision == null) {
+      if (revCache[r] == null) {
         messageLogger.warn(`Stopping NEW_CHANGES delivery to socket ${socket.id}: ` +
                            `revision ${r} is not available`);
-        return;
+        continue;
       }
+      // timeDelta depends on the socket's `time`, so only sockets with the same `time` share a
+      // message.
+      const key = `${r}:${sessioninfo.time}`;
+      let batch = batches.get(key);
+      if (batch == null) batches.set(key, batch = {r, time: sessioninfo.time, recipients: []});
+      batch.recipients.push(recipient);
+    }
 
+    for (const {r, time, recipients: batchRecipients} of batches.values()) {
+      const revision = revCache[r];
       const author = revision.meta.author;
       const revChangeset = revision.changeset;
       const currentTime = revision.meta.timestamp;
@@ -1567,20 +1592,30 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
           apool: forWire.pool,
           author,
           currentTime,
-          timeDelta: currentTime - sessioninfo.time,
+          timeDelta: currentTime - time,
         },
       };
       try {
-        socket.emit('message', msg);
-        recordSocketEmit('NEW_CHANGES');
+        if (batchRecipients.length === 1) {
+          batchRecipients[0].socket.emit('message', msg);
+        } else {
+          // Every socket is in a room named after its own id, so this reaches exactly these
+          // sockets.
+          socketio.sockets.to(batchRecipients.map(({socket}) => socket.id)).emit('message', msg);
+        }
       } catch (err:any) {
         messageLogger.error(`Failed to notify user of new revision: ${err.stack || err}`);
-        return;
+        continue;
       }
-      sessioninfo.time = currentTime;
-      sessioninfo.rev = r;
+      for (const recipient of batchRecipients) {
+        recordSocketEmit('NEW_CHANGES');
+        recipient.sessioninfo.time = currentTime;
+        recipient.sessioninfo.rev = r;
+        next.push(recipient);
+      }
     }
-  }));
+    recipients = next;
+  }
 };
 
 /**
