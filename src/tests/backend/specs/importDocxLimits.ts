@@ -383,14 +383,15 @@ describe(__filename, function () {
       settings.importMaxDocumentXmlSize = settingsBackup.importMaxDocumentXmlSize;
     });
 
-    it('imports a normal docx and keeps paragraph alignment', async function () {
+    it('imports a normal docx', async function () {
       const buf = await buildDocx(
           paragraph('Centered line', 'center') +
           paragraph('Right line', 'right') +
           paragraph('Plain line'));
       const html = await docxBufferToHtml(buf);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:center/, html);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:right/, html);
+      // A plugin, such as ep_align, may add a style to these two.
+      assert.match(html, /<p[^>]*>Centered line<\/p>/, html);
+      assert.match(html, /<p[^>]*>Right line<\/p>/, html);
       assert.match(html, /<p>Plain line<\/p>/, html);
 
       const padId = 'testDocxUnderLimits';
@@ -787,8 +788,9 @@ describe(__filename, function () {
           paragraph('Centered line', 'center') + paragraph('Right line', 'right') +
           paragraph('Plain line'));
       const html = await docxBufferToHtml(buf);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:center/, html);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:right/, html);
+      // A plugin, such as ep_align, may add a style to these two.
+      assert.match(html, /<p[^>]*>Centered line<\/p>/, html);
+      assert.match(html, /<p[^>]*>Right line<\/p>/, html);
       assert.match(html, /<p>Plain line<\/p>/, html);
 
       const padId = 'testDocxRenamedMainPart';

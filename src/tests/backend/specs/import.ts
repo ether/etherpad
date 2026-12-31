@@ -61,29 +61,6 @@ describe(__filename, function () {
       assert.doesNotMatch(html, /<img[^>]+src="\/\//);
     });
 
-    it('preserves paragraph alignment from <w:jc>', async function () {
-      // Round through html-to-docx so the input docx has <w:jc> entries
-      // we can verify mammoth + our workaround surface as text-align.
-      try { require.resolve('html-to-docx'); }
-      catch { this.skip(); return; }
-      const htmlToDocx = require('html-to-docx');
-      const docx: Buffer = await htmlToDocx(
-          '<h1 style="text-align:right">Right heading</h1>' +
-          '<p style="text-align:center">Center paragraph</p>' +
-          '<p>Left paragraph</p>' +
-          '<p style="text-align:justify">Justify paragraph</p>');
-      const html = await docxBufferToHtml(docx);
-      assert.match(html, /<h1[^>]*style="[^"]*text-align:right/,
-          `expected right-aligned h1 in: ${html}`);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:center/,
-          `expected center-aligned p in: ${html}`);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:justify/,
-          `expected justify-aligned p in: ${html}`);
-      // Left-aligned paragraph should NOT carry a redundant style attr
-      // (we skip "left" because it's the CSS default).
-      assert.match(html, /<p>Left paragraph<\/p>/);
-    });
-
     const p = (text: string, props = '') =>
       `<w:p><w:pPr>${props}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
     const item = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
@@ -113,25 +90,6 @@ describe(__filename, function () {
       return await zip.generateAsync({type: 'nodebuffer'});
     };
 
-    it('keeps the alignment on its own paragraph next to blank lines, lists and tables',
-        async function () {
-          const html = await docxBufferToHtml(await buildDocx(
-              p('Title', center),
-              '<w:p/>', // a blank line, as python-docx writes it
-              p('Dear all'),
-              p('one', item),
-              p('two', item + center),
-              p('Between'),
-              `<w:tbl><w:tr><w:tc>${p('cell', center)}</w:tc></w:tr></w:tbl>`,
-              p('Signature', '<w:jc w:val="right"/>'),
-              p('End')));
-          assert.equal(html,
-              '<p style="text-align:center">Title</p><p></p><p>Dear all</p>' +
-              '<ul><li>one</li><li>two</li></ul><p>Between</p>' +
-              '<table><tr><td><p style="text-align:center">cell</p></td></tr></table>' +
-              '<p style="text-align:right">Signature</p><p>End</p>');
-        });
-
     describe('importDocxParagraphStyles hook', function () {
       let backup: any;
       const setHooks = (...fns: Function[]) => {
@@ -147,6 +105,35 @@ describe(__filename, function () {
       afterEach(function () {
         if (backup == null) delete plugins.hooks.importDocxParagraphStyles;
         else plugins.hooks.importDocxParagraphStyles = backup;
+      });
+
+      it('leaves the alignment to the plugins', async function () {
+        setHooks();
+        const html = await docxBufferToHtml(await buildDocx(
+            p('Title', `<w:pStyle w:val="h1"/>${center}`),
+            p('End', '<w:jc w:val="both"/>')));
+        assert.equal(html, '<h1>Title</h1><p>End</p>');
+      });
+
+      it('styles the right paragraph next to blank lines, lists and tables', async function () {
+        setHooks((hookName: string, {paragraphs}: any) => paragraphs
+            .filter(({alignment}: any) => alignment != null)
+            .map(({index, alignment}: any) => ({index, styles: {'text-align': alignment}})));
+        const html = await docxBufferToHtml(await buildDocx(
+            p('Title', center),
+            '<w:p/>', // a blank line, as python-docx writes it
+            p('Dear all'),
+            p('one', item),
+            p('two', item + center),
+            p('Between'),
+            `<w:tbl><w:tr><w:tc>${p('cell', center)}</w:tc></w:tr></w:tbl>`,
+            p('Signature', '<w:jc w:val="right"/>'),
+            p('End')));
+        assert.equal(html,
+            '<p style="text-align:center">Title</p><p></p><p>Dear all</p>' +
+            '<ul><li>one</li><li>two</li></ul><p>Between</p>' +
+            '<table><tr><td><p style="text-align:center">cell</p></td></tr></table>' +
+            '<p style="text-align:right">Signature</p><p>End</p>');
       });
 
       it('gives plugins the paragraphs and applies the styles they return', async function () {
@@ -173,7 +160,7 @@ describe(__filename, function () {
         assert.equal(html,
             '<h1 style="text-align:right">Title</h1><ul><li>one</li></ul>' +
             '<table><tr><td><p style="text-align:justify">cell</p></td></tr></table>' +
-            '<p style="text-align:center">End</p>');
+            '<p>End</p>');
       });
 
       it('ignores every style that is not on the list', async function () {
@@ -209,7 +196,7 @@ describe(__filename, function () {
         it(`imports the document if a plugin ${what}`, async function () {
           setHooks(fn);
           const html = await docxBufferToHtml(await buildDocx(p('Title', center), p('End')));
-          assert.equal(html, '<p style="text-align:center">Title</p><p>End</p>');
+          assert.equal(html, '<p>Title</p><p>End</p>');
         });
       }
 
