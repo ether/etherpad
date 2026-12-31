@@ -6,7 +6,8 @@
  * gets exactly the messages it got before: every missed revision, in order, exactly once, with a
  * timeDelta computed from its own previous revision; the author gets ACCEPT_COMMIT and no
  * NEW_CHANGES for its own change; read-only clients are served too; and a client that is behind
- * catches up while the others are batched.
+ * catches up while the others are batched. Pad rooms and per-socket rooms share one namespace, so a
+ * client on a pad named after another socket's id must not receive that socket's updates.
  */
 
 const assert = require('assert').strict;
@@ -23,7 +24,7 @@ describe(__filename, function () {
   let padId: string;
   const sockets: any[] = [];
   let toCalls: string[][];
-  let origTo: any;
+  let origBroadcast: any;
 
   before(async function () {
     agent = await common.init();
@@ -33,18 +34,19 @@ describe(__filename, function () {
     padId = common.randomString();
     pad = await padManager.getPad(padId, '\n');
     await pad.setText('\n');
-    // Record the recipients of every room broadcast so the tests can see when batching was used.
+    // Record the target rooms of every NEW_CHANGES room broadcast, so the tests can see when
+    // batching was used.
     toCalls = [];
-    const nsp = socketioHook.getIo().sockets;
-    origTo = nsp.to;
-    nsp.to = function (room: any) {
-      toCalls.push(Array.isArray(room) ? [...room] : [room]);
-      return origTo.call(this, room);
+    const adapter = socketioHook.getIo().sockets.adapter;
+    origBroadcast = adapter.broadcast;
+    adapter.broadcast = function (packet: any, opts: any) {
+      if (packet?.data?.[1]?.data?.type === 'NEW_CHANGES') toCalls.push([...opts.rooms]);
+      return origBroadcast.call(this, packet, opts);
     };
   });
 
   afterEach(async function () {
-    socketioHook.getIo().sockets.to = origTo;
+    socketioHook.getIo().sockets.adapter.broadcast = origBroadcast;
     for (const s of sockets.splice(0)) s.close();
     if (pad != null) await pad.remove();
     pad = null;
@@ -191,6 +193,26 @@ describe(__filename, function () {
     await assertReceived(a, base, base + 2, baseTime);
     assert.deepEqual(toCalls, []);
   });
+
+  it('a client on a pad named after another socket id gets none of that socket\'s updates',
+      async function () {
+        const victim = await join();
+        const other = await join();
+        // Pad rooms and the per-socket rooms share one namespace in socket.io.
+        const snoopPadId = victim.socket.id;
+        const snoop = await join(snoopPadId);
+        const base = pad.getHeadRevisionNumber();
+        const baseTime = await pad.getRevisionDate(base);
+
+        await appendSilently('secret');
+        await padMessageHandler.updatePadClients(pad);
+
+        await assertReceived(victim, base, base + 1, baseTime);
+        await assertReceived(other, base, base + 1, baseTime);
+        assert.deepEqual(newChanges(snoop.msgs), []);
+        const snoopPad = await padManager.getPad(snoopPadId);
+        await snoopPad.remove();
+      });
 
   it('overlapping calls still deliver each revision once', async function () {
     const clients = [await join(), await join(), await join()];

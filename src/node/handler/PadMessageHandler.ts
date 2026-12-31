@@ -1595,19 +1595,36 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
           timeDelta: currentTime - time,
         },
       };
-      try {
-        if (batchRecipients.length === 1) {
-          batchRecipients[0].socket.emit('message', msg);
-        } else {
-          // Every socket is in a room named after its own id, so this reaches exactly these
-          // sockets.
-          socketio.sockets.to(batchRecipients.map(({socket}) => socket.id)).emit('message', msg);
+      // Every socket is in a room named after its own id. Pad rooms share that namespace, so a
+      // pad can be named after a socket id; a socket-id room is only used for the broadcast if
+      // that socket is its sole member. `local` keeps a multi-node adapter from forwarding the
+      // broadcast to other nodes, where the same room name could hold other sockets.
+      const ids = batchRecipients.map(({socket}) => socket.id);
+      const rooms = socketio.sockets.adapter.rooms;
+      const broadcast = ids.length > 1 && ids.every((id: string) => {
+        const room = rooms.get(id);
+        return room != null && room.size === 1 && room.has(id);
+      });
+      let sent = batchRecipients;
+      if (broadcast) {
+        try {
+          socketio.sockets.local.to(ids).emit('message', msg);
+        } catch (err:any) {
+          messageLogger.error(`Failed to notify user of new revision: ${err.stack || err}`);
+          continue;
         }
-      } catch (err:any) {
-        messageLogger.error(`Failed to notify user of new revision: ${err.stack || err}`);
-        continue;
+      } else {
+        sent = batchRecipients.filter(({socket}) => {
+          try {
+            socket.emit('message', msg);
+            return true;
+          } catch (err:any) {
+            messageLogger.error(`Failed to notify user of new revision: ${err.stack || err}`);
+            return false;
+          }
+        });
       }
-      for (const recipient of batchRecipients) {
+      for (const recipient of sent) {
         recordSocketEmit('NEW_CHANGES');
         recipient.sessioninfo.time = currentTime;
         recipient.sessioninfo.rev = r;
