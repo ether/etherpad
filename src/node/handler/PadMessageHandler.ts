@@ -161,7 +161,7 @@ const authzLevelBelowSession = (level:string|false|null, thisSession:any):boolea
 // Takes a socket out of the room of the pad it is committed to and disconnects it. Used when a
 // re-check of that pad refuses access or downgrades it to read-only.
 const disconnectFromPad = (socket:any, padId:string) => {
-  if (padId != null) socket.leave(padId);
+  if (padId != null) socket.leave(padRoom(padId));
   socket.emit('message', {disconnect: 'unauth'});
   socket.disconnect(true);
 };
@@ -320,6 +320,13 @@ const {sanitizeChatMessageText, sanitizeChatMessageCustomMetadata} =
 
 let rateLimiter:any;
 let socketio: any = null;
+
+// Name of the socket.io room that holds a pad's sockets. socket.io also puts every socket in a room
+// named after its own id, so a pad's room must not use the bare pad id: a pad named after a socket
+// id would then share that socket's room. Pad ids cannot contain ':' (see PadManager.isValidPadId)
+// and socket ids never do, so a prefixed name cannot match either.
+const padRoom = (padId: string) => `pad:${padId}`;
+exports.padRoom = padRoom;
 
 hooks.deprecationNotices.clientReady = 'use the userJoin hook instead';
 
@@ -529,7 +536,7 @@ exports.kickSessionsFromPad = (padID: string) => {
   if (_getRoomSockets(padID).length === 0) return;
 
   // disconnect everyone from this pad
-  socketio.in(padID).emit('message', {disconnect: 'deleted'});
+  socketio.in(padRoom(padID)).emit('message', {disconnect: 'deleted'});
 };
 
 /**
@@ -568,7 +575,7 @@ const notifyUserLeave = async (socket: any, session: any) => {
     const colorId = await authorManager.getAuthorColorId(session.author);
     // Another socket (or a later join on this socket) may have returned while reading the author.
     if (hasAuthorSocket()) return;
-    socket.broadcast.to(session.padId).emit('message', {
+    socket.broadcast.to(padRoom(session.padId)).emit('message', {
       type: 'COLLABROOM',
       data: {
         type: 'USER_LEAVE',
@@ -925,10 +932,10 @@ exports.handleMessage = async (socket:any, message: ClientVarMessage) => {
   // one synchronous step. A denied CLIENT_READY never reaches this point, so it
   // can no longer leave the session pointing at a pad the user cannot access.
   if (pending) {
-    const previousSession = thisSession.padId && socket.rooms.has(thisSession.padId)
+    const previousSession = thisSession.padId && socket.rooms.has(padRoom(thisSession.padId))
       ? {...thisSession} : null;
     // Stop old-room updates while preparing the new snapshot, including same-pad rejoins.
-    if (previousSession) socket.leave(previousSession.padId);
+    if (previousSession) socket.leave(padRoom(previousSession.padId));
     thisSession.joinGeneration = joinGeneration;
     thisSession.auth = pending.auth;
     thisSession.embed = pending.embed;
@@ -1085,7 +1092,7 @@ const handleSaveRevisionMessage = async (
   // was never reached because this broadcast was missing; live editors that
   // don't handle the type ignore it. Skip the emit for duplicate saves.
   if (savedRevision) {
-    socketio.sockets.in(padId).emit('message', {
+    socketio.sockets.in(padRoom(padId)).emit('message', {
       type: 'COLLABROOM',
       data: {type: 'NEW_SAVEDREV', savedRev: savedRevision},
     });
@@ -1106,7 +1113,7 @@ exports.handleCustomObjectMessage = (msg: CustomMessage, sessionID: string) => {
       socketio.sockets.socket(sessionID).emit('message', msg);
     } else {
       // broadcast to all clients on this pad
-      socketio.sockets.in(msg.data.payload.padId).emit('message', msg);
+      socketio.sockets.in(padRoom(msg.data.payload.padId)).emit('message', msg);
       recordSocketEmit(msg.data.type);
     }
   }
@@ -1127,7 +1134,7 @@ exports.handleCustomMessage = (padID: string, msgString:string) => {
       time,
     },
   };
-  socketio.sockets.in(padID).emit('message', msg);
+  socketio.sockets.in(padRoom(padID)).emit('message', msg);
   recordSocketEmit(msg.data.type);
 };
 
@@ -1178,7 +1185,7 @@ exports.sendChatMessageToPadClients = async (mt: ChatMessage|number, puId: strin
   // authorManager.getAuthorName() to resolve before saving the message to the database.
   const promise = pad.appendChatMessage(message);
   message.displayName = await authorManager.getAuthorName(message.authorId);
-  socketio.sockets.in(padId).emit('message', {
+  socketio.sockets.in(padRoom(padId!)).emit('message', {
     type: 'COLLABROOM',
     data: {type: 'CHAT_MESSAGE', message},
   });
@@ -1280,7 +1287,7 @@ const handleUserInfoUpdate = async (
   };
 
   // Send the other clients on the pad the update message
-  socket.broadcast.to(padId).emit('message',infoMsg);
+  socket.broadcast.to(padRoom(padId)).emit('message',infoMsg);
 
   // Block until the authorManager has stored the new attributes.
   await p;
@@ -1610,9 +1617,9 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
           timeDelta: currentTime - time,
         },
       };
-      // Every socket is in a room named after its own id. Pad rooms share that namespace, so a
-      // pad can be named after a socket id; a socket-id room is only used for the broadcast if
-      // that socket is its sole member. `local` keeps a multi-node adapter from forwarding the
+      // Every socket is in a room named after its own id. Pad rooms are prefixed (see padRoom), but
+      // a plugin may still put sockets in other rooms of this namespace, so a socket-id room is only
+      // used for the broadcast if that socket is its sole member. `local` keeps a multi-node adapter from forwarding the
       // broadcast to other nodes, where the same room name could hold other sockets.
       const ids = batchRecipients.map(({socket}) => socket.id);
       const rooms = socketio.sockets.adapter.rooms;
@@ -1815,7 +1822,7 @@ const handleClientReady = async (
       if (sinfo && sinfo.author === sessionInfo.author && !sinfo.embed) {
         // fix user's counter, works on page refresh or if user closes browser window and then rejoins
         sessioninfos[otherSocket.id] = {};
-        otherSocket.leave(ctx.padId);
+        otherSocket.leave(padRoom(ctx.padId));
         otherSocket.emit('message', {disconnect: 'userdup'});
       }
     }
@@ -1855,7 +1862,7 @@ const handleClientReady = async (
     // the message.
     const previousPadId = sessionInfo.padId;
     sessioninfos[socket.id] = {};
-    if (previousPadId != null) socket.leave(previousPadId);
+    if (previousPadId != null) socket.leave(padRoom(previousPadId));
     socket.emit('message', {disconnect: 'rejected'});
     return;
   }
@@ -1863,7 +1870,7 @@ const handleClientReady = async (
   if (message.reconnect) {
     // If this is a reconnect, we don't have to send the client the ClientVars again
     // Join the pad and start receiving updates
-    socket.join(ctx.padId);
+    socket.join(padRoom(ctx.padId));
 
     // Save the revision in sessioninfos, we take the revision from the info the client send to us
     sessionInfo.rev = message.client_rev;
@@ -2111,7 +2118,7 @@ const handleClientReady = async (
     if (!isCurrentJoin()) return;
 
     // Publish the snapshot and its revision baseline without another await in between.
-    socket.join(ctx.padId);
+    socket.join(padRoom(ctx.padId));
     socket.emit('message', {type: 'CLIENT_VARS', data: clientVars});
     sessionInfo.rev = headRev;
     sessionInfo.time = snapshotTime;
@@ -2124,7 +2131,7 @@ const handleClientReady = async (
   if (!isCurrentJoin()) return;
 
   // Notify other users about this new user.
-  socket.broadcast.to(ctx.padId).emit('message', {
+  socket.broadcast.to(padRoom(ctx.padId)).emit('message', {
     type: 'COLLABROOM',
     data: {
       type: 'USER_NEWINFO',
@@ -2362,7 +2369,7 @@ const _getRoomSockets = (padID: string) => {
   // We could call adapter.clients(), but that method is unnecessarily asynchronous. Replicate what
   // it does here, but synchronously to avoid a race condition. This code will have to change when
   // we update to socket.io v3.
-  const room = ns.adapter.rooms?.get(padID);
+  const room = ns.adapter.rooms?.get(padRoom(padID));
 
   if (!room) return [];
 
@@ -2370,6 +2377,12 @@ const _getRoomSockets = (padID: string) => {
     .map(socketId => ns.sockets.get(socketId))
     .filter(socket => socket);
 };
+
+/**
+ * Returns the sockets that have joined a pad. Plugins should use this (and padRoom() for
+ * broadcasts) instead of looking a pad id up in the socket.io adapter's rooms.
+ */
+exports.getPadSockets = (padID: string) => _getRoomSockets(padID);
 
 /**
  * Get the number of users in a pad

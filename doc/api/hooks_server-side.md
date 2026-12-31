@@ -388,7 +388,15 @@ Things in context:
 2. io - the socketio object
 3. server - the http server object
 
-I have no idea what this is useful for, someone else will have to add this description.
+Plugins can use `io` to add their own namespaces or to send messages to the sockets of a pad.
+
+The sockets of a pad are in a room of the default namespace named
+`padMessageHandler.padRoom(padId)` (`pad:<padId>`), not in a room named after the bare pad id.
+To send to every socket of a pad, use
+`io.sockets.in(padMessageHandler.padRoom(padId)).emit(...)`; to list them, use
+`padMessageHandler.getPadSockets(padId)`, where `padMessageHandler` is
+`require('ep_etherpad-lite/node/handler/PadMessageHandler')`. To support older Etherpad
+versions as well, fall back to the bare pad id when `padRoom` is missing.
 
 ## `preAuthorize`
 
