@@ -948,15 +948,10 @@ input, button, select, optgroup, textarea {
   color: #fff;
   text-decoration: none;
 }
+/* Dismiss is a regular secondary button (.pm-btn .pm-btn-ghost), the same
+   height as the primary action beside it; this only stops it shrinking. */
 .update-banner-dismiss {
   flex: none;
-  background: transparent;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  color: inherit;
-  font-size: 13px;
-  padding: 2px 8px;
-  cursor: pointer;
 }
 /* On a phone the banner text plus its action/dismiss buttons do not fit on
    one line; let the buttons wrap below the text instead of sticking out of

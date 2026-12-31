@@ -63,7 +63,7 @@ export const AdminEmailNotice = () => {
       </Link>
       <button
         type="button"
-        className="update-banner-dismiss"
+        className="pm-btn pm-btn-ghost update-banner-dismiss"
         data-testid="admin-email-dismiss"
         onClick={() => {
           writeAdminEmailNoticeDismissed(variant);

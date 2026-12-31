@@ -108,6 +108,17 @@ test('the component passes updatesTier so tier "off" hides the prompt', () => {
       /adminEmailNoticeVariant\(adminEmailConfigured, mailConfigured, updatesTier\)/);
 });
 
+test('dismiss is a regular secondary button, same height as the action', () => {
+  // Review on #8804: the old bespoke dismiss style (13px, padding 2px 8px)
+  // rendered noticeably shorter than the pm-btn-primary action beside it.
+  assert.match(src, /className="pm-btn pm-btn-ghost update-banner-dismiss"/);
+  const off = read('admin/src/components/UpdatesOffNotice.tsx');
+  assert.match(off, /className="pm-btn pm-btn-ghost update-banner-dismiss"/);
+  const css = read('admin/src/index.css');
+  const dismiss = /\.update-banner-dismiss \{([^}]*)\}/.exec(css)?.[1] ?? '';
+  assert.doesNotMatch(dismiss, /padding|font-size|height/);
+});
+
 test('banner buttons wrap below the text on narrow screens', () => {
   const css = read('admin/src/index.css');
   assert.match(css,
