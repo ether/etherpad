@@ -383,6 +383,12 @@
                   <input type="checkbox" id="padsettings-options-rtlcheck">
                   <label for="padsettings-options-rtlcheck" data-l10n-id="pad.settings.rtlcheck"></label>
               </p>
+              <% if (settings.enableDarkMode) { %>
+              <p>
+                  <input type="checkbox" id="padsettings-options-darkmode">
+                  <label for="padsettings-options-darkmode" data-l10n-id="pad.settings.darkMode">Dark mode</label>
+              </p>
+              <% } %>
               <p>
                   <input type="checkbox" id="padsettings-enforcecheck">
                   <label for="padsettings-enforcecheck" data-l10n-id="pad.settings.enforceSettings">Enforce settings for other users</label>

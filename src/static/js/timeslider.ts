@@ -99,7 +99,17 @@ const init = () => {
             /^(super-light|light|dark|super-dark)-(toolbar|editor|background)$/.test(c) ||
             c === 'full-width-editor');
         if (tokens.length) {
-          document.documentElement.classList.add(...tokens);
+          // Replace, not add: the pre-paint script in timeslider.html may have
+          // picked a different theme from the OS than the parent pad shows
+          // (for example a pad-wide dark mode), and mixed tokens would let
+          // whichever rule comes last in the CSS win.
+          const el = document.documentElement;
+          for (const c of [...el.classList]) {
+            if (/^(super-light|light|dark|super-dark)-(toolbar|editor|background)$/.test(c)) {
+              el.classList.remove(c);
+            }
+          }
+          el.classList.add(...tokens);
         }
       }
     } catch (_e) { /* cross-origin parent — leave defaults */ }
