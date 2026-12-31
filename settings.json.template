@@ -1142,6 +1142,9 @@
     * The pad creator (revision-0 author) gets the "Pad-wide Settings" section,
     * which lets them set defaults and optionally enforce them for other users.
     * Other users see only "User Settings" (their own view options).
+    * Dark mode is one of these settings when enableDarkMode is true: it is the
+    * default for viewers who have not picked a theme themselves and, when
+    * enforced, applies to everyone. Pads that never set it are unchanged.
     * Set to false to revert to the legacy single-settings behavior.
     **/
     "enablePadWideSettings": "${ENABLE_PAD_WIDE_SETTINGS:true}",

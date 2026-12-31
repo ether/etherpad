@@ -687,6 +687,7 @@ const pad = {
         .prop('checked', view.fadeInactiveAuthorColors !== false);
     $('#padsettings-options-linenoscheck').prop('checked', view.showLineNumbers !== false);
     $('#padsettings-options-rtlcheck').prop('checked', !!view.rtlIsTrue);
+    $('#padsettings-options-darkmode').prop('checked', view.darkMode === true);
     $('#padsettings-viewfontmenu').val(view.padFontFamily || '');
     // When no pad-wide lang is set, reflect the language html10n actually
     // detected and rendered (e.g. from the browser) instead of defaulting the
@@ -696,6 +697,43 @@ const pad = {
     $('#padsettings-options-stickychat, #padsettings-options-chatandusers')
         .prop('disabled', padOptions.showChat === false);
     if ($('select').niceSelect) $('select').niceSelect('update');
+  },
+  // Pad-wide dark mode (view.darkMode). Returns true/false when the pad decides
+  // this viewer's theme, or null when it does not: the pad has no dark-mode
+  // value (every pad created before this option existed), or dark mode is
+  // turned off on the server. null keeps the old behaviour, where the viewer's
+  // OS preference and their own toggle decide.
+  getEffectiveDarkMode: () => {
+    if (!window.clientVars.enableDarkMode) return null;
+    const padDark = pad.padOptions?.view?.darkMode;
+    if (typeof padDark !== 'boolean') return null;
+    if (pad.isPadSettingsEnforcedForMe()) return padDark;
+    // Not enforced: the viewer's own choice wins, the pad value is the default.
+    if (skinVariants.isDarkModeEnabledInLocalStorage()) return true;
+    if (skinVariants.isWhiteModeEnabledInLocalStorage()) return false;
+    return padDark;
+  },
+  applyDarkMode: (initial = false) => {
+    if (!window.clientVars.enableDarkMode) return;
+    if (window.location.hash.toLowerCase() === '#skinvariantsbuilder') return;
+    let dark = pad.getEffectiveDarkMode();
+    if (dark == null) {
+      // Only decide on first load; later the viewer's toggle handles it.
+      if (!initial) return;
+      dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) &&
+          !skinVariants.isWhiteModeEnabledInLocalStorage();
+      if (!dark) return;
+    }
+    // Always re-apply dark: it also reaches the editor iframes, which do not
+    // exist yet when the pre-paint script in pad.html runs.
+    if (dark) {
+      skinVariants.updateSkinVariantsClasses(
+          ['super-dark-editor', 'dark-background', 'super-dark-toolbar']);
+    } else if (skinVariants.isDarkMode()) {
+      skinVariants.updateSkinVariantsClasses(
+          ['super-light-toolbar super-light-editor light-background']);
+    }
+    $('#options-darkmode').prop('checked', skinVariants.isDarkMode());
   },
   refreshMyViewControls: () => {
     const effectiveOptions = pad.getEffectivePadOptions();
@@ -740,6 +778,11 @@ const pad = {
         break;
       case 'showAuthorColors':
         padcookie.setPref('showAuthorshipColors', value);
+        break;
+      case 'darkMode':
+        // Dark mode has always lived in localStorage (ep_darkMode), not in the
+        // prefs cookie, so the no-flash script in pad.html can read it.
+        skinVariants.setDarkModeInLocalStorage(!!value);
         break;
       default:
         padcookie.setPref(key, value);
@@ -808,6 +851,10 @@ const pad = {
     padcookie.init(); // initialize the cookies
     pad.initTime = +(new Date());
     pad.padOptions = clientVars.initialOptions;
+    // Apply a pad-wide dark mode as soon as the pad options are known, before
+    // the editor loads, so the loading screen is already in the right theme.
+    // postAceInit applies it again to reach the editor iframes.
+    if (pad.getEffectiveDarkMode() != null) pad.applyDarkMode();
 
     pad.myUserInfo = {
       userId: clientVars.userId,
@@ -868,9 +915,7 @@ const pad = {
 
       $('#editorcontainer').addClass('initialized');
 
-      if (window.location.hash.toLowerCase() !== '#skinvariantsbuilder' && window.clientVars.enableDarkMode && (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) && !skinVariants.isWhiteModeEnabledInLocalStorage()) {
-        skinVariants.updateSkinVariantsClasses(['super-dark-editor', 'dark-background', 'super-dark-toolbar']);
-      }
+      pad.applyDarkMode(true);
       if (window.clientVars.enableDarkMode) {
         $('#theme-toggle-row').prop('hidden', false);
         $('#options-darkmode').prop('checked', skinVariants.isDarkMode());
@@ -1043,6 +1088,7 @@ const pad = {
       pad.applyChatAndUsers(!!effectiveOptions.chatAndUsers);
       if (!effectiveOptions.chatAndUsers) pad.applyStickyChat(!!effectiveOptions.alwaysShowChat);
     }
+    pad.applyDarkMode();
     pad.refreshMyViewControls();
   },
   handleOptionsChange: (opts) => {

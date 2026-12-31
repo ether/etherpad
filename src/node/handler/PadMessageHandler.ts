@@ -667,7 +667,15 @@ const handlePadOptionsMessage = async (
     });
     return;
   }
-  pad.setPadSettings(message.data.payload.options);
+  const options = message.data.payload.options;
+  // darkMode is boolean-only. Drop anything else before it is stored or
+  // broadcast, so other clients never see a malformed value.
+  const view = options?.view;
+  if (view != null && typeof view === 'object' && 'darkMode' in view &&
+      typeof view.darkMode !== 'boolean') {
+    delete view.darkMode;
+  }
+  pad.setPadSettings(options);
   await pad.saveToDatabase();
   _getRoomSockets(ctx.padId).forEach((socket) => {
     socket.emit('message', message);
