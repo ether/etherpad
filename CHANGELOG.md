@@ -1,3 +1,10 @@
+# 3.6.0
+
+### Behaviour changes
+
+- **Updates — new installs apply updates automatically (#8864, #8781).** `settings.json.template` now sets `updates.tier` to `"auto"`, with `preApplyGraceMinutes` 1440 (one day), `requireSignature` `true` and the new `requireSupervisor` `true`. On a git install run by systemd (`Restart=on-failure` or `always`), pm2 or supervisord, a new signed release is applied one day after it is found; the admin can cancel it on `/admin/update`. Without a detected supervisor, and on Docker, snap and `.deb` installs, nothing runs automatically and the banner shows the update as before. Existing `settings.json` files are not changed, and a file without `updates.tier` still gets `"notify"`. To opt out, set `updates.tier` to `"notify"` or `UPDATES_TIER=notify`.
+- **Updates — new `updates.requireSupervisor` setting (#8864).** When `true`, `"auto"` and `"autonomous"` only apply an update if a process supervisor that restarts Etherpad after exit code 75 is detected at boot; otherwise `/admin/update/status` reports `no-supervisor` and a warning is logged. Default `false`, so existing setups are unchanged. Set it to `false` if your supervisor is not detected. See "Process supervisor detection" in `doc/admin/updates.md`.
+
 # 3.5.0
 
 3.5.0 fixes two security problems in logins: sessions kept the rights an account had when it logged in, even after its password was changed, its admin flag was removed or the account was deleted; and nothing limited how many failed logins a client could make. It also adds support for signed release tags in the updater and fixes a translation loop that could freeze the browser. The new `loginFailureRateLimiting` setting and the new re-login rules (see Behaviour changes) are why this is a minor release. Upgrading is strongly recommended.
