@@ -94,4 +94,35 @@ test.describe('pad-wide dark mode', () => {
     await expect(isDark(page)).not.toHaveClass(/super-dark-editor/);
     await context2.close();
   });
+
+  test('unticking pad-wide dark mode gives the theme back to each viewer',
+      async ({page, browser}) => {
+        const padId = await goToNewPad(page);
+        await showSettings(page);
+        await page.locator('label[for="padsettings-options-darkmode"]').click();
+        await page.locator('label[for="padsettings-enforcecheck"]').click();
+        await expect(page.locator('#padsettings-enforcecheck')).toBeChecked();
+        await expect(isDark(page)).toHaveClass(/super-dark-editor/);
+
+        await page.locator('label[for="padsettings-options-darkmode"]').click();
+        await expect(page.locator('#padsettings-options-darkmode')).not.toBeChecked();
+        // The creator (light OS) is back to light, and no theme was pinned
+        // for them on other pads.
+        await expect(isDark(page)).not.toHaveClass(/super-dark-editor/);
+        expect(await page.evaluate(() => localStorage.getItem('ep_darkMode'))).toBeNull();
+
+        // Unticked is not "force light": even with enforce still on, a
+        // dark-OS viewer gets dark and a light-OS viewer gets light.
+        const darkCtx = await browser.newContext({colorScheme: 'dark'});
+        const darkPage = await darkCtx.newPage();
+        await goToPad(darkPage, padId);
+        await expect(isDark(darkPage)).toHaveClass(/super-dark-editor/);
+        await darkCtx.close();
+
+        const lightCtx = await browser.newContext({colorScheme: 'light'});
+        const lightPage = await lightCtx.newPage();
+        await goToPad(lightPage, padId);
+        await expect(isDark(lightPage)).not.toHaveClass(/super-dark-editor/);
+        await lightCtx.close();
+      });
 });

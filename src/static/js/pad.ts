@@ -698,31 +698,36 @@ const pad = {
         .prop('disabled', padOptions.showChat === false);
     if ($('select').niceSelect) $('select').niceSelect('update');
   },
-  // Pad-wide dark mode (view.darkMode). Returns true/false when the pad decides
-  // this viewer's theme, or null when it does not: the pad has no dark-mode
-  // value (every pad created before this option existed), or dark mode is
-  // turned off on the server. null keeps the old behaviour, where the viewer's
-  // OS preference and their own toggle decide.
+  // Pad-wide dark mode (view.darkMode). Only a ticked box (true) does
+  // anything: it makes dark the default for viewers who have not picked a
+  // theme themselves, and with enforce on it applies to everyone. Unticked
+  // (false), never set, pad-wide settings off or dark mode off on the server
+  // all return null, which keeps the old behaviour: the viewer's OS preference
+  // and their own toggle decide.
   getEffectiveDarkMode: () => {
-    if (!window.clientVars.enableDarkMode) return null;
-    const padDark = pad.padOptions?.view?.darkMode;
-    if (typeof padDark !== 'boolean') return null;
-    if (pad.isPadSettingsEnforcedForMe()) return padDark;
-    // Not enforced: the viewer's own choice wins, the pad value is the default.
-    if (skinVariants.isDarkModeEnabledInLocalStorage()) return true;
+    const cv = window.clientVars;
+    if (!cv.enableDarkMode || !cv.enablePadWideSettings) return null;
+    if (pad.padOptions?.view?.darkMode !== true) return null;
+    if (pad.isPadSettingsEnforcedForMe()) return true;
+    // Not enforced: the viewer's own choice wins over the pad default.
     if (skinVariants.isWhiteModeEnabledInLocalStorage()) return false;
-    return padDark;
+    return true;
   },
+  _padDarkModeApplied: false,
   applyDarkMode: (initial = false) => {
     if (!window.clientVars.enableDarkMode) return;
     if (window.location.hash.toLowerCase() === '#skinvariantsbuilder') return;
     let dark = pad.getEffectiveDarkMode();
     if (dark == null) {
-      // Only decide on first load; later the viewer's toggle handles it.
-      if (!initial) return;
+      // The theme is the viewer's own business, as before this option. Decide
+      // it on first load, or when a pad-wide dark mode has just been removed;
+      // otherwise leave it to the viewer's toggle.
+      if (!initial && !pad._padDarkModeApplied) return;
+      pad._padDarkModeApplied = false;
       dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) &&
           !skinVariants.isWhiteModeEnabledInLocalStorage();
-      if (!dark) return;
+    } else {
+      pad._padDarkModeApplied = true;
     }
     // Always re-apply dark: it also reaches the editor iframes, which do not
     // exist yet when the pre-paint script in pad.html runs.
@@ -780,9 +785,12 @@ const pad = {
         padcookie.setPref('showAuthorshipColors', value);
         break;
       case 'darkMode':
-        // Dark mode has always lived in localStorage (ep_darkMode), not in the
-        // prefs cookie, so the no-flash script in pad.html can read it.
-        skinVariants.setDarkModeInLocalStorage(!!value);
+        // Called when the creator changes the pad-wide value. Their own choice
+        // (ep_darkMode in localStorage, read by the no-flash script in
+        // pad.html) is cleared rather than set, so their view follows the pad
+        // value when ticked and goes back to their OS preference when
+        // unticked, without pinning a theme on every other pad.
+        localStorage.removeItem('ep_darkMode');
         break;
       default:
         padcookie.setPref(key, value);
