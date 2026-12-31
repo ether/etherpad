@@ -1,6 +1,6 @@
 {
   "devDependencies": {
-    "oxc-minify": "^0.164.0",
+    "oxc-minify": "^0.165.1",
     "vitepress": "^2.0.0-alpha.21"
   },
   "scripts": {
