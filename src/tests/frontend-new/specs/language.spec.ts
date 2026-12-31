@@ -53,6 +53,17 @@ test.describe('Language select and change', function () {
     await page.locator('.buttonicon-bold').evaluate((el) => el.parentElement!.title !== 'Fett (Strg-B)');
   });
 
+  test('loads Saraiki and applies its writing direction', async ({page}) => {
+    await showSettings(page)
+    const dropdown = langDropdown(page)
+    await dropdown.click()
+    await page.locator('.nice-select.open [data-value="skr-arab"]').click()
+    await expect(dropdown.locator('.current')).toHaveText('سرائیکی')
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+    await expect(page.locator('.buttonicon-bold').locator('..'))
+        .toHaveAttribute('title', 'بولڈ(Ctrl+B)')
+  })
+
   test('changes direction when picking an rtl lang', async function ({page}) {
 
     await showSettings(page)
