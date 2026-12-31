@@ -1617,10 +1617,11 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
           timeDelta: currentTime - time,
         },
       };
-      // Every socket is in a room named after its own id. Pad rooms are prefixed (see padRoom), but
-      // a plugin may still put sockets in other rooms of this namespace, so a socket-id room is only
-      // used for the broadcast if that socket is its sole member. `local` keeps a multi-node adapter from forwarding the
-      // broadcast to other nodes, where the same room name could hold other sockets.
+      // Every socket is in a room named after its own id. Pad rooms are prefixed (see padRoom),
+      // but a plugin may still put sockets in other rooms of this namespace, so a socket-id room
+      // is only used for the broadcast if that socket is its sole member. `local` keeps a
+      // multi-node adapter from forwarding the broadcast to other nodes, where the same room name
+      // could hold other sockets.
       const ids = batchRecipients.map(({socket}) => socket.id);
       const rooms = socketio.sockets.adapter.rooms;
       const broadcast = ids.length > 1 && ids.every((id: string) => {

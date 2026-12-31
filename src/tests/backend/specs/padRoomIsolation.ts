@@ -19,7 +19,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe(__filename, function () {
   this.timeout(30000);
-  const ownPadId = `padRoomIsolation_${common.randomString()}`;
+  let ownPadId: string;
   let victim: any;
   let other: any;
   let otherPadId: string;
@@ -29,6 +29,7 @@ describe(__filename, function () {
   });
 
   beforeEach(async function () {
+    ownPadId = `padRoomIsolation_${common.randomString()}`;
     victim = await common.connect();
     await common.handshake(victim, ownPadId);
     otherPadId = victim.id;
@@ -64,6 +65,27 @@ describe(__filename, function () {
     // The joining socket is not told about users of the other room either.
     assert.deepEqual(otherMsgs.msgs.map((m) => m.type === 'CLIENT_VARS' ? m.type : m.data?.type),
         ['CLIENT_VARS', 'CHAT_MESSAGE']);
+  });
+
+  it('name updates and saved revisions on another pad do not reach the socket', async function () {
+    await common.handshake(other, otherPadId);
+    const {msgs, stop} = collectMessages(victim);
+    const otherMsgs = collectMessages(other);
+    other.emit('message', {
+      type: 'COLLABROOM',
+      component: 'pad',
+      data: {type: 'USERINFO_UPDATE', userInfo: {name: 'someone', colorId: '#00ff00'}},
+    });
+    other.emit('message', {type: 'COLLABROOM', component: 'pad', data: {type: 'SAVE_REVISION'}});
+    // The sender gets NEW_SAVEDREV itself, which shows both messages were handled.
+    for (let i = 0; i < 50 && !otherMsgs.msgs.some((m) => m.data?.type === 'NEW_SAVEDREV'); i++) {
+      await sleep(100);
+    }
+    await sleep(300);
+    stop();
+    otherMsgs.stop();
+    assert(otherMsgs.msgs.some((m) => m.data?.type === 'NEW_SAVEDREV'));
+    assert.deepEqual(msgs, []);
   });
 
   it('server-side pad broadcasts do not reach the socket', async function () {

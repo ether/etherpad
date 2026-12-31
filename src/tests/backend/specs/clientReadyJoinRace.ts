@@ -115,8 +115,8 @@ describe(__filename, function () {
     assert.equal(session.rev, target.pad.getHeadRevisionNumber());
     assert.equal(session.time, await target.pad.getRevisionDate(session.rev));
     const rooms = servers.get(client.socket.id).rooms;
-    assert(rooms.has(target.id), 'socket must join the current pad');
-    for (const id of excluded) assert(!rooms.has(id), `socket must leave ${id}`);
+    assert(rooms.has(handler.padRoom(target.id)), 'socket must join the current pad');
+    for (const id of excluded) assert(!rooms.has(handler.padRoom(id)), `socket must leave ${id}`);
   };
 
   for (const hook of ['handleMessageSecurity', 'clientReady', 'clientVars']) {
