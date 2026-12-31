@@ -101,6 +101,13 @@ export const applyMonospaceToCode = (html: string): string =>
       return styled;
     });
 
+// html-to-docx reads the first number of a list from `data-start` and ignores
+// `start`, so a list that continues after a bullet would begin at 1 again.
+// Run after sanitizeExportHtml, which writes every attribute as name="value".
+const OL_START_RE = /(<ol\b[^>]*\s)start="(\d+)"/gi;
+export const keepListStart = (html: string): string =>
+    html.replace(OL_START_RE, '$1data-start="$2"');
+
 // Drop block elements whose only content is whitespace. Etherpad plugins
 // like ep_headings2 emit a heading-styled blank-line block (e.g.
 // `<h1 style='text-align:right'></h1>`) after every styled line, which
