@@ -40,7 +40,8 @@ const getAllLocales = () => {
   };
 
   // add core supported languages first
-  extractLangs(path.join(settings.root, 'src/locales'));
+  const coreLocalesDir = path.resolve(settings.root, 'src/locales');
+  extractLangs(coreLocalesDir);
 
   // add plugins languages (if any)
   for (const {package: {path: pluginPath}} of Object.values<I18nPluginDefs>(pluginDefs.plugins)) {
@@ -61,6 +62,11 @@ const getAllLocales = () => {
       } catch (err) {
         console.error(`failed to read JSON file ${file}: ${err}`);
         throw err;
+      }
+      // Use only the shipped tooltip as a fallback. Plugins and admins can override
+      // the two strings independently, even when the core heading is missing.
+      if (path.dirname(file) === coreLocalesDir && fileContents['pad.toolbar.settings.title']) {
+        fileContents['pad.settings.title'] ??= fileContents['pad.toolbar.settings.title'];
       }
       _.extend(locales[langcode], fileContents);
     });

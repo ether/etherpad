@@ -33,16 +33,22 @@ test.describe('Language select and change', function () {
     await page.locator('.buttonicon-bold').evaluate((el) => el.parentElement!.title === 'Fett (Strg-B)');
   });
 
-  test('uses the gear translation for the visible settings heading', async ({page}) => {
+  test('keeps a distinct settings heading and accessible name across language changes', async ({page}) => {
     await showSettings(page)
-    await langDropdown(page).click()
-    await page.locator('.nice-select.open [data-value="es"]').click()
     const heading = page.locator('#settings-title')
-    await expect(heading).toHaveText('Configuración')
-    await expect(heading).not.toHaveAttribute('title')
-    await expect(page.getByRole('dialog', {name: 'Configuración'})).toBeVisible()
-    await expect(page.locator('button[data-l10n-id="pad.toolbar.settings.title"]'))
-        .toHaveAttribute('title', 'Configuración')
+    const gear = page.locator('button[data-l10n-id="pad.toolbar.settings.title"]')
+    for (const [code, title, tooltip] of [
+      ['ps', 'اوڼنې', 'تنځیمات'],
+      ['es', 'Configuración', 'Configuración'],
+    ]) {
+      await langDropdown(page).click()
+      await langDropdown(page).locator(`[data-value="${code}"]`).click()
+      await expect(heading).toHaveText(title)
+      await expect(heading).not.toHaveAttribute('title')
+      await expect(heading).toHaveAttribute('aria-label', title)
+      await expect(page.getByRole('dialog', {name: title})).toBeVisible()
+      await expect(gear).toHaveAttribute('title', tooltip)
+    }
   })
 
   test('makes text English', async function ({page}) {
