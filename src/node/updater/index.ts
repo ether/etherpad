@@ -23,6 +23,7 @@ import {createDrainer} from './SessionDrainer';
 import {appendLine} from './updateLog';
 import {isValidTag} from './refSafety';
 import {InstallMethod, UpdateState} from './types';
+import {detectSupervisor, realSupervisorDeps} from './SupervisorDetector';
 
 const logger = log4js.getLogger('updater');
 
@@ -35,6 +36,9 @@ let pendingVerification: CheckResult | null = null;
 // the rollback ends by exiting the process.
 let bootRollbackInFlight = false;
 let scheduler: SchedulerRunner | null = null;
+// Set once at boot by expressCreateServer. False until then, so nothing
+// automatic runs before detection when updates.requireSupervisor is on.
+let supervised = false;
 
 export const stateFilePath = () => path.join(settings.root, 'var', 'update-state.json');
 
@@ -85,6 +89,12 @@ export const resolveStalePendingVerification = async (): Promise<UpdateState> =>
 };
 
 export const getDetectedInstallMethod = () => detectedMethod;
+
+/** Supervisor inputs for evaluatePolicy (updates.requireSupervisor + boot detection). */
+export const supervisorPolicyInput = () => ({
+  requireSupervisor: settings.updates.requireSupervisor === true,
+  supervised,
+});
 
 /**
  * Cached nodemailer transport. Built on first use when `settings.mail.host` is
@@ -198,6 +208,7 @@ const performCheck = async (): Promise<void> => {
         current,
         latest: state.latest.version,
         maintenanceWindow: settings.updates.maintenanceWindow,
+        ...supervisorPolicyInput(),
       });
       if (policy.canNotify) {
         const decision = decideEmails({
@@ -230,6 +241,7 @@ const performCheck = async (): Promise<void> => {
         latest: state.latest.version,
         executionStatus: state.execution.status,
         maintenanceWindow: settings.updates.maintenanceWindow,
+        ...supervisorPolicyInput(),
       });
       const decision = decideSchedule({
         state, now, policy,
@@ -534,6 +546,7 @@ const schedulerTriggerApply = async (targetTag: string): Promise<void> => {
           latest: state.latest.version,
           executionStatus: state.execution.status,
           maintenanceWindow: settings.updates.maintenanceWindow,
+          ...supervisorPolicyInput(),
         })
       : {canNotify: false, canManual: false, canAuto: false, canAutonomous: false, reason: 'no-latest'};
     const window = policy.canAutonomous ? parseWindow(settings.updates.maintenanceWindow) : null;
@@ -585,6 +598,23 @@ export const expressCreateServer = async (): Promise<void> => {
     rootDir: settings.root,
   });
   logger.info(`updater: install method = ${detectedMethod}, tier = ${settings.updates.tier}`);
+
+  // The write tiers restart Etherpad by exiting with code 75. With
+  // updates.requireSupervisor on, the automatic tiers wait until a
+  // supervisor that restarts on that exit code is found.
+  if (settings.updates.requireSupervisor === true &&
+      (settings.updates.tier === 'auto' || settings.updates.tier === 'autonomous')) {
+    const found = await detectSupervisor(realSupervisorDeps());
+    supervised = found.kind != null;
+    if (supervised) {
+      logger.info(`updater: process supervisor: ${found.detail}`);
+    } else {
+      logger.warn(`updater: automatic updates are paused: ${found.detail}. ` +
+        'Etherpad applies an update by exiting with code 75 and needs a supervisor to start ' +
+        'it again. Run it under one, or set updates.requireSupervisor to false if yours is ' +
+        'not detected. See doc/admin/updates.md.');
+    }
+  }
 
   // Tier 2: if the previous boot left the state in pending-verification, arm
   // the health-check timer (or force rollback when bootCount has climbed past
