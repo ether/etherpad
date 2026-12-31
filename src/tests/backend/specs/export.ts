@@ -1215,6 +1215,12 @@ hello<br>world
       }
     });
 
+    it('keeps <br> after a list, where it is a blank line', function () {
+      for (const html of ['<ul><li>x</li></ul><br>y<br>', '<ol><li>x</li></ol><br><br>y<br>']) {
+        assert.strictEqual(collapseRedundantBrAfterBlocks(html), html);
+      }
+    });
+
     it('keeps a standalone <br> between text', function () {
       const html = 'Hello<br>World';
       assert.strictEqual(collapseRedundantBrAfterBlocks(html), html);

@@ -418,6 +418,19 @@ describe(__filename, function () {
           `html body drift\nA:${JSON.stringify(bodyOf(a))}\nC:${JSON.stringify(bodyOf(c))}`);
     });
 
+    it('html export -> import keeps the blank lines after a list', async function () {
+      const src = 'testBlankLineAfterListSrc';
+      const dst = 'testBlankLineAfterListDst';
+      await seedPad(src, '');
+      await require('../../../node/utils/ImportHtml').setPadHTML(await padManager.getPad(src),
+          '<ul class="bullet"><li>one</li></ul><br>text<br>' +
+          '<ol class="number"><li>two</li></ol><br><br>end');
+      const srcText = (await padManager.getPad(src)).text().trimEnd();
+      assert.strictEqual(srcText, '*one\n\ntext\n*two\n\n\nend');
+      await importToPad(dst, await exportPad(src, 'html'), 'html');
+      assert.strictEqual((await padManager.getPad(dst)).text().trimEnd(), srcText);
+    });
+
     it('a==c round-trip: docx export -> import -> export (line text)',
         async function () {
       const src = 'test7538RtDocxSrc';
