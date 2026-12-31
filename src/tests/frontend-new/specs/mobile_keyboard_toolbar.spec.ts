@@ -791,7 +791,9 @@ test('a hidden bottom bar reserves no space', async ({page}) => {
 // is not only raised for the pad. Tapping the chat box raises it too, and the
 // last edit is then off screen — scrolling for it would drag the user away from
 // what they are typing into the chat.
-test('opening the keyboard for the chat box leaves the pad where it is', async ({page}) => {
+test('opening the keyboard for the chat box leaves the pad where it is', {
+  tag: '@feature:chat',
+}, async ({page}) => {
   await fillPad(page);
   // The caret is on the last line, far below the top of the pad: a reveal that
   // ran anyway would scroll the whole way down to it.
