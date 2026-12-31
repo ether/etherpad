@@ -160,7 +160,9 @@ test('the bottom bar comes back when the keyboard closes', async ({page}) => {
 // chat from the pad goes through a tap on the chat icon, which must not bring
 // the bar back by itself: the icon sits on the editor's box and would move
 // with the bar in the middle of the tap, which then misses it.
-test('the bottom bar comes back when focus moves to the chat box', async ({page}) => {
+test('the bottom bar comes back when focus moves to the chat box', {
+  tag: '@feature:chat',
+}, async ({page}) => {
   await setKeyboardHeight(page, KEYBOARD_HEIGHT);
   await expect(bottomBar(page)).toBeHidden();
 
