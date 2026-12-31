@@ -30,7 +30,10 @@ const historyFrame = async (page: Page): Promise<Frame> => {
 };
 
 test.describe('translations are rendered as text', function () {
-  test.use({locale: 'en-US'});
+  // These tests rewrite /locales.json with page.route, which does not see
+  // requests a service worker answers (a plugin such as ep_offline_edit
+  // registers one), so keep service workers out of the way.
+  test.use({locale: 'en-US', serviceWorkers: 'block'});
 
   test.beforeEach(async ({context}) => {
     await context.clearCookies();
