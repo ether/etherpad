@@ -1,7 +1,7 @@
 import {ArgsExpressType} from "../types/ArgsExpressType";
 import Provider, {Account, Configuration} from 'oidc-provider';
 import {generateKeyPair, exportJWK, CryptoKey} from 'jose'
-import MemoryAdapter from "./OIDCAdapter";
+import MemoryAdapter, {createAdapter as createOidcAdapter} from "./OIDCAdapter";
 import path from "path";
 import settings from '../utils/Settings';
 import express from 'express';
@@ -77,6 +77,49 @@ const configuration: Configuration = {
 };
 
 
+// Provider endpoints (relative to /oidc) that never authenticate a client: the authorization
+// endpoint, userinfo (a 401 there is a bad bearer token, not a client secret), logout and dynamic
+// registration. They are neither counted nor refused, so a used-up counter does not block logins
+// and logouts. Every other POST endpoint is counted, so an endpoint enabled later is covered.
+const NO_CLIENT_AUTHENTICATION = [/^\/auth(\/|$)/i, /^\/me\/?$/i, /^\/session(\/|$)/i, /^\/reg(\/|$)/i];
+
+const authenticatesClient = (path: unknown): boolean =>
+    typeof path !== 'string' || !NO_CLIENT_AUTHENTICATION.some((re) => re.test(path));
+
+/**
+ * Express middleware in front of the provider's endpoints. Each POST takes a point from the
+ * client IP's counter before oidc-provider checks the client's credentials; a response other than
+ * 401 (the status oidc-provider uses for a failed client authentication) gives the point back, so
+ * only failures count. Once the counter is used up, requests are refused with 429 and a
+ * Retry-After header without being passed to the provider. A request holds its point until it is
+ * answered, so many slow requests in flight from one IP count against the limit too.
+ */
+export const limitFailedClientAuthentication = async (req: any, res: any, next: Function) => {
+    if (req.method !== 'POST' || !authenticatesClient(req.path)) return next();
+    let retryAfter = 0;
+    try {
+        retryAfter = await loginFailureLimiter.attempt(req.ip, null, 'oidcclient');
+    } catch (err) {
+        return next(err);
+    }
+    if (retryAfter > 0) {
+        res.statusCode = 429;
+        res.setHeader('Retry-After', String(retryAfter));
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify({
+            error: 'too_many_requests',
+            error_description: 'Too many failed client authentication attempts',
+        }));
+        return;
+    }
+    res.once('finish', () => {
+        if (res.statusCode === 401) return;
+        loginFailureLimiter.recordSuccess(req.ip, null, 'oidcclient').catch(() => {});
+    });
+    return next();
+};
+
 export let publicKeyExported: CryptoKey|null
 export let privateKeyExported: CryptoKey|null
 
@@ -120,6 +163,13 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
 
     const oidc = new Provider(settings.sso.issuer, {
         ...configuration,
+        // Settings (and with them settings.users) are only reloaded by a restart. A login session,
+        // grant or token stored by the previous provider was issued for the accounts as they were
+        // then: a changed password, a removed account or a lowered is_admin must not let it go on
+        // issuing tokens, so every build starts from empty storage of its own, as a full process
+        // restart does. The signing key above is new too, so tokens the previous provider issued
+        // are not accepted any more either.
+        adapter: createOidcAdapter(),
         cookies: {
             // Secret, deployment-stable signing keys — never a committed literal.
             // See resolveOidcCookieKeys().
@@ -350,6 +400,10 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
     oidc.on('revocation.error', (ctx, error) => {
         console.log('revocation.error', error);
     })
+    // oidc-provider checks client secrets (token, introspection and revocation endpoints) with no
+    // limit of its own, so failed client authentications are counted per client IP like failed
+    // logins. Only POST requests carry client credentials.
+    args.app.use('/oidc', limitFailedClientAuthentication);
     args.app.use("/oidc", oidc.callback());
     //cb();
 }

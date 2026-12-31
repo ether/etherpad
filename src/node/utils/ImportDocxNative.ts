@@ -721,6 +721,8 @@ export const convertDocxBuffer = async (buffer: Buffer,
       // the document by mammoth itself; leaving it out keeps the conversion to
       // the styles Etherpad knows.
       includeEmbeddedStyleMap: false,
+      // mammoth drops underlining unless it is mapped to an element.
+      styleMap: ['u => u'],
       transformDocument: (parsed: any) => {
         inspectParsedDocument(parsed);
         return parsed;

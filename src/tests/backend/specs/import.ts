@@ -42,6 +42,15 @@ describe(__filename, function () {
       assert.match(html, /two/);
     });
 
+    it('keeps underlined text', async function () {
+      try { require.resolve('html-to-docx'); }
+      catch { this.skip(); return; }
+      const docx: Buffer = await require('html-to-docx')(
+          '<p>plain <u>under</u> <strong>bold <u>both</u></strong></p>');
+      assert.strictEqual(await docxBufferToHtml(docx),
+          '<p>plain <u>under</u> <strong>bold <u>both</u></strong></p>');
+    });
+
     it('emits no remote image URLs', async function () {
       const buf = await fs.readFile(
           path.join(__dirname, 'fixtures', 'sample.docx'));

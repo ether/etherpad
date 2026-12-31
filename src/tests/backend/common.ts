@@ -226,9 +226,9 @@ export const connect = async (res:any = null) => {
   }
   const socket = io(`${baseUrl}/`, {
     forceNew: true, // Different tests will have different query parameters.
-    // socketio.js-client on node.js doesn't support cookies (see https://git.io/JU8u9), so the
-    // express_sid cookie must be passed as a query parameter.
-    query: {cookie: reqCookieHdr, padId},
+    query: {padId},
+    // The server only reads cookies from the Cookie header.
+    extraHeaders: reqCookieHdr ? {cookie: reqCookieHdr} : {},
   });
   try {
     // Connect is a known slow path on loaded CI runners — give it a longer budget than the

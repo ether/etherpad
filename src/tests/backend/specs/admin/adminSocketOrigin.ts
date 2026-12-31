@@ -48,14 +48,13 @@ type SocketOpts = {
 
 const openAdminSocket = (
     ns: string, cookie: string, transport: string, opts: SocketOpts = {}): Promise<Outcome> => {
-  const extraHeaders: Record<string, string> = {};
+  const extraHeaders: Record<string, string> = {cookie};
   if (opts.origin != null) extraHeaders.Origin = opts.origin;
   if (opts.secFetchSite != null) extraHeaders['Sec-Fetch-Site'] = opts.secFetchSite;
   const socket = io(`${common.baseUrl}${ns}`, {
     forceNew: true,
     reconnection: false,
     transports: [transport],
-    query: {cookie},
     extraHeaders,
     auth: opts.token == null ? {} : {adminSocketToken: opts.token},
   });

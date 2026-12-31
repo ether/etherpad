@@ -39,14 +39,14 @@ type Opts = {
 type Outcome = {event: 'connect', socket: any} | {event: 'connect_error', message: string};
 
 const open = (cookie: string, opts: Opts = {}): Promise<Outcome> => {
-  const extraHeaders: Record<string, string> = {};
+  const extraHeaders: Record<string, string> = {cookie};
   if (opts.origin != null) extraHeaders.Origin = opts.origin;
   if (opts.secFetchSite != null) extraHeaders['Sec-Fetch-Site'] = opts.secFetchSite;
   const socket = io(`${common.baseUrl}/`, {
     forceNew: true,
     reconnection: false,
     transports: [opts.transport || 'polling'],
-    query: {cookie, padId},
+    query: {padId},
     extraHeaders,
     auth: opts.token == null ? {} : {padSocketToken: opts.token},
   });
@@ -325,8 +325,8 @@ describe(__filename, function () {
           settings.trustProxy = true;
           const s = io(`${common.baseUrl}/`, {
             forceNew: true, reconnection: false, transports: [transport],
-            query: {cookie, padId},
-            extraHeaders: {'Origin': 'https://pad.example.com',
+            query: {padId},
+            extraHeaders: {cookie, 'Origin': 'https://pad.example.com',
               'X-Forwarded-Host': 'pad.example.com'},
           });
           sockets.push(s);

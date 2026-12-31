@@ -18,6 +18,7 @@ import log4js from 'log4js';
 import {MapArrayType} from "../../types/MapType";
 import settings from "../../utils/Settings";
 import {revalidateSessionUser} from '../../utils/sessionUser';
+const SessionStore = require('../../db/SessionStore');
 
 const pluginDefs = require('../../../static/js/pluginfw/plugin_defs');
 const logger = log4js.getLogger('adminPlugins');
@@ -27,6 +28,8 @@ const logger = log4js.getLogger('adminPlugins');
 // still an admin (see hooks/express/adminsettings.ts for the same helper).
 const stillAdmin = (socket: any): boolean => {
   const session = socket.conn?.request?.session;
+  // A logout that ran while this socket's handshake was loading the session.
+  if (SessionStore.isRevoked(socket.conn?.request?.sessionID)) return false;
   if (!revalidateSessionUser(session)) return false;
   return !!session?.user?.is_admin;
 };
