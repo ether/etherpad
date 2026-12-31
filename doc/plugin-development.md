@@ -300,6 +300,133 @@ operations in `templates/`, in files of type ".ejs", since Etherpad uses EJS for
 HTML templating. See the following link for more information about EJS:
 <https://github.com/visionmedia/ejs>.
 
+## Reading your plugin's settings
+
+Administrators configure a plugin with a top-level block named after it in
+`settings.json`, or from `/admin/settings`:
+
+```json
+"ep_example": {
+  "checkFrequency": 60000,
+  "server": {"host": "127.0.0.1"}
+}
+```
+
+On the server, read the block from the settings module, and give every value
+a default so the plugin also works when the block is missing:
+
+```javascript
+const settings = require('ep_etherpad-lite/node/utils/Settings');
+
+const pluginSettings = () => settings.ep_example || {};
+const checkFrequency = () => pluginSettings().checkFrequency || 60000;
+```
+
+Read the settings when you need them, as above, rather than once when the
+module loads: an administrator can change `settings.json` and restart
+Etherpad from the admin page without the module being loaded again.
+Environment variables of the form `EP__ep_example__checkFrequency=30000`
+override the same values (see the comments at the top of
+`settings.json.template`).
+
+To pass a value to the browser, return it from the server-side
+[`clientVars`](./api/hooks_server-side.md#clientvars) hook. It is then
+available as `clientVars.<name>` in client-side code:
+
+```javascript
+// index.js (server), registered as "clientVars" under "hooks" in ep.json
+exports.clientVars = async (hookName, context) => ({
+  ep_example: {checkFrequency: checkFrequency()},
+});
+
+// static/js/index.js (client), registered as "postAceInit" under "client_hooks"
+exports.postAceInit = (hookName, context) => {
+  console.log(clientVars.ep_example.checkFrequency);
+};
+```
+
+Only send what the browser needs: everything in `clientVars` can be read by
+anyone who can open a pad, so never put API keys or passwords there.
+
+## Adding a popup
+
+Etherpad's own dialogs (settings, import/export, embed and so on) are `div`s
+with the class `popup`. Use the same markup so your dialog looks and behaves
+like theirs, and add it to the `editorContainerBox` template block with the
+`eejsBlock_editorContainerBox` server hook:
+
+```html
+<div id="ep_example-popup" class="popup" role="dialog" aria-labelledby="ep_example-title">
+  <div class="popup-content">
+    <h1 id="ep_example-title" data-l10n-id="ep_example.title"></h1>
+    <!-- your content -->
+    <button class="btn btn-primary" data-l10n-id="ep_example.save"></button>
+    <button class="btn btn-default" data-l10n-id="ep_example.cancel"></button>
+  </div>
+</div>
+```
+
+To open the popup from a toolbar button, add a button for a command, either
+with the `eejsBlock_editbarMenuLeft` hook and markup like
+`<li data-type="button" data-key="ep_example">…</li>`, or with the
+[toolbar controller](./api/toolbar.md). Then tie the command to the popup in
+the `postToolbarInit` client hook:
+
+```javascript
+exports.postToolbarInit = (hookName, context) => {
+  context.toolbar.registerDropdownCommand('ep_example', 'ep_example-popup');
+};
+```
+
+The editbar then opens and closes the popup like the built-in ones, and closes
+it on `Escape`. From other code, `toggleDropDown('ep_example-popup')` on the
+same toolbar object opens it, and `toggleDropDown('none')` closes all popups
+(see [Editbar](./api/editbar.md)). Use `btn-primary` for the main action of a
+dialog, such as saving, and `btn-default` for secondary ones such as cancel.
+
+A few rules keep plugins consistent with each other and with the skins:
+
+* Don't set `font-family`, `font-size` or the text colour; inherit them. For
+  bigger text, use headings.
+* Prefer flexbox to absolute positioning.
+* Don't add your own styles to Etherpad's elements, such as
+  `#editorcontainerbox` or the editor `iframe`; prefix your classes and IDs
+  with your plugin's name instead.
+* Use the [localization](./localization.md) system for every string.
+
+## Showing notifications
+
+Etherpad shows short notifications ("gritters") in a corner of the pad, for
+example when a revision is saved. Client-side plugin code can show its own
+with `$.gritter.add()`:
+
+```javascript
+const id = $.gritter.add({
+  title: window.html10n.get('ep_example.saved.title'),
+  text: window.html10n.get('ep_example.saved.text'),
+  sticky: false, // true keeps it open until the user closes it
+  time: 5000,    // milliseconds before it fades out (default 3000)
+  position: 'bottom', // 'top' (default) or 'bottom'
+  class_name: 'ep_example-notice',
+});
+```
+
+`text` is required. `title` and `text` can be strings, which are shown as
+plain text, or DOM or jQuery elements. The optional callbacks `before_open`,
+`after_open`, `before_close` and `after_close` run at those moments;
+returning `false` from `before_open` cancels the notification.
+
+`add()` returns a number. To close that notification from code, pass it with
+the `gritter-item-` prefix, or close all of them:
+
+```javascript
+$.gritter.remove(`gritter-item-${id}`);
+$.gritter.removeAll();
+```
+
+Users can close a notification with its close button, or all of them with
+`Escape` while the editor has focus.
+
 ## Plugin-namespaced pad-wide options
 
 Plugins can ride the existing `padoptions` COLLABROOM rail to store

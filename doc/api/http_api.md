@@ -16,6 +16,24 @@ Client libraries can be generated from the [OpenAPI definitions](#openapi) below
 
 OpenAPI (formerly swagger) definitions are exposed under `/api/openapi.json` (latest) and `/api/{version}/openapi.json`. You can use official tools like [Swagger Editor](https://editor.swagger.io/) to view and explore them.
 
+### Client libraries and integrations
+
+The API is plain HTTP, so any HTTP client works, and you can generate a client in most languages from the OpenAPI definitions. These libraries and integrations were still maintained when this list was last checked (December 2026). A library that authenticates with an API key, such as PyEtherpadLite, needs `authenticationMethod` set to `apikey` in `settings.json` (see [Authentication](#authentication)).
+
+Libraries:
+
+* Python: [PyEtherpadLite](https://github.com/Alienmaster/PyEtherpadLite) (`pip install pyetherpadlite`).
+* Rust: [opentalk-etherpad-client](https://crates.io/crates/opentalk-etherpad-client), written for OpenTalk; it covers the calls OpenTalk needs, not the whole API.
+* Node.js, real time: [etherpad-cli-client](https://github.com/ether/etherpad-cli-client) does not use the HTTP API. It connects to a pad the way a browser does, to read changes as they happen or to add text, from Node.js code or the command line. It only works while `loadTest` is enabled, which turns off authentication for the whole instance, so use it on test instances only (see [Load testing](../deployment.md#load-testing)).
+
+Applications that embed Etherpad:
+
+* Nextcloud: [Etherpad integration for Nextcloud](https://github.com/ether/etherpad-integration-for-nextcloud) and [Ownpad](https://github.com/otetard/ownpad).
+* MediaWiki: [Extension:EtherpadLite](https://www.mediawiki.org/wiki/Extension:EtherpadLite).
+* Moodle: [mod_etherpadlite](https://github.com/moodlehu/moodle-mod_etherpadlite).
+
+If you maintain another library or integration, open a pull request that adds it here.
+
 ## Examples
 
 ### Example 1
