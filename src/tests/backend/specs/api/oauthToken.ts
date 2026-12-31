@@ -7,19 +7,33 @@
 
 import {strict as assert} from 'assert';
 import settings from '../../../../node/utils/Settings';
-import {expressCreateServer} from '../../../../node/security/OAuth2Provider';
+import {
+  expressCreateServer,
+  privateKeyExported,
+  publicKeyExported,
+  restoreKeyPairForTests,
+} from '../../../../node/security/OAuth2Provider';
+import * as loginFailureLimiter from '../../../../node/security/loginFailureLimiter';
 
 const common = require('../../common');
 const express = require('express');
 const supertest = require('supertest');
 
 describe(__filename, function () {
-  const backup = {authenticationMethod: settings.authenticationMethod, clients: settings.sso.clients};
+  let backup: any;
+  let keys: any;
   let api: any;
   let oidc: any;
 
   before(async function () {
     api = await common.init();
+    // Taken here and not at load time: other specs change these settings when they are loaded.
+    backup = {
+      authenticationMethod: settings.authenticationMethod,
+      clients: settings.sso.clients,
+    };
+    // Building a provider replaces the signing keys the API checks tokens against.
+    keys = {publicKey: publicKeyExported, privateKey: privateKeyExported};
     settings.authenticationMethod = 'sso';
     settings.sso.clients = [{
       client_id: 'service',
@@ -27,6 +41,12 @@ describe(__filename, function () {
       grant_types: ['client_credentials'],
       response_types: [],
       redirect_uris: [],
+    }, {
+      client_id: 'browser-app',
+      client_secret: 'browser-app-secret',
+      grant_types: ['authorization_code'],
+      response_types: ['code'],
+      redirect_uris: ['http://localhost/callback'],
     }] as any;
     // The clients are read when the provider is created, so the test needs its own.
     const app = express();
@@ -37,6 +57,8 @@ describe(__filename, function () {
   after(function () {
     settings.authenticationMethod = backup.authenticationMethod;
     settings.sso.clients = backup.clients;
+    restoreKeyPairForTests(keys);
+    loginFailureLimiter.reset();
   });
 
   for (const params of [{}, {scope: 'openid'}]) {
@@ -53,4 +75,26 @@ describe(__filename, function () {
           .expect(200);
     });
   }
+
+  it('a client without the client_credentials grant gets no token', async function () {
+    const res = await oidc.post('/oidc/token').type('form').send({
+      grant_type: 'client_credentials',
+      client_id: 'browser-app',
+      client_secret: 'browser-app-secret',
+    });
+    assert.ok(res.status >= 400 && res.status < 500, `${res.status} ${res.text}`);
+    assert.equal(res.body.error, 'unauthorized_client', res.text);
+    assert.equal(res.body.access_token, undefined);
+  });
+
+  it('a wrong client secret gets no token', async function () {
+    const res = await oidc.post('/oidc/token').type('form').send({
+      grant_type: 'client_credentials',
+      client_id: 'service',
+      client_secret: 'wrong-secret',
+    });
+    assert.equal(res.status, 401, res.text);
+    assert.equal(res.body.error, 'invalid_client', res.text);
+    assert.equal(res.body.access_token, undefined);
+  });
 });
