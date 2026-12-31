@@ -7,7 +7,7 @@ We rely on https://translatewiki.net to handle the translation process for us, s
 
 1. Sign up at https://translatewiki.net
 2. Visit our https://translatewiki.net/wiki/Translating:Etherpad_lite[TWN project page]
-3. Click on `Translate Etherpad lite interface`
+3. Pick what you want to translate: the core interface, or one of the plugins
 4. Choose a target language, you'd like to translate our interface to, and hit `Fetch`
 5. Start translating!
 
