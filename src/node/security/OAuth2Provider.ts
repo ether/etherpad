@@ -198,7 +198,11 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
             clientCredentials: {enabled: true},
             devInteractions: {enabled: false},
           resourceIndicators: {enabled: true,   defaultResource(ctx) {
-                  return ctx.origin;
+                  // A service needs a token for the API. The token of a person who logs in to an
+                  // application must have no resource, or /oidc/me does not accept it.
+                  if (ctx.oidc.params?.grant_type !== 'client_credentials') return undefined as any;
+                  // Not ctx.origin: since Koa 3 that is the Origin header, which is usually missing.
+                  return ctx.URL.origin;
               },
               getResourceServerInfo(ctx, resourceIndicator, client) {
                   return {
