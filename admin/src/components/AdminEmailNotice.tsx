@@ -33,11 +33,13 @@ export const ADMIN_EMAIL_DOCS_URL =
 export const AdminEmailNotice = () => {
   const adminEmailConfigured = useStore((s) => s.adminEmailConfigured);
   const mailConfigured = useStore((s) => s.mailConfigured);
+  const updatesTier = useStore((s) => s.updatesTier);
   const {t} = useTranslation();
   const [dismissedVariant, setDismissedVariant] =
     useState<AdminEmailNoticeVariant | null>(null);
 
-  const variant = adminEmailNoticeVariant(adminEmailConfigured, mailConfigured);
+  const variant =
+    adminEmailNoticeVariant(adminEmailConfigured, mailConfigured, updatesTier);
   if (variant === null) return null;
   if (dismissedVariant === variant) return null;
   if (readAdminEmailNoticeDismissed(variant)) return null;

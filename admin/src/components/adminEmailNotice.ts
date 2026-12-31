@@ -12,7 +12,12 @@ export type AdminEmailNoticeVariant = 'no-email' | 'no-mail';
 export const adminEmailNoticeVariant = (
     adminEmailConfigured: boolean | null,
     mailConfigured: boolean | null,
+    updatesTier?: string | null,
 ): AdminEmailNoticeVariant | null => {
+  // With updates.tier "off" no update check runs and no notification mail
+  // is ever sent, so promising release/security mail would be wrong; the
+  // updates-off notice already covers that state.
+  if (updatesTier === 'off') return null;
   if (adminEmailConfigured === false) return 'no-email';
   // An address without SMTP transport only ever produces log lines
   // ("would send email"), so that gap gets its own prompt.

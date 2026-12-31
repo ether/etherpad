@@ -33,6 +33,14 @@ test('adminEmail without mail prompts about log-only notifications', () => {
   assert.equal(adminEmailNoticeVariant(true, false), 'no-mail');
 });
 
+test('no prompt when updates.tier is off, since no mail is ever sent', () => {
+  assert.equal(adminEmailNoticeVariant(false, false, 'off'), null);
+  assert.equal(adminEmailNoticeVariant(true, false, 'off'), null);
+  // Other tiers (and not-yet-reported) keep the existing behaviour.
+  assert.equal(adminEmailNoticeVariant(false, false, 'notify'), 'no-email');
+  assert.equal(adminEmailNoticeVariant(false, false, null), 'no-email');
+});
+
 test('dismissal is remembered per variant', () => {
   const backing = new Map<string, string>();
   const storage = {
@@ -92,4 +100,16 @@ test('the notice is dismissible and links to the docs', () => {
   assert.match(src, /data-testid="admin-email-dismiss"/);
   assert.match(src, /writeAdminEmailNoticeDismissed\(variant\)/);
   assert.match(src, /href=\{ADMIN_EMAIL_DOCS_URL\}/);
+});
+
+test('the component passes updatesTier so tier "off" hides the prompt', () => {
+  assert.match(src, /useStore\(\(s\) => s\.updatesTier\)/);
+  assert.match(src,
+      /adminEmailNoticeVariant\(adminEmailConfigured, mailConfigured, updatesTier\)/);
+});
+
+test('banner buttons wrap below the text on narrow screens', () => {
+  const css = read('admin/src/index.css');
+  assert.match(css,
+      /@media \(max-width: 600px\) \{\s*\.update-banner-off \{ flex-wrap: wrap; \}\s*\}/);
 });

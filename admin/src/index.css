@@ -953,6 +953,12 @@ input, button, select, optgroup, textarea {
   padding: 2px 8px;
   cursor: pointer;
 }
+/* On a phone the banner text plus its action/dismiss buttons do not fit on
+   one line; let the buttons wrap below the text instead of sticking out of
+   the box (375px viewport). Wide screens are unchanged. */
+@media (max-width: 600px) {
+  .update-banner-off { flex-wrap: wrap; }
+}
 
 /* Update page layout. */
 .update-page { padding: 16px 0; }
