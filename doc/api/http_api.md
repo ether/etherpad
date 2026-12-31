@@ -182,7 +182,7 @@ This example illustrates how to add a new client that can sign in via the API us
 #### Example for services
 
 This example illustrates how to add a new client that can sign in via the API using the client credentials method. This method is used for services trying to sign in to the API where there is no browser.
-E.g. a service that creates a pad for a user or a service that inserts a text into a pad. Just make sure that the secret is complex enough as anybody who knows the secret can access the API.
+E.g. a service that creates a pad for a user or a service that inserts a text into a pad. A token issued to such a client has full access to the HTTP API, so the client secret must be long and random (for example the output of `openssl rand -hex 32`); never use the placeholder below as it is.
 
 ```json
       {
@@ -190,7 +190,7 @@ E.g. a service that creates a pad for a user or a service that inserts a text in
   "redirect_uris": [],
   "response_types": [],
   "grant_types": ["client_credentials"],
-  "client_secret": "client_credentials",
+  "client_secret": "<long random secret>",
   "extraParams": [
     {
       "name": "admin",
@@ -202,7 +202,7 @@ E.g. a service that creates a pad for a user or a service that inserts a text in
 
 Obtain a Bearer token:
 
-`curl --request POST --url 'https://your.server.tld/oidc/token' --header 'content-type: application/x-www-form-urlencoded' --data grant_type=client_credentials --data client_id=client_credentials --data client_secret=client_credentials`
+`curl --request POST --url 'https://your.server.tld/oidc/token' --header 'content-type: application/x-www-form-urlencoded' --data grant_type=client_credentials --data client_id=client_credentials --data-urlencode 'client_secret=<long random secret>'`
 
 
 ### Node Interoperability

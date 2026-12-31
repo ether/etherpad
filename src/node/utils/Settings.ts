@@ -1727,7 +1727,8 @@ export const reloadSettings = () => {
       const sso = (settings as any).sso;
       const ssoClients: Array<{client_id?: string, client_secret?: string}> =
         (sso && Array.isArray(sso.clients)) ? sso.clients : [];
-      const weakSecrets = new Set(['admin', 'user', 'secret', 'changeme', '']);
+      const weakSecrets = new Set(['admin', 'user', 'secret', 'changeme', 'client_credentials',
+        '<long random secret>', '']);
       const secretOffenders = ssoClients
         .filter((c) => c && typeof c.client_secret === 'string' && weakSecrets.has(c.client_secret))
         .map((c) => c.client_id || '(unnamed client)');
