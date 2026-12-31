@@ -5,11 +5,11 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   base: '/views/',
     build: {
-        outDir: resolve(__dirname, '../src/static/oidc'),
+        outDir: resolve(import.meta.dirname, '../src/static/oidc'),
         rollupOptions: {
             input: {
-                main: resolve(__dirname, 'consent.html'),
-                nested: resolve(__dirname, 'login.html'),
+                main: resolve(import.meta.dirname, 'consent.html'),
+                nested: resolve(import.meta.dirname, 'login.html'),
             },
         },
         emptyOutDir: true,

@@ -4,7 +4,7 @@ import crypto from 'crypto'
 import settings from '../../utils/Settings';
 import {anonymizeIp} from '../../utils/anonymizeIp';
 import padutils from '../../../static/js/pad_utils';
-const rateLimit = require('express-rate-limit');
+const {rateLimit} = require('express-rate-limit');
 const log4js = require('log4js');
 
 const logger = log4js.getLogger('tokenTransfer');
