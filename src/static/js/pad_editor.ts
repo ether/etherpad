@@ -129,10 +129,9 @@ const padeditor = (() => {
       html10n.bind('localized', () => {
         $('#languagemenu').val(html10n.getLanguage());
         // The pad-wide menu shows the pad's default language, not the language
-        // this user is viewing the pad in. Only fall back to the rendered
-        // language when no pad-wide default has been set.
-        $('#padsettings-languagemenu').val(pad?.padOptions?.lang || html10n.getLanguage());
-        if ($('select').niceSelect) $('select').niceSelect('update');
+        // this user is viewing the pad in, so it is set from padOptions by
+        // refreshPadSettingsControls (which also updates the nice-selects).
+        pad.refreshPadSettingsControls();
       });
 
 
@@ -249,7 +248,6 @@ const padeditor = (() => {
           }
         });
       });
-      $('#padsettings-languagemenu').val(pad?.padOptions?.lang || html10n.getLanguage());
       $('#padsettings-languagemenu').on('change', () => {
         pad.changePadOption('lang', $('#padsettings-languagemenu').val());
       });
