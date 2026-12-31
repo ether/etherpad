@@ -424,7 +424,7 @@
   /*
    * An Example of MySQL Configuration (commented out).
    *
-   * See: https://github.com/ether/etherpad/wiki/How-to-use-Etherpad-Lite-with-MySQL
+   * See: https://docs.etherpad.org/database.html
    */
 
   /*

@@ -125,7 +125,7 @@ Etherpad is maintained by a small volunteer team and depends on contributions. P
 
 ### Contribute code, docs, translations or plugins
 
-Bug fixes, new plugins, documentation and translations are all welcome. Read the [contributor guide](https://github.com/ether/etherpad/blob/develop/CONTRIBUTING.md), or browse [the wiki](https://github.com/ether/etherpad/wiki). Fork the [repository](https://github.com/ether/etherpad), branch off `develop` and open a pull request against `ether/develop`. `master` tracks stable releases.
+Bug fixes, new plugins, documentation and translations are all welcome. Read the [contributor guide](https://github.com/ether/etherpad/blob/develop/CONTRIBUTING.md), or read the [development guide](/development). Fork the [repository](https://github.com/ether/etherpad), branch off `develop` and open a pull request against `ether/develop`. `master` tracks stable releases.
 
 ### Become a maintainer
 
