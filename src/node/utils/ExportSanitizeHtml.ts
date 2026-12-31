@@ -139,14 +139,18 @@ export const dropEmptyBlocks = (html: string): string => {
 // gaps survive the round-trip. For N consecutive `<br>`s, emit one
 // closing-then-opening paragraph break PLUS (N - 2) empty `<p></p>`
 // markers (each empty paragraph = one blank pad line).
-const BLOCK_HEAD_RE = /^<(?:p|h[1-6]|ul|ol|table|blockquote|pre|div)[\s>/]/i;
-// Anchored so the inner `\s*` can't overlap with surrounding whitespace and
-// trigger exponential backtracking. Matches `<br>` followed by at least one
-// more `<br>` (with optional whitespace between).
-const BR_PARA_RE = /<br\s*\/?>(?:\s*<br\s*\/?>)+/gi;
+//
+// Blocks (lists, headings...) go outside of the `<p>`: html-to-docx puts all the
+// text of a `<p>` in one Word paragraph, also the items of a list.
+const BLOCK_TAG_RE =
+  /<(\/?)(p|h[1-6]|ul|ol|table|blockquote|pre|div)(?:\s(?:"[^"]*"|'[^']*'|[^'">])*)?>/gi;
+const LEADING_BR_RE = /^\s*(?:<br\s*\/?>\s*)+/i;
 const TRAILING_BR_RE = /(?:<br\s*\/?>\s*)+$/i;
 const BR_COUNT_RE = /<br/gi;
-export const wrapLooseLines = (html: string): string => {
+const blankLines = (n: number): string => '<p></p>'.repeat(Math.max(0, n));
+const countBrs = (html: string): number => (html.match(BR_COUNT_RE) || []).length;
+
+const wrapLooseText = (html: string): string => {
   // split() with a capturing group keeps the separators in the result, so
   // parts[i] alternates between content (even i) and br-run separator
   // (odd i).
@@ -155,17 +159,53 @@ export const wrapLooseLines = (html: string): string => {
   for (let i = 0; i < parts.length; i++) {
     if (i % 2 === 0) {
       const c = parts[i].replace(TRAILING_BR_RE, '').trim();
-      if (!c) continue;
-      out.push(BLOCK_HEAD_RE.test(c) ? c : `<p>${c}</p>`);
+      if (c) out.push(`<p>${c}</p>`);
     } else {
       // Separator of N >= 2 <br>s. The first <br> is the paragraph
       // boundary; the remaining (N - 1) each represent one blank pad
       // line, emitted as an empty <p></p>.
-      const n = (parts[i].match(BR_COUNT_RE) || []).length;
-      for (let k = 0; k < n - 1; k++) out.push('<p></p>');
+      out.push(blankLines(countBrs(parts[i]) - 1));
     }
   }
   return out.join('');
+};
+
+export const wrapLooseLines = (html: string): string => {
+  let out = '';
+  let lastBlock = '';
+  let pos = 0;  // everything before this is already in `out`
+  const addLooseText = (end?: number) => {
+    let loose = html.slice(pos, end);
+    if (lastBlock || end !== undefined) {
+      // At the start of the document or after a block, there is no preceding
+      // inline line, so each leading <br> is a blank line. After a block that
+      // is not a list, the first <br> is redundant (see REDUNDANT_BR_RE).
+      const [brs] = LEADING_BR_RE.exec(loose) || [''];
+      out += blankLines(countBrs(brs) - (!lastBlock || /^[uo]l$/i.test(lastBlock) ? 0 : 1));
+      loose = loose.slice(brs.length);
+    }
+    out += wrapLooseText(loose);
+  };
+  let depth = 0;
+  for (const {0: tag, 1: slash, 2: name, index} of html.matchAll(BLOCK_TAG_RE)) {
+    if (!slash) {
+      if (depth === 0) {
+        addLooseText(index);
+        pos = index;
+      }
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth > 0) continue;
+      const end = index + tag.length;
+      out += html.slice(pos, end);
+      pos = end;
+      lastBlock = name;
+    }
+  }
+  if (depth > 0) return out + html.slice(pos);
+  addLooseText();
+  return out;
 };
 
 // ---------------------------------------------------------------------------
