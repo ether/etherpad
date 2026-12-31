@@ -68,9 +68,10 @@ DOCX export, PDF export, and DOCX import work out of the box — Etherpad
 ships pure-JS in-process converters and needs no extra dependencies for
 those three formats.
 
-DOC/ODT/RTF export and PDF import still require LibreOffice. To enable
-them, install LibreOffice via the `INSTALL_SOFFICE` build variable (any
-value), and either set the `soffice` property in
+DOC/ODT export and DOC/ODT/RTF/PDF import still require LibreOffice
+(RTF is import-only: Etherpad does not export RTF). To enable them,
+install LibreOffice via the `INSTALL_SOFFICE` build variable (any value),
+and either set the `soffice` property in
 `<BASEDIR>/settings.json.docker` to `/usr/bin/soffice` or set the
 `SOFFICE` environment variable to `/usr/bin/soffice`.
 
@@ -493,7 +494,7 @@ For the editor container, you can also make it full width by adding `full-width-
 | `21600` (6 hours)
 
 | `SOFFICE`
-| Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc, rtf). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc/rtf and pdf import remain unavailable.
+| Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc; rtf is import-only). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc export and odt/doc/rtf/pdf import remain unavailable.
 | `null`
 
 | `ALLOW_UNKNOWN_FILE_ENDS`

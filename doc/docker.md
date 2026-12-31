@@ -72,9 +72,10 @@ DOCX export, PDF export, and DOCX import work out of the box — Etherpad
 ships pure-JS in-process converters and needs no extra dependencies for
 those three formats.
 
-DOC/ODT/RTF export and PDF import still require LibreOffice. To enable
-them, install LibreOffice via the `INSTALL_SOFFICE` build variable (any
-value), and either set the `soffice` property in
+DOC/ODT export and DOC/ODT/RTF/PDF import still require LibreOffice
+(RTF is import-only: Etherpad does not export RTF). To enable them,
+install LibreOffice via the `INSTALL_SOFFICE` build variable (any value),
+and either set the `soffice` property in
 `<BASEDIR>/settings.json.docker` to `/usr/bin/soffice` or set the
 `SOFFICE` environment variable to `/usr/bin/soffice`.
 
@@ -348,7 +349,7 @@ Optional privacy banner shown to users. See `settings.json.template` for full fi
 | `EDIT_ONLY`                       | Users may edit pads but not create new ones. Pad creation is only via the API. This applies both to group pads and regular pads.                                                                       | `false`               |
 | `MINIFY`                          | If true, all css & js will be minified before sending to the client. This will improve the loading performance massively, but makes it difficult to debug the javascript/css                           | `true`                |
 | `MAX_AGE`                         | How long may clients use served javascript code (in seconds)? Not setting this may cause problems during deployment. Set to 0 to disable caching.                                                      | `21600` (6 hours)     |
-| `SOFFICE`                         | Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc, rtf). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc/rtf and pdf import remain unavailable. | `null`                |
+| `SOFFICE`                         | Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc; rtf is import-only). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc export and odt/doc/rtf/pdf import remain unavailable. | `null`                |
 | `ALLOW_UNKNOWN_FILE_ENDS`         | Allow import of file types other than the supported ones: txt, doc, docx, rtf, odt, html & htm                                                                                                         | `true`                |
 | `REQUIRE_AUTHENTICATION`          | This setting is used if you require authentication of all users. Note: "/admin" always requires authentication.                                                                                        | `false`               |
 | `REQUIRE_AUTHORIZATION`           | Require authorization by a module, or a user with is_admin set, see below.                                                                                                                             | `false`               |
