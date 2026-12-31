@@ -157,16 +157,21 @@ const caretRowBox = async (page: Page) => page.evaluate(() => {
   if (!line || line.parentElement?.id !== 'innerdocbody') {
     throw new Error('the caret is not inside a line of the pad');
   }
-  // The row it is on: the first fragment of everything after the caret inside
-  // that line. Measuring the single character the caret sits in instead would
-  // need the node holding the caret to have text in it, and a click on the edge
-  // of a line can leave the caret in an empty text node — which Firefox does,
-  // and where there is no character to measure.
+  // The row it is on. The caret's own box is the best answer when the browser
+  // gives one: at the end of a wrapped row (where a click on the left edge of
+  // a right-to-left line puts it) everything after the caret starts on the
+  // next row, so measuring that would name the wrong row.
+  const own = [...caret.getClientRects()].find((rect) => rect.height > 0);
+  // Otherwise, the first fragment of everything after the caret inside that
+  // line. Measuring the single character the caret sits in instead would need
+  // the node holding the caret to have text in it, and a click on the edge of a
+  // line can leave the caret in an empty text node — which Firefox does, and
+  // where there is no character to measure.
   const rest = innerWin.document.createRange();
   rest.setStart(caret.startContainer, caret.startOffset);
   rest.setEndAfter(line);
   const rects = [...rest.getClientRects()].filter((rect) => rect.height > 0);
-  const rect = rects[0] ?? caret.getBoundingClientRect();
+  const rect = own ?? rects[0] ?? caret.getBoundingClientRect();
   if (!rect || rect.height === 0) throw new Error('the caret has no box to measure');
   const top = outerFrame.getBoundingClientRect().top +
       innerFrame.getBoundingClientRect().top + rect.top;
