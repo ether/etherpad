@@ -214,6 +214,72 @@ describe(__filename, function () {
         await snoopPad.remove();
       });
 
+  it('a revision that cannot be read stops only the sockets that need it', async function () {
+    const a = await join();
+    const b = await join();
+    const base = pad.getHeadRevisionNumber();
+    const baseTime = await pad.getRevisionDate(base);
+    await appendSilently('x');
+    await appendSilently('y');
+    const c = await join();
+    const cTime = await pad.getRevisionDate(base + 2);
+    await appendSilently('z');
+
+    const origGetRevision = pad.getRevision;
+    pad.getRevision = async function (r: number) {
+      if (r === base + 1) throw new Error('test: unreadable revision');
+      return await origGetRevision.call(this, r);
+    };
+    try {
+      // Must not reject: c does not need the unreadable revision.
+      await padMessageHandler.updatePadClients(pad);
+    } finally {
+      pad.getRevision = origGetRevision;
+    }
+    await assertReceived(c, base + 2, base + 3, cTime);
+    assert.deepEqual(newChanges(a.msgs), []);
+    assert.deepEqual(newChanges(b.msgs), []);
+
+    // Once the revision can be read again, a and b catch up in order.
+    await padMessageHandler.updatePadClients(pad);
+    await assertReceived(a, base, base + 3, baseTime);
+    await assertReceived(b, base, base + 3, baseTime);
+    await assertReceived(c, base + 2, base + 3, cTime);
+  });
+
+  it('a broadcast that throws partway sends no socket a revision twice', async function () {
+    const clients = [await join(), await join(), await join()];
+    const base = pad.getHeadRevisionNumber();
+    const baseTime = await pad.getRevisionDate(base);
+    await appendSilently('x');
+
+    // Make the write to the second socket of the broadcast throw once.
+    const ns = socketioHook.getIo().sockets;
+    const roomOrder = [...ns.adapter.rooms.get(padId)];
+    const failing = ns.sockets.get(roomOrder[1]);
+    const origWrite = failing.client.writeToEngine;
+    let thrown = 0;
+    failing.client.writeToEngine = function (...args: any[]) {
+      if (thrown++ === 0) throw new Error('test: write failed');
+      return origWrite.apply(this, args);
+    };
+    try {
+      await padMessageHandler.updatePadClients(pad);
+    } finally {
+      failing.client.writeToEngine = origWrite;
+    }
+    assert.equal(thrown, 1);
+    const failed = clients.find((cl) => cl.socket.id === failing.id);
+    const others = clients.filter((cl) => cl !== failed);
+    for (const cl of others) await assertReceived(cl, base, base + 1, baseTime);
+    assert.deepEqual(newChanges(failed.msgs), []);
+
+    // The next call sends the failed socket what it missed, and nobody gets a duplicate.
+    await appendSilently('y');
+    await padMessageHandler.updatePadClients(pad);
+    for (const cl of clients) await assertReceived(cl, base, base + 2, baseTime);
+  });
+
   it('overlapping calls still deliver each revision once', async function () {
     const clients = [await join(), await join(), await join()];
     const base = pad.getHeadRevisionNumber();

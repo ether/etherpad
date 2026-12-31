@@ -1542,9 +1542,19 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
     }
     if (due.length === 0) return;
 
+    // A failed read only affects the sockets that need that revision; the others keep getting
+    // their changes.
+    const unreadable = new Set<number>();
     const toRead = [...new Set(due.map(({r}) => r))].filter((r) => !revCache[r]);
     if (toRead.length > 0) {
-      await Promise.all(toRead.map(async (r) => { revCache[r] = await pad.getRevision(r); }));
+      await Promise.all(toRead.map(async (r) => {
+        try {
+          revCache[r] = await pad.getRevision(r);
+        } catch (err:any) {
+          unreadable.add(r);
+          messageLogger.error(`Failed to read revision ${r} of pad ${pad.id}: ${err.stack || err}`);
+        }
+      }));
     }
 
     // From here to the end of the round there is no await, so the checks below still hold when
@@ -1560,6 +1570,11 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
       // Sending it again would also move sessioninfo.rev backwards.
       if (sessioninfo.rev !== r - 1) {
         next.push(recipient);
+        continue;
+      }
+      if (unreadable.has(r)) {
+        messageLogger.warn(`Stopping NEW_CHANGES delivery to socket ${socket.id}: ` +
+                           `revision ${r} could not be read`);
         continue;
       }
       // Same reasoning: without the revision there is no message to build for this socket.
@@ -1605,24 +1620,42 @@ exports.updatePadClients = async (pad: PadType, onlySocketId?: string) => {
         const room = rooms.get(id);
         return room != null && room.size === 1 && room.has(id);
       });
+      const emitEach = (rs: Recipient[]) => rs.filter(({socket}) => {
+        try {
+          socket.emit('message', msg);
+          return true;
+        } catch (err:any) {
+          messageLogger.error(`Failed to notify user of new revision: ${err.stack || err}`);
+          return false;
+        }
+      });
       let sent = batchRecipients;
       if (broadcast) {
+        // socket.io tells each socket's outgoing listeners about the packet just before writing
+        // it to that socket, one socket at a time. Recording that order shows how far the
+        // broadcast got if it throws, so no socket is sent the revision twice.
+        const reached: string[] = [];
+        const markReached = function (this: any) { reached.push(this.id); };
+        for (const {socket} of batchRecipients) socket.onAnyOutgoing(markReached);
         try {
           socketio.sockets.local.to(ids).emit('message', msg);
         } catch (err:any) {
           messageLogger.error(`Failed to notify user of new revision: ${err.stack || err}`);
-          continue;
+          // Sockets before the last one reached were written. The write to the last one threw,
+          // so (as with a failed socket.emit) it is not counted as sent. Sockets not reached yet
+          // get their own emit.
+          const written = new Set(reached.slice(0, -1));
+          const failed = reached[reached.length - 1];
+          sent = [
+            ...batchRecipients.filter(({socket}) => written.has(socket.id)),
+            ...emitEach(batchRecipients.filter(
+                ({socket}) => !written.has(socket.id) && socket.id !== failed)),
+          ];
+        } finally {
+          for (const {socket} of batchRecipients) socket.offAnyOutgoing(markReached);
         }
       } else {
-        sent = batchRecipients.filter(({socket}) => {
-          try {
-            socket.emit('message', msg);
-            return true;
-          } catch (err:any) {
-            messageLogger.error(`Failed to notify user of new revision: ${err.stack || err}`);
-            return false;
-          }
-        });
+        sent = emitEach(batchRecipients);
       }
       for (const recipient of sent) {
         recordSocketEmit('NEW_CHANGES');
