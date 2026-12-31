@@ -105,8 +105,11 @@ export const applyMonospaceToCode = (html: string): string =>
 // `start`, so a list that continues after a bullet would begin at 1 again.
 // Run after sanitizeExportHtml, which writes every attribute as name="value".
 const OL_START_RE = /(<ol\b[^>]*\s)start="(\d+)"/gi;
+// A pad can hold any number here, but Word may refuse a file with a larger one.
+const MAX_LIST_START = 32767;
 export const keepListStart = (html: string): string =>
-    html.replace(OL_START_RE, '$1data-start="$2"');
+    html.replace(OL_START_RE, (ol, before, start) =>
+      Number(start) > MAX_LIST_START ? ol : `${before}data-start="${start}"`);
 
 // Drop block elements whose only content is whitespace. Etherpad plugins
 // like ep_headings2 emit a heading-styled blank-line block (e.g.
