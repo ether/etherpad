@@ -648,7 +648,11 @@ class PadModeController {
       this.bannerAuthors.textContent = bannerText;
     }
     const tbl = document.getElementById('otheruserstable');
-    if (!tbl || tbl.textContent === text) return;
+    if (!tbl) return;
+    // Compare markup, not text: the author spans carry inline colours, so a
+    // revision can change a colour without changing any name.
+    const row = tbl.querySelector('.history-authors-row');
+    if (row && row.innerHTML === innerAuthors.innerHTML) return;
     tbl.innerHTML = '';
     const tr = document.createElement('tr');
     const td = document.createElement('td');
