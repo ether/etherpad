@@ -46,7 +46,7 @@ features:
     details: Desktop app, apt, Docker or Node.js. Pick the install that suits you
 ---
 
-# Etherpad — the editor for documents that matter
+# Etherpad: the editor for documents that matter
 
 > Real-time collaborative editing where authorship is the default, your server is the only server, and you decide what AI (if any) ever touches your text.
 
