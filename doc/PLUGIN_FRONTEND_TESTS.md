@@ -32,7 +32,7 @@ ep_yourplugin/
 ```
 
 A spec is a normal Playwright test file. Import shared helpers from the
-core package — `ep_etherpad-lite` is symlinked into `node_modules` by
+core package: `ep_etherpad-lite` is symlinked into `node_modules` by
 the workspace, so this resolves anywhere the plugin is installed
 alongside core:
 

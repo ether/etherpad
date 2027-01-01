@@ -5,8 +5,8 @@ layer, and the Node.js process, and can expose them over HTTP for monitoring.
 
 There are two endpoints:
 
-- `GET /stats` — a JSON dump of the internal `measured-core` collection.
-- `GET /stats/prometheus` — the same kind of data (plus process/runtime
+- `GET /stats`: a JSON dump of the internal `measured-core` collection.
+- `GET /stats/prometheus`: the same kind of data (plus process/runtime
   metrics) in the [Prometheus](https://prometheus.io/) text exposition format.
 
 ## Enabling the endpoints
@@ -20,7 +20,7 @@ Both endpoints are gated behind the `enableMetrics` setting, which defaults to
 }
 ```
 
-When `enableMetrics` is `false` the routes are **not registered at all** — a
+When `enableMetrics` is `false` the routes are **not registered at all**: a
 request to `/stats` or `/stats/prometheus` returns the normal 404 handling, not
 an empty response. The admin-panel statistics view is unaffected by this
 setting.
@@ -67,8 +67,8 @@ registry. This is the endpoint you point a Prometheus scraper at.
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `etherpad_total_users` | gauge | — | Total number of connected users. |
-| `etherpad_active_pads` | gauge | — | Total number of active pads. |
+| `etherpad_total_users` | gauge | none | Total number of connected users. |
+| `etherpad_active_pads` | gauge | none | Total number of active pads. |
 | `ueberdb_stats` | gauge | `type` | ueberDB statistics, one series per numeric ueberDB metric (the metric name is carried in the `type` label). |
 
 In addition, the registry calls `prom-client`'s `collectDefaultMetrics()`, so
@@ -111,7 +111,7 @@ instrumentation. When enabled, the following are added to the
 
 | Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `etherpad_changeset_apply_duration_seconds` | histogram | — | Time spent applying an incoming `USER_CHANGES` message on the server (apply path only; excludes fan-out to other clients). Buckets: 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 5 seconds. |
+| `etherpad_changeset_apply_duration_seconds` | histogram | none | Time spent applying an incoming `USER_CHANGES` message on the server (apply path only; excludes fan-out to other clients). Buckets: 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 5 seconds. |
 | `etherpad_socket_emits_total` | counter | `type` | Number of socket.io broadcast emits, bucketed by message type. |
 | `etherpad_pad_users` | gauge | `padId` | Active users connected to each pad, keyed by pad id. |
 
