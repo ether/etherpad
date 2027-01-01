@@ -68,6 +68,9 @@ class PadModeController {
   // that, so following the live view waits for it.
   private liveViewReady = false;
   private liveViewObserver: MutationObserver | null = null;
+  // Re-reads the live editor and pushes its view into history mode, even if
+  // nothing changed since the last read. Set while followLiveView is active.
+  private liveViewResync: (() => void) | null = null;
 
   // History-mode bridges — populated on enter, torn down on exit.
   private exportSnapshot: HrefSnapshot | null = null;
@@ -701,6 +704,12 @@ class PadModeController {
       } catch (_e) { /* best effort: the slider keeps its cookie settings */ }
     };
     sync();
+    this.liveViewResync = () => {
+      delete last.lineNumbers;
+      delete last.colors;
+      delete last.font;
+      sync();
+    };
     const {outerBody, innerBody} = this.liveEditorBodies();
     if (!outerBody && !innerBody) return;
     this.liveViewObserver = new MutationObserver(sync);
@@ -712,6 +721,7 @@ class PadModeController {
   private stopFollowingLiveView(): void {
     if (this.liveViewObserver) this.liveViewObserver.disconnect();
     this.liveViewObserver = null;
+    this.liveViewResync = null;
   }
 
   private liveEditorBodies(): {outerBody: HTMLElement | null; innerBody: HTMLElement | null} {
@@ -792,19 +802,28 @@ class PadModeController {
 
     // Authorship colours, font family and line numbers each appear in two
     // places in the outer Settings UI (the legacy popup ids and the
-    // `#padsettings-…` pane), so bridge every id to the embedded slider's
-    // matching view-setting method.
+    // `#padsettings-…` pane). The control value is not always what the live
+    // editor shows: with ?noColors=true the editor keeps colours off even when
+    // the box is ticked. So after a change, show history mode the way the
+    // live editor now shows the pad. The live pad saves its own cookie.
+    // Before the live pad is ready there is nothing to read, so fall back to
+    // the control value, without saving it.
     const bridgeView = <T extends HTMLElement>(ids: string[], apply: (el: T) => void) =>
       ids.forEach((id) => {
         const el = document.getElementById(id) as T | null;
-        this.bindOuter(el, 'change', () => { try { apply(el!); } catch (_e) {} });
+        this.bindOuter(el, 'change', () => {
+          try {
+            if (this.liveViewResync) this.liveViewResync();
+            else apply(el!);
+          } catch (_e) {}
+        });
       });
     bridgeView<HTMLInputElement>(['options-colorscheck', 'padsettings-options-colorscheck'],
-        (cb) => inner.BroadcastSlider?.setShowAuthorColors?.(cb.checked));
+        (cb) => inner.BroadcastSlider?.setShowAuthorColors?.(cb.checked, false));
     bridgeView<HTMLSelectElement>(['viewfontmenu', 'padsettings-viewfontmenu'],
-        (sel) => inner.BroadcastSlider?.setPadFontFamily?.(sel.value));
+        (sel) => inner.BroadcastSlider?.setPadFontFamily?.(sel.value, false));
     bridgeView<HTMLInputElement>(['options-linenoscheck', 'padsettings-options-linenoscheck'],
-        (cb) => inner.BroadcastSlider?.setShowLineNumbers?.(cb.checked));
+        (cb) => inner.BroadcastSlider?.setShowLineNumbers?.(cb.checked, false));
   }
 
   private setInnerRevision(rev: number): void {
