@@ -2,7 +2,7 @@
   {
     "name": "etherpad-pad",
     "repo": "https://github.com/ether/pad.git",
-    "ref": "91620c67c49536bb77e90b39f298ea70ae93c4a0",
+    "ref": "725ac744c760d3aa4fbf3e48a72257c51910d83d",
     "kind": "rust",
     "enabled": true,
     "vectorTest": "cargo test --test vectors",
@@ -11,7 +11,7 @@
   {
     "name": "etherpad-cli-client",
     "repo": "https://github.com/ether/etherpad-cli-client.git",
-    "ref": "ebc516ef1a4e7a0c97ccd7a3f2db65e99f8e177c",
+    "ref": "f38f07136d42dad427e588b448efdea77b6f202c",
     "kind": "node",
     "enabled": true,
     "vectorTest": "pnpm run test:vectors",
@@ -20,7 +20,7 @@
   {
     "name": "etherpad-desktop",
     "repo": "https://github.com/ether/etherpad-desktop.git",
-    "ref": "ab83da645b8683afbbc203e4a3fa6f3622a55709",
+    "ref": "6d7378bb4c0e4d2a24949d40e205325b36889af4",
     "kind": "desktop",
     "enabled": true,
     "vectorTest": "pnpm run test:vectors",
