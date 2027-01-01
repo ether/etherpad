@@ -934,7 +934,11 @@ const pad = {
       showPadRetentionNotice((clientVars as any).padRetention);
       void maybeShowOutdatedNotice();
 
-      hooks.aCallAll('postAceInit', {ace: padeditor.ace, clientVars, pad});
+      // Plugins can change the view in postAceInit too, so tell history mode
+      // the live view is settled only after those hooks have run.
+      const liveViewReady = () => padMode.onLiveViewReady();
+      Promise.resolve(hooks.aCallAll('postAceInit', {ace: padeditor.ace, clientVars, pad}))
+          .then(liveViewReady, (err) => { liveViewReady(); throw err; });
     };
 
     // order of inits is important here:

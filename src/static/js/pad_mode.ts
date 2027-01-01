@@ -61,6 +61,10 @@ class PadModeController {
   // onto the outer slider — clientVars only carries the entry-time snapshot.
   private savedRevObserver: MutationObserver | null = null;
   private syncingHash = false;
+  // Set once the live pad has applied its view settings (cookie, pad options,
+  // URL parameters and postAceInit plugins). A direct #rev/N visit can have
+  // the slider ready before that, so the view sync waits for it.
+  private liveViewReady = false;
 
   // History-mode bridges — populated on enter, torn down on exit.
   private exportSnapshot: HrefSnapshot | null = null;
@@ -347,7 +351,7 @@ class PadModeController {
         win.requestAnimationFrame(registerHook);
         return;
       }
-      this.syncInitialViewSettings(BS);
+      if (this.liveViewReady) this.syncInitialViewSettings(BS);
       BS.onSlider((revno: number) => { this.onRevChange(revno, win); });
       // Drive the initial sync (the slider may have already fired before
       // we got here on a fast load).
@@ -626,9 +630,6 @@ class PadModeController {
     });
   }
 
-  // Outer Settings popup grew a "History playback" section. Drive the inner
-  // BroadcastSlider state from those controls so the user sees one set of
-  // controls regardless of mode.
   // The embedded slider starts from the prefs cookie, but the live pad can
   // show something else: a URL parameter such as ?showLineNumbers=false, or a
   // plugin, sets the view without saving it. Start history mode from what the
@@ -638,13 +639,40 @@ class PadModeController {
     try {
       const lineNumbers = checkbox('options-linenoscheck');
       if (lineNumbers) BS.setShowLineNumbers?.(lineNumbers.checked, false);
-      const colors = checkbox('options-colorscheck');
-      if (colors) BS.setShowAuthorColors?.(colors.checked, false);
+      const colors = this.liveShowsAuthorColors();
+      if (colors != null) BS.setShowAuthorColors?.(colors, false);
       const font = document.getElementById('viewfontmenu') as HTMLSelectElement | null;
       if (font) BS.setPadFontFamily?.(font.value, false);
     } catch (_e) { /* best effort: the slider keeps its cookie settings */ }
   }
 
+  // What the live editor really shows. ?noColors=true turns colours off in
+  // the editor but leaves the checkbox ticked, so the checkbox alone is not
+  // enough; the editor body carries the authorColors class when they show.
+  private liveShowsAuthorColors(): boolean | null {
+    try {
+      const outer = document.querySelector<HTMLIFrameElement>('iframe[name="ace_outer"]');
+      const inner = outer?.contentDocument
+          ?.querySelector<HTMLIFrameElement>('iframe[name="ace_inner"]');
+      const body = inner?.contentDocument?.body;
+      if (body) return body.classList.contains('authorColors');
+    } catch (_e) { /* fall back to the checkbox */ }
+    const colors = document.getElementById('options-colorscheck') as HTMLInputElement | null;
+    return colors ? colors.checked : null;
+  }
+
+  // Called by the live pad once its view settings are in place. If history
+  // mode is already open (a direct #rev/N visit), sync the slider now.
+  onLiveViewReady(): void {
+    this.liveViewReady = true;
+    if (this.mode !== 'history') return;
+    const BS = (this.iframe?.contentWindow as any)?.BroadcastSlider;
+    if (BS && typeof BS.onSlider === 'function') this.syncInitialViewSettings(BS);
+  }
+
+  // Outer Settings popup grew a "History playback" section. Drive the inner
+  // BroadcastSlider state from those controls so the user sees one set of
+  // controls regardless of mode.
   private wireSettingsBridges(innerWin: Window): void {
     const inner: any = innerWin as any;
     const speedSel = document.getElementById('history-playbackspeed') as HTMLSelectElement | null;
@@ -753,6 +781,9 @@ export const padMode = {
   },
   exitHistory(): void {
     singleton?.exitHistory();
+  },
+  onLiveViewReady(): void {
+    singleton?.onLiveViewReady();
   },
   getMode(): 'live' | 'history' {
     return singleton ? singleton.getMode() : 'live';
