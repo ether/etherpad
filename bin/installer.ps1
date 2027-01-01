@@ -1,10 +1,11 @@
 # Etherpad one-line installer for Windows (PowerShell).
 #
 # Usage:
-#   irm https://raw.githubusercontent.com/ether/etherpad-lite/master/bin/installer.ps1 | iex
+#   irm https://raw.githubusercontent.com/ether/etherpad/master/bin/installer.ps1 | iex
 #
 # Optional environment variables:
-#   $env:ETHERPAD_DIR     Directory to install into (default: .\etherpad-lite)
+#   $env:ETHERPAD_DIR     Directory to install into (default: .\etherpad, or an
+#                         existing .\etherpad-lite from an older install)
 #   $env:ETHERPAD_BRANCH  Branch / tag to clone (default: master)
 #   $env:ETHERPAD_REPO    Repo URL (default: https://github.com/ether/etherpad.git)
 #   $env:ETHERPAD_RUN     If "1", start Etherpad after install
@@ -35,12 +36,25 @@ function Test-Cmd([string]$name) {
 }
 
 # ---------- defaults ----------
-$EtherpadDir    = if ($env:ETHERPAD_DIR)    { $env:ETHERPAD_DIR }    else { 'etherpad-lite' }
+# Installs made before the folder was renamed live in .\etherpad-lite. Keep
+# updating that folder on re-runs so existing installs are not duplicated.
+$legacyDirNote = $false
+if ($env:ETHERPAD_DIR) {
+    $EtherpadDir = $env:ETHERPAD_DIR
+} elseif ((Test-Path -LiteralPath 'etherpad-lite' -PathType Container) -and -not (Test-Path -LiteralPath 'etherpad')) {
+    $EtherpadDir = 'etherpad-lite'
+    $legacyDirNote = $true
+} else {
+    $EtherpadDir = 'etherpad'
+}
 $EtherpadBranch = if ($env:ETHERPAD_BRANCH) { $env:ETHERPAD_BRANCH } else { 'master' }
 $EtherpadRepo   = if ($env:ETHERPAD_REPO)   { $env:ETHERPAD_REPO }   else { 'https://github.com/ether/etherpad.git' }
 $RequiredNodeMajor = 24
 
 Write-Step 'Etherpad installer'
+if ($legacyDirNote) {
+    Write-Warn 'Found an existing .\etherpad-lite install; using it (new installs go to .\etherpad).'
+}
 
 # ---------- prerequisite checks ----------
 if (-not (Test-Cmd git)) {

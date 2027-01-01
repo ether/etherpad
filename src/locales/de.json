@@ -55,7 +55,7 @@
 	"admin_pads.filter.empty": "Leer",
 	"admin_pads.filter.recent": "Diese Woche",
 	"admin_pads.filter.stale": "Veraltet (> 1 Jahr)",
-	"admin_pads.open": "Offen",
+	"admin_pads.open": "öffnen",
 	"admin_pads.pagination.next": "Weiter",
 	"admin_pads.pagination.previous": "Zurück",
 	"admin_pads.refresh": "Aktualisieren",

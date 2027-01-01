@@ -40,19 +40,19 @@ export class SmartOpAssembler {
     this.lengthChange = 0
   }
 
-  flushKeeps = () => {
+  flushKeeps() {
     this.assem.append(this.keepAssem.toString());
     this.keepAssem.clear();
-  };
+  }
 
-  flushPlusMinus = () => {
+  flushPlusMinus() {
     this.assem.append(this.minusAssem.toString());
     this.minusAssem.clear();
     this.assem.append(this.plusAssem.toString());
     this.plusAssem.clear();
-  };
+  }
 
-  append = (op: Op) => {
+  append(op: Op) {
     if (!op.opcode) return;
     if (!op.chars) return;
 
@@ -75,7 +75,7 @@ export class SmartOpAssembler {
       this.keepAssem.append(op);
     }
     this.lastOpcode = op.opcode;
-  };
+  }
 
   /**
    * Generates operations from the given text and attributes.
@@ -87,29 +87,31 @@ export class SmartOpAssembler {
    * @param {?AttributePool.ts} pool - Attribute pool. Only required if `attribs` is an iterable of
    *     attribute key, value pairs.
    */
-  appendOpWithText = (opcode: '-'|'+'|'=', text: string, attribs: Attribute[]|string, pool?: AttributePool) => {
+  appendOpWithText(opcode: '-'|'+'|'=', text: string, attribs: Attribute[]|string, pool?: AttributePool) {
     padutils.warnDeprecated('Changeset.smartOpAssembler().appendOpWithText() is deprecated; ' +
       'use opsFromText() instead.');
     for (const op of opsFromText(opcode, text, attribs, pool)) this.append(op);
-  };
+  }
 
-  toString = () => {
+  toString() {
     this.flushPlusMinus();
     this.flushKeeps();
     return this.assem.toString();
-  };
+  }
 
-  clear = () => {
+  clear() {
     this.minusAssem.clear();
     this.plusAssem.clear();
     this.keepAssem.clear();
     this.assem.clear();
     this.lengthChange = 0;
-  };
+  }
 
-  endDocument = () => {
+  endDocument() {
     this.keepAssem.endDocument();
-  };
+  }
 
-  getLengthChange = () => this.lengthChange;
+  getLengthChange() {
+    return this.lengthChange;
+  }
 }

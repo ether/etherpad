@@ -357,14 +357,13 @@ describe(__filename, function () {
       const login = await agent.get('/admin-auth/').auth('admin', 'admin-password').expect(200);
       const sid = getSetCookie(login, sessionCookieName());
       assert.ok(sid, 'the login issued a session cookie');
-      // socket.io-client on node.js has no cookie jar: the session cookie travels as a query
-      // parameter (see tests/backend/common.ts connect()).
+      // socket.io-client on node.js has no cookie jar: send the session cookie as a header.
       const socket = io(`${common.baseUrl}/settings`, {
         forceNew: true,
         transports: ['websocket'],
         // The signed cookie value is already percent-encoded by express-session; encoding it a
         // second time would break the signature.
-        query: {cookie: `${sessionCookieName()}=${sid}`},
+        extraHeaders: {cookie: `${sessionCookieName()}=${sid}`},
       });
       try {
         // `updatesTier` is sent to sockets that passed the admin check on connect. Both listeners

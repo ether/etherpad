@@ -12,7 +12,9 @@ const options = {
 }
 
 const epochTime = (date = Date.now()) => Math.floor(date / 1000);
-const storage = new LRUCache<string, AdapterPayload | string[] | string>(options);
+type Storage = LRUCache<string, AdapterPayload | string[] | string>;
+const newStorage = (): Storage => new LRUCache<string, AdapterPayload | string[] | string>(options);
+const storage = newStorage();
 
 function grantKeyFor(id: string) {
   return `grant:${id}`;
@@ -23,9 +25,11 @@ function userCodeKeyFor(userCode: string) {
 
 class MemoryAdapter implements Adapter {
   private readonly name: string;
+  private readonly storage: Storage;
 
-  constructor(name: string) {
+  constructor(name: string, store: Storage = storage) {
     this.name = name;
+    this.storage = store;
   }
 
   key(id: string) {
@@ -34,20 +38,20 @@ class MemoryAdapter implements Adapter {
 
   destroy(id: string) {
     const key = this.key(id);
-    const found = storage.get(key) as AdapterPayload | undefined;
+    const found = this.storage.get(key) as AdapterPayload | undefined;
     const grantId = found?.grantId;
 
     if (found?.userCode) {
-      storage.delete(userCodeKeyFor(found.userCode));
+      this.storage.delete(userCodeKeyFor(found.userCode));
     }
 
-    storage.delete(key);
+    this.storage.delete(key);
 
     if (grantId) {
       const grantKey = grantKeyFor(grantId);
-      const tokens = storage.get(grantKey) as string[] | undefined;
-      tokens?.forEach(token => storage.delete(token));
-      storage.delete(grantKey);
+      const tokens = this.storage.get(grantKey) as string[] | undefined;
+      tokens?.forEach(token => this.storage.delete(token));
+      this.storage.delete(grantKey);
     }
 
     return Promise.resolve();
@@ -55,23 +59,23 @@ class MemoryAdapter implements Adapter {
 
   consume(id: string) {
     const key = this.key(id);
-    const payload = storage.get(key) as AdapterPayload | undefined;
+    const payload = this.storage.get(key) as AdapterPayload | undefined;
     if (payload) {
       payload.consumed = epochTime();
-      storage.set(key, payload);
+      this.storage.set(key, payload);
     }
     return Promise.resolve();
   }
 
   find(id: string): Promise<AdapterPayload | void | undefined> {
-    if (storage.has(this.key(id))) {
-      return Promise.resolve(storage.get(this.key(id)) as AdapterPayload);
+    if (this.storage.has(this.key(id))) {
+      return Promise.resolve(this.storage.get(this.key(id)) as AdapterPayload);
     }
     return Promise.resolve(undefined);
   }
 
   findByUserCode(userCode: string) {
-    const id = storage.get(userCodeKeyFor(userCode)) as string;
+    const id = this.storage.get(userCodeKeyFor(userCode)) as string;
     return this.find(id);
   }
 
@@ -80,21 +84,21 @@ class MemoryAdapter implements Adapter {
 
     if (payload.grantId) {
       const grantKey = grantKeyFor(payload.grantId);
-      const grant = (storage.get(grantKey) as string[]) || [];
+      const grant = (this.storage.get(grantKey) as string[]) || [];
       if (!grant.includes(key)) grant.push(key);
-      storage.set(grantKey, grant);
+      this.storage.set(grantKey, grant);
     }
 
     if (payload.userCode) {
-      storage.set(userCodeKeyFor(payload.userCode), id);
+      this.storage.set(userCodeKeyFor(payload.userCode), id);
     }
 
-    storage.set(key, payload, {ttl: expiresIn * 1000});
+    this.storage.set(key, payload, {ttl: expiresIn * 1000});
     return Promise.resolve();
   }
 
   findByUid(uid: string): Promise<AdapterPayload | void | undefined> {
-    for (const [_, value] of storage.entries()) {
+    for (const [_, value] of this.storage.entries()) {
       if (typeof value === "object" && "uid" in value && value.uid === uid) {
         return Promise.resolve(value as AdapterPayload);
       }
@@ -104,13 +108,26 @@ class MemoryAdapter implements Adapter {
 
   revokeByGrantId(grantId: string): Promise<void | undefined> {
     const grantKey = grantKeyFor(grantId);
-    const grant = storage.get(grantKey) as string[] | undefined;
+    const grant = this.storage.get(grantKey) as string[] | undefined;
     if (grant) {
-      grant.forEach((token) => storage.delete(token));
-      storage.delete(grantKey);
+      grant.forEach((token) => this.storage.delete(token));
+      this.storage.delete(grantKey);
     }
     return Promise.resolve();
   }
 }
+
+/**
+ * An adapter class with storage of its own. Each provider build gets one, so a provider built again
+ * by the in-process restart starts empty (as after a full process restart): login sessions,
+ * grants, interactions and tokens of the previous provider are gone, and a request the previous
+ * provider is still finishing can only write to the previous storage.
+ */
+export const createAdapter = (): typeof MemoryAdapter => {
+  const store = newStorage();
+  return class extends MemoryAdapter {
+    constructor(name: string) { super(name, store); }
+  };
+};
 
 export default MemoryAdapter;

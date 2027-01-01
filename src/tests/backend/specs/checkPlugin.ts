@@ -103,6 +103,33 @@ describe(`${__filename} templates`, function () {
     }
   });
 
+  it('agents-rules.yml checks the shared AGENTS.md block against core', function () {
+    const block = read('agents-shared-rules.md');
+    assert.match(block, /^<!-- BEGIN etherpad-shared-rules -->\n/);
+    assert.match(block, /\n<!-- END etherpad-shared-rules -->\n$/);
+    assert.match(block, /https:\/\/github\.com\/ether\/etherpad\/blob\/develop\/AGENTS\.md/);
+    const yml = read('agents-rules.yml');
+    assert.match(yml, /raw\.githubusercontent\.com\/ether\/etherpad\/develop\/bin\/plugins\/lib\/agents-shared-rules\.md/);
+    assert.match(yml, /diff -u/);
+    // Runs from the base branch and never checks out the pull request.
+    assert.match(yml, /^  pull_request_target:$/m);
+    assert.doesNotMatch(yml, /actions\/checkout/);
+  });
+
+  it('test-and-release.yml tests pull requests but publishes only from a push', function () {
+    const yml = read('test-and-release.yml');
+    // Fork pull requests have no push run in the plugin repo, so the tests
+    // have to run on pull_request. pull_request_target would run fork code
+    // with the repo's secrets.
+    assert.match(yml, /^  pull_request:$/m);
+    assert.doesNotMatch(yml, /^  pull_request_target:/m);
+    // The default token is read-only; only the release job may write.
+    assert.match(yml, /^permissions:\n  contents: read\n\n/m);
+    const release = yml.slice(yml.indexOf('\n  release:\n'));
+    assert.match(release, /if: \$\{\{ github\.event_name != 'pull_request' && /);
+    assert.match(release, /id-token: write/);
+  });
+
   it('lint.yml takes pnpm from core, not from the plugin', function () {
     const yml = read('lint.yml');
     assert.match(yml, /repository: ether\/etherpad\n\s+path: core\n/);

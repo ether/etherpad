@@ -14,7 +14,7 @@ Etherpad runs on your server, under your governance. No telemetry. No upsells. A
 
 The code is Apache 2.0. The data format is open. It [scales to thousands of simultaneous editors per pad](http://scale.etherpad.org/). Translated into 105 languages. Extended through hundreds of plugins. Used by Wikimedia, governments, public-sector institutions, and self-hosters worldwide since 2009.
 
-[Full data export](https://github.com/ether/etherpad/wiki/Understanding-Etherpad's-Full-Data-Export-capabilities) is built in. The history is yours.
+[Full data export](https://docs.etherpad.org/faq.html#back-up-a-single-pad) is built in. The history is yours.
 
 ## Try it out
 
@@ -78,12 +78,17 @@ curl -fsSL https://raw.githubusercontent.com/ether/etherpad/master/bin/installer
 irm https://raw.githubusercontent.com/ether/etherpad/master/bin/installer.ps1 | iex
 ```
 
-Both installers clone Etherpad into `./etherpad-lite`, install dependencies, and
+Both installers clone Etherpad into `./etherpad`, install dependencies, and
 build the frontend. When the installer finishes, run:
 
 ```sh
-cd etherpad-lite && pnpm run prod
+cd etherpad && pnpm run prod
 ```
+
+Re-running an installer updates an existing install. An `./etherpad-lite`
+folder from an older install keeps being used; in that case run
+`cd etherpad-lite && pnpm run prod` instead. The installer prints the right
+command when it finishes.
 
 Then open <http://localhost:9001>.
 
@@ -195,12 +200,11 @@ http://127.0.0.1:9001/admin/plugins).
 Alternatively, you can install plugins from the command line:
 
 ```sh
-cd /path/to/etherpad-lite
+cd /path/to/etherpad
 pnpm run plugins i ep_${plugin_name}
 ```
 
-Also see [the plugin wiki
-article](https://github.com/ether/etherpad/wiki/Available-Plugins).
+Also see [the plugin list](https://etherpad.org/plugins).
 
 ### Suggested Plugins
 
@@ -298,7 +302,7 @@ playing!
 
 ## Helpful resources
 
-The [wiki](https://github.com/ether/etherpad/wiki) is your one-stop
+The [documentation](https://docs.etherpad.org) is your one-stop
 resource for Tutorials and How-to's.
 
 Documentation can be found in `doc/`.
@@ -327,11 +331,8 @@ Guidelines**](https://github.com/ether/etherpad/blob/master/CONTRIBUTING.md)
 ### HTTP API
 
 Etherpad is designed to be easily embeddable and provides a [HTTP
-API](https://github.com/ether/etherpad/wiki/HTTP-API) that allows your web
-application to manage pads, users and groups. It is recommended to use the
-[available client
-implementations](https://github.com/ether/etherpad/wiki/HTTP-API-client-libraries)
-in order to interact with this API.
+API](https://docs.etherpad.org/api/http_api.html) that allows your web
+application to manage pads, users and groups.
 
 OpenAPI (previously swagger) definitions for the API are exposed under
 `/api/openapi.json`.
@@ -358,7 +359,7 @@ send pull request to each plugin individually.
 
 ## FAQ
 
-Visit the **[FAQ](https://github.com/ether/etherpad/wiki/FAQ)**.
+Visit the **[FAQ](https://docs.etherpad.org/faq.html)**.
 
 ## Sponsors
 

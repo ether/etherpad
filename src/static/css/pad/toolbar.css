@@ -198,8 +198,17 @@
   border: none;
   margin-left: 5px;
 }
-.mobile-layout .toolbar ul.menu_right > li a:not(.selected) {
+/* Only the resting state goes transparent: on hover the button keeps the
+   background the skin gives it, as it does in the desktop layout. Touch
+   screens keep :hover on the last tapped button, so there the bar stays
+   transparent in every state, as before. */
+.mobile-layout .toolbar ul.menu_right > li a:not(.selected):not(:hover) {
   background-color: transparent;
+}
+@media (hover: none) {
+  .mobile-layout .toolbar ul.menu_right > li a:not(.selected) {
+    background-color: transparent;
+  }
 }
 
 /* Keep that bottom bar above the on-screen keyboard instead of behind it. iOS
@@ -210,4 +219,26 @@
    browsers and phones with the keyboard closed keep `bottom: 0`. */
 .mobile-layout.keyboard-open .toolbar .menu_right {
   bottom: var(--keyboard-inset, 0px);
+}
+
+/* While the keyboard is open for typing into the pad itself, hide that bottom
+   bar: typing only needs the formatting toolbar at the top, and the pad gets
+   the bar's height back. The bar is collapsed rather than taken out of the
+   layout, so it still marks where the editor ends (pad_editbar.ts reserves its
+   height, now 0, as --actionbar-height) and it reappears in place when the
+   keyboard closes or focus moves to the chat box or another input on the
+   page. Hidden, it takes no touches: a finger meant for scrolling no longer
+   lands on it. pad_editbar.ts only sets the class in the mobile layout. #8597 */
+.mobile-layout.keyboard-open-in-pad .toolbar .menu_right {
+  height: 0;
+  border-top: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+/* The default padding goes too, at the specificity of the rule that sets it,
+   so padding a skin deliberately gives the bar (a safe-area inset, say) is
+   still kept clear of the editor. */
+.keyboard-open-in-pad .toolbar .menu_right {
+  padding-top: 0;
+  padding-bottom: 0;
 }

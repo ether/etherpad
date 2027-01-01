@@ -84,9 +84,9 @@ Then open `http://localhost:9001`.
 Supported export types:
 
 - **Native (no extra dependencies):** `txt`, `html`, `etherpad`, `docx`, `pdf`.
-- **Via LibreOffice:** `odt`, `doc`, `rtf` — these require the `soffice` setting
-to point at a LibreOffice executable. See the office-format notes in the
-[Docker chapter](./docker.md).
+- **Via LibreOffice:** `odt`, `doc` — these require the `soffice` setting
+to point at a LibreOffice executable. See
+[How do I enable more import and export formats?](#how-do-i-enable-more-import-and-export-formats)
 
 ### Fonts in native PDF export
 
@@ -139,6 +139,10 @@ curl -s "${ETHERPAD_HOST}/api/${ETHERPAD_API_VERSION}/listAllPads?apikey=${ETHER
   | jq -r '.data.padIDs[]'
 ```
 
+An API key only works when `authenticationMethod` is set to `apikey` in
+`settings.json`. With the default, `sso`, send an OAuth token instead; see
+[Authentication](./api/http_api.md#authentication) in the HTTP API chapter.
+
 For an interactive list with management actions, install the `ep_adminpads2`
 plugin and browse to `/admin/pads`.
 
@@ -186,6 +190,28 @@ appropriate to your backend (for example `mysqldump` for MySQL/MariaDB,
 `dirty`/`rusty` engines while Etherpad is stopped). A regular, automated dump of
 the database is the canonical backup for a production instance.
 
+For example, with a database and user both called `etherpad`:
+
+```bash
+# MySQL / MariaDB: back up, then restore into an empty database
+mysqldump --single-transaction -u etherpad -p etherpad > etherpad.sql
+mysql -u etherpad -p etherpad < etherpad.sql
+
+# PostgreSQL: back up, then restore into an empty database
+pg_dump -Fc -U etherpad etherpad > etherpad.dump
+pg_restore -U etherpad -d etherpad etherpad.dump
+```
+
+Run the dump from cron or a systemd timer, keep several days of copies, and
+keep at least one copy off the server. Stop Etherpad before you restore.
+
+Besides the database, keep a copy of these files from the Etherpad folder:
+`settings.json` (and `credentials.json` if you use one), `APIKEY.txt`,
+`SESSIONKEY.txt` and `var/session-credential.key`. Without the key files a
+restored instance still has every pad, but API clients need the new key and
+everyone has to log in again. Note which plugins you installed, too
+(`pnpm run plugins ls`), so you can install them again.
+
 ### Back up a single pad
 
 Export the pad over HTTP by appending `/export/<type>` to its URL. Plain text,
@@ -215,6 +241,54 @@ number you want.
 If a pad is corrupt, use the CLI repair tools (`checkPad`, `repairPad`,
 `rebuildPad`) documented in the [CLI chapter](./cli.md). Always back up the database before
 running write operations.
+
+## How do I enable more import and export formats?
+
+Without any extra software Etherpad imports `.txt`, `.html`, `.etherpad` and
+`.docx` files, and exports plain text, HTML, Etherpad, Word (`.docx`) and PDF.
+
+To import `.pdf`, `.odt`, `.doc` and `.rtf` files, and to export `.odt` and
+`.doc`, install [LibreOffice](https://www.libreoffice.org/) on the server and
+tell Etherpad where its `soffice` program is:
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install libreoffice
+# Fedora / RHEL
+sudo dnf install libreoffice
+
+which soffice   # for example /usr/bin/soffice
+```
+
+On macOS with Homebrew (`brew install --cask libreoffice`) the program is
+`/Applications/LibreOffice.app/Contents/MacOS/soffice`.
+
+Then set the path in `settings.json` and restart Etherpad:
+
+```json
+"soffice": "/usr/bin/soffice"
+```
+
+Once `soffice` is set, LibreOffice also handles the `.docx` and `.pdf`
+conversions that otherwise run inside Etherpad. If the path is wrong, Etherpad
+logs an error at startup and carries on without LibreOffice. For the Docker
+image, see the office-format notes in the [Docker chapter](./docker.md).
+
+## How do I stop people from creating new pads?
+
+Set `editOnly` to `true` in `settings.json`. People can still open and edit
+pads that exist, but a pad that does not exist yet can only be created through
+the [HTTP API](./api/http_api.md), for example with `createPad`.
+
+If people log in with Etherpad's own accounts (`requireAuthentication` and the
+`users` list in `settings.json`), you can decide per account instead: an
+account with `"canCreate": false` can edit but not create pads, and one with
+`"readOnly": true` can only read. See [Accounts in `users`](./configuration.md#accounts-in-users).
+
+To go further and let people into pads only through your own application, set
+`requireSession` to `true`. Then only group pads can be opened, and only by
+someone with a session that your application created through the API
+(`createSession`).
 
 ## How do I limit history or prune revisions?
 

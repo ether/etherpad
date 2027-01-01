@@ -99,7 +99,14 @@ credentials do not count.
 
 This covers HTTP basic auth (pads with `requireAuthentication` and
 `/admin-auth/`, including passwords checked by an `authenticate` plugin), the
-built-in OIDC provider's login form and the HTTP API key. Plugins that read
+built-in OIDC provider's login form, client authentication at the built-in
+OIDC provider (a wrong `client_secret` at `/oidc/token` and the provider's
+other endpoints) and the HTTP API key. The HTTP API key and OIDC client
+authentication each have their own per-IP counter with the `maxPerIp` limit,
+separate from logins. An OIDC request that authenticates a client holds its
+point until it is answered, so more than `maxPerIp` such requests in flight at
+once from one IP are refused too; the authorization, userinfo and logout
+endpoints are not counted. Plugins that read
 credentials from somewhere other than an `Authorization: Basic` header are not
 covered.
 
@@ -241,12 +248,22 @@ so that people who find a problem can reach whoever runs the instance. Set
 
 * Each entry is either a plain email address (`admin@example.org`, served as
   `mailto:admin@example.org`) or a URI starting with `mailto:`, `https://` or
-  `tel:`. An array keeps the order you list the entries in.
+  `tel:`. An array keeps the order you list the entries in; a single string,
+  or an individual array entry, may also hold several contacts separated by
+  commas or semicolons, which is how several contacts entered in the
+  one-line admin settings field arrive. A single address containing a comma
+  followed by something that looks like another contact (for example
+  `https://example.org/contact?topic=bug,area:web`) is rejected, because the
+  comma is read as a list separator and the part after it is not a valid
+  contact.
 * Entries containing control characters or spaces, anything that is not a plain
   email address or one of those three schemes (`http://` URLs are not allowed by
   RFC 9116), and malformed values such as `admin..ops@example.org` or
-  `https://example.org:abc` are skipped, with a single warning logged when
-  settings load.
+  `https://example.org:abc` are skipped. When settings load, Etherpad logs one
+  warning per skipped entry that names the value and the reason (for example
+  `Security Team <security@example.org>` is skipped because only the address
+  may be given), and the admin home page says that a contact is set but was
+  rejected, with the reasons, instead of saying that none is configured.
 * The default is `null`, which means no contact is configured: both paths answer
   `404`. Etherpad never invents a contact for you.
 
@@ -294,6 +311,17 @@ page, install the new one before removing the old one.
   it logs a warning and uses a temporary key, so those sessions have to log in
   again after each restart. In Docker, keep `var/` on a volume so the key survives
   a new container.
+* **Logging out.** The admin page has a **Log out** button. It ends the session
+  (`POST /admin-auth/logout`): the stored session is replaced with a marker that
+  keeps requests still running with it from bringing it back, its cookie is
+  cleared, and the pad and admin connections it opened on this Etherpad process
+  are closed, so the next visit asks for the password again. Browsers must send
+  the `X-Requested-With` header the admin page sends, so another site cannot log
+  an admin out. If you typed the password into the browser's own basic-auth
+  prompt (with `requireAuthentication`), the browser keeps sending it until it is
+  closed, which logs the admin page and pads straight back in. With several
+  Etherpad processes sharing one database, connections open on the other
+  processes are not closed by the logout.
 * **After upgrading**, sessions created by the built-in login of an older version
   have to log in once more. A session from an older version is ended when no
   authentication plugin is installed, when its user name is an account in `users`,

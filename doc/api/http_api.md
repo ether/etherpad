@@ -10,11 +10,29 @@ The API gives another web application control of the pads. The basic functions a
 
 The API is designed in a way, so you can reuse your existing user system with their permissions, and map it to Etherpad. Means: Your web application still has to do authentication, but you can tell Etherpad via the api, which visitors should get which permissions. This allows Etherpad to fit into any web application and extend it with real-time functionality. You can embed the pads via an iframe into your website.
 
-Take a look at [HTTP API client libraries](https://github.com/ether/etherpad-lite/wiki/HTTP-API-client-libraries) to check if a library in your favorite programming language is available.
+Client libraries can be generated from the [OpenAPI definitions](#openapi) below.
 
 ### OpenAPI
 
 OpenAPI (formerly swagger) definitions are exposed under `/api/openapi.json` (latest) and `/api/{version}/openapi.json`. You can use official tools like [Swagger Editor](https://editor.swagger.io/) to view and explore them.
+
+### Client libraries and integrations
+
+The API is plain HTTP, so any HTTP client works, and you can generate a client in most languages from the OpenAPI definitions. These libraries and integrations were still maintained when this list was last checked (December 2026). A library that authenticates with an API key, such as PyEtherpadLite, needs `authenticationMethod` set to `apikey` in `settings.json` (see [Authentication](#authentication)).
+
+Libraries:
+
+* Python: [PyEtherpadLite](https://github.com/Alienmaster/PyEtherpadLite) (`pip install pyetherpadlite`).
+* Rust: [opentalk-etherpad-client](https://crates.io/crates/opentalk-etherpad-client), written for OpenTalk; it covers the calls OpenTalk needs, not the whole API.
+* Node.js, real time: [etherpad-cli-client](https://github.com/ether/etherpad-cli-client) does not use the HTTP API. It connects to a pad the way a browser does, to read changes as they happen or to add text, from Node.js code or the command line. It only works while `loadTest` is enabled, which turns off authentication for the whole instance, so use it on test instances only (see [Load testing](../deployment.md#load-testing)).
+
+Applications that embed Etherpad:
+
+* Nextcloud: [Etherpad integration for Nextcloud](https://github.com/ether/etherpad-integration-for-nextcloud) and [Ownpad](https://github.com/otetard/ownpad).
+* MediaWiki: [Extension:EtherpadLite](https://www.mediawiki.org/wiki/Extension:EtherpadLite).
+* Moodle: [mod_etherpadlite](https://github.com/moodlehu/moodle-mod_etherpadlite).
+
+If you maintain another library or integration, open a pull request that adds it here.
 
 ## Examples
 
@@ -87,7 +105,7 @@ A portal (such as WordPress) wants to transform the contents of a pad that multi
 
 Portal retrieves the contents of the pad for entry into the db as a blog post:
 
-> Request: `http://pad.domain/api/1/getText?&padID=g.s8oes9dhwrvt0zif$123`
+> Request: `http://pad.domain/api/1/getText?padID=g.s8oes9dhwrvt0zif$123`
 >
 > Response: `{code: 0, message:"ok", data: {text:"Welcome Text"}}`
 
@@ -163,6 +181,8 @@ Responses are valid JSON in the following format:
 
 Authentication works via an OAuth token that is sent with each request as an Authorization header, i.e. `Authorization: Bearer YOUR_TOKEN`. You can add new clients that can sign in via the API by adding new entries to the sso section in the settings.json.
 
+If `authenticationMethod` is set to `apikey` in `settings.json` (the default is `sso`), the API uses a single key instead: Etherpad reads it from `APIKEY.txt` in the Etherpad folder, and creates that file with a random key if it is missing. Send it with each request as an `apikey` parameter (query string or POST body) or `apikey` header.
+
 
 #### Example for browser login clients
 
@@ -182,15 +202,15 @@ This example illustrates how to add a new client that can sign in via the API us
 #### Example for services
 
 This example illustrates how to add a new client that can sign in via the API using the client credentials method. This method is used for services trying to sign in to the API where there is no browser.
-E.g. a service that creates a pad for a user or a service that inserts a text into a pad. Just make sure that the secret is complex enough as anybody who knows the secret can access the API.
+E.g. a service that creates a pad for a user or a service that inserts a text into a pad. A token issued to such a client has full access to the HTTP API, so the client secret must be long and random (for example the output of `openssl rand -hex 32`); never use the placeholder below as it is.
 
 ```json
       {
   "client_id": "client_credentials",
   "redirect_uris": [],
   "response_types": [],
-  "grant_types": ["code"],
-  "client_secret": "client_credentials",
+  "grant_types": ["client_credentials"],
+  "client_secret": "<long random secret>",
   "extraParams": [
     {
       "name": "admin",
@@ -202,7 +222,7 @@ E.g. a service that creates a pad for a user or a service that inserts a text in
 
 Obtain a Bearer token:
 
-`curl --request POST --url 'https://your.server.tld/oidc/token' --header 'content-type: application/x-www-form-urlencoded' --data grant_type=client_credentials --data client_id=client_credentials --data client_secret=client_credentials`
+`curl --request POST --url 'https://your.server.tld/oidc/token' --header 'content-type: application/x-www-form-urlencoded' --data grant_type=client_credentials --data client_id=client_credentials --data-urlencode 'client_secret=<long random secret>'`
 
 
 ### Node Interoperability

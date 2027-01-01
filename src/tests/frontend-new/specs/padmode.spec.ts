@@ -328,6 +328,7 @@ test.describe('in-pad history mode', () => {
 
   test('users panel shows authors-at-this-revision in history mode', async ({page}) => {
     await goToNewPad(page);
+    await page.context().addCookies([{name: 'language', value: 'el', url: page.url()}]);
     await clearPadContent(page);
     await writeToPad(page, 'hello');
     await page.waitForTimeout(400);
@@ -338,12 +339,14 @@ test.describe('in-pad history mode', () => {
 
     // The authors row replaces the live-users table contents while in
     // history mode. Restored on exit.
-    const tbl = page.locator('#otheruserstable');
-    await expect(tbl.locator('.history-authors-row')).toBeAttached();
+    const authors = page.locator('#otheruserstable .history-authors-row');
+    await expect(authors).toContainText(/\b1\b/);
+    await expect(authors).toContainText(/\p{Script=Greek}/u);
+    await expect(authors).not.toContainText('{[');
 
     await page.locator('#history-banner-return').click();
     await expect(page.locator('body.history-mode')).toHaveCount(0);
-    await expect(tbl.locator('.history-authors-row')).toHaveCount(0);
+    await expect(authors).toHaveCount(0);
   });
 
   test('history iframe occupies the editor flex slot so side panels sit beside it', async ({page}) => {

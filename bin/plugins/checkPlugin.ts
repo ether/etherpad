@@ -239,6 +239,17 @@ log4js.configure({
   }));
   await checkFile('bin/plugins/lib/dependabot.yml', '.github/dependabot.yml');
 
+  // agents-rules.yml fails when the shared block in AGENTS.md differs from
+  // bin/plugins/lib/agents-shared-rules.md, so only plugins that already carry
+  // the block get it. Adding the block is a reviewed PR, not part of this sync.
+  let agentsMd = '';
+  try {
+    agentsMd = await fsp.readFile(`${pluginPath}/AGENTS.md`, 'utf8');
+  } catch (err) { /* no AGENTS.md */ }
+  if (agentsMd.includes('<!-- BEGIN etherpad-shared-rules -->')) {
+    await checkFile('bin/plugins/lib/agents-rules.yml', '.github/workflows/agents-rules.yml');
+  }
+
   if (!files.includes('package.json')) {
     logger.warn('no package.json, please create');
   } else {
@@ -504,10 +515,10 @@ log4js.configure({
   if (files.includes('static')) {
     const staticFiles = await fsp.readdir(`${pluginPath}/static`);
     if (!staticFiles.includes('tests')) {
-      logger.warn('Test files not found, please create tests.  https://github.com/ether/etherpad/wiki/Creating-a-plugin#writing-and-running-front-end-tests-for-your-plugin');
+      logger.warn('Test files not found, please create tests.  https://docs.etherpad.org/PLUGIN_FRONTEND_TESTS.html');
     }
   } else {
-    logger.warn('Test files not found, please create tests.  https://github.com/ether/etherpad/wiki/Creating-a-plugin#writing-and-running-front-end-tests-for-your-plugin');
+    logger.warn('Test files not found, please create tests.  https://docs.etherpad.org/PLUGIN_FRONTEND_TESTS.html');
   }
 
   // Update all dependencies to their latest compatible versions.

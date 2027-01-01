@@ -88,6 +88,33 @@ describe(__filename, function () {
           /application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/,
           `unexpected content-type: ${res.headers['content-type']}`);
     });
+
+    // The pad, the text export and the HTML export all show "two" as 2.
+    it('continues a numbered list after an indented bullet', async function () {
+      const pad = await padManager.getPad(`docxListNumbers_${common.randomString()}`, '');
+      try {
+        await require('../../../node/utils/ImportHtml').setPadHTML(pad,
+            '<html><body><ol class="number"><li>one<ul class="bullet"><li>note</li></ul></li>' +
+            '<li>two<ol class="number"><li>nested</li></ol></li></ol></body></html>');
+        const res = await agent.get(`/p/${pad.id}/export/docx`)
+            .buffer(true)
+            .parse((resp: any, callback: any) => {
+              const chunks: Buffer[] = [];
+              resp.on('data', (chunk: Buffer) => chunks.push(chunk));
+              resp.on('end', () => callback(null, Buffer.concat(chunks)));
+            })
+            .expect(200);
+        const zip = await require('jszip').loadAsync(res.body);
+        const xml: string = await zip.file('word/numbering.xml').async('text');
+        // The first number of each numbered list, in the order of the document.
+        const starts = xml.split('<w:abstractNum ').slice(1)
+            .filter((list) => !list.includes('w:val="bullet"'))
+            .map((list) => /<w:start w:val="(\d+)"/.exec(list)![1]);
+        assert.deepEqual(starts, ['1', '2', '1']);
+      } finally {
+        await pad.remove();
+      }
+    });
   });
 
   describe('native PDF export (#7538)', function () {
@@ -1160,6 +1187,59 @@ hello<br>world
       assert.strictEqual(out,
           '<p>Welcome!</p><p></p><p>Body text.<br>More text.</p>');
     });
+
+    it('does not put lists inside a <p>', function () {
+      const list = '<ul><li>x<ul title="a > b"><li>y</li></ul></li></ul>';
+      assert.strictEqual(wrapLooseLines(`A<br>${list}B<br>`), `<p>A</p>${list}<p>B</p>`);
+      assert.strictEqual(wrapLooseLines(`${list}${list}`), `${list}${list}`);
+    });
+
+    it('keeps the blank lines around a list', function () {
+      // The end of a list is the end of its line, so one <br> after it is a blank line.
+      const list = '<ol><li>x</li></ol>';
+      assert.strictEqual(wrapLooseLines(`A<br><br>${list}<br>B<br>`),
+          `<p>A</p><p></p>${list}<p></p><p>B</p>`);
+      assert.strictEqual(wrapLooseLines(`${list}<br>`), `${list}<p></p>`);
+      assert.strictEqual(wrapLooseLines('<br><ul><li>x</li></ul>'),
+          '<p></p><ul><li>x</li></ul>');
+      assert.strictEqual(wrapLooseLines('<br><br><ul><li>x</li></ul>A<br>'),
+          '<p></p><p></p><ul><li>x</li></ul><p>A</p>');
+    });
+
+    it('ignores one <br> after the block of a plugin', function () {
+      assert.strictEqual(wrapLooseLines('A<br><h1>T</h1><br>B<br><h1>T</h1><br><br>C<br>'),
+          '<p>A</p><h1>T</h1><p>B</p><h1>T</h1><p></p><p>C</p>');
+    });
+
+    it('gives each line of a list its own paragraph in Word', async function () {
+      let mammoth: any;
+      try { mammoth = require('mammoth'); } catch { return this.skip(); }
+      const buffer = await require('html-to-docx')(
+          wrapLooseLines('A<br><ul><li>B</li><li>C</li></ul>D<br>'));
+      const {value} = await mammoth.convertToHtml({buffer});
+      assert.strictEqual(value, '<p>A</p><ul><li>B</li><li>C</li></ul><p>D</p>');
+    });
+  });
+
+  describe('keepListStart', function () {
+    const {keepListStart} = require('../../../node/utils/ExportSanitizeHtml');
+
+    it('renames only the start of a numbered list', function () {
+      const html = '<ol start="2" class="number"><li>start="3"</li></ol><ol class="x" start="4">';
+      assert.strictEqual(keepListStart(html),
+          '<ol data-start="2" class="number"><li>start="3"</li></ol><ol class="x" data-start="4">');
+      for (const same of ['<ol class="number">', '<ul start="2">', '<ol data-start="2">',
+        '<ol start="x">', '<ol start="-1">']) {
+        assert.strictEqual(keepListStart(same), same);
+      }
+    });
+
+    it('leaves out a start that is too large for Word', function () {
+      assert.strictEqual(keepListStart('<ol start="32767">'), '<ol data-start="32767">');
+      for (const same of ['<ol start="32768">', '<ol start="100000000000000000000">']) {
+        assert.strictEqual(keepListStart(same), same);
+      }
+    });
   });
 
   describe('dropEmptyBlocks', function () {
@@ -1212,6 +1292,12 @@ hello<br>world
             collapseRedundantBrAfterBlocks(`<${tag}>x</${tag}><br>`),
             `<${tag}>x</${tag}>`,
             `expected </${tag}><br> collapsed`);
+      }
+    });
+
+    it('keeps <br> after a list, where it is a blank line', function () {
+      for (const html of ['<ul><li>x</li></ul><br>y<br>', '<ol><li>x</li></ol><br><br>y<br>']) {
+        assert.strictEqual(collapseRedundantBrAfterBlocks(html), html);
       }
     });
 
@@ -1411,6 +1497,66 @@ hello<br>world
       assert.ok(visible.includes('two'), `expected "two" in: ${visible}`);
       assert.ok(visible.includes('alpha'), `expected "alpha" in: ${visible}`);
       assert.ok(visible.includes('beta'), `expected "beta" in: ${visible}`);
+    });
+
+    // The visible text with the y coordinate of its line, top line first.
+    // pdfkit writes one `1 0 0 1 x y Tm` per run, with y counted from the
+    // bottom of the page.
+    const renderLines = async (html: string): Promise<{y: number, text: string}[]> => {
+      const lines = new Map<number, string>();
+      for (const [, y, ops] of (await renderText(html))
+          .matchAll(/1 0 0 1 [\d.]+ ([\d.]+) Tm([\s\S]*?)ET/g)) {
+        lines.set(Number(y), (lines.get(Number(y)) || '') + decodeVisibleText(ops));
+      }
+      return [...lines].map(([y, text]) => ({y, text: text.trim()})).sort((a, b) => b.y - a.y);
+    };
+
+    it('starts a new line for text after a list', async function () {
+      // The last one has an empty line in between.
+      for (const [after, distance] of
+        [['after<br>', 1], ['<strong>after</strong>', 1], ['<br>after<br>', 2]] as const) {
+        const lines = await renderLines(`<ul><li>one</li><li>two</li></ul>${after}`);
+        assert.deepEqual(lines.map((l) => l.text), ['\x95 one', '\x95 two', 'after']);
+        const [one, two, last] = lines.map((l) => l.y);
+        assert.ok(two - last >= distance * (one - two), `"${after}" starts ${two - last}pt ` +
+            `below the last item, the items are ${one - two}pt apart`);
+      }
+    });
+
+    it('continues the numbers of an <ol start>', async function () {
+      const lines = await renderLines(
+          '<ol><li>one</li></ol><ul><li>note</li></ul><ol start="2"><li>two</li><li>three</li></ol>');
+      assert.deepEqual(lines.map((l) => l.text), ['1. one', '\x95 note', '2. two', '3. three']);
+    });
+
+    it('draws no marker for an item that only holds a nested list', async function () {
+      // How ExportHtml writes a second-level item without a first-level one.
+      const lines = await renderLines('<ol><li><ol><li>deep</li></ol></li><li>top</li></ol>');
+      assert.deepEqual(lines.map((l) => l.text), ['1. deep', '1. top']);
+    });
+
+    it('draws no bullet for indented text', async function () {
+      // How ExportHtml writes a line that was only indented.
+      const lines = await renderLines(
+          '<ul class="indent" style="list-style-type: none;"><li>indented</li></ul>');
+      assert.deepEqual(lines.map((l) => l.text), ['indented']);
+    });
+
+    it('keeps the spaces between formatted words', async function () {
+      const lines = await renderLines(
+          '<p>\n  <strong>bold</strong> <em>italic</em> l&#224; &#233;t&#233;\n</p>\n<p>next</p>');
+      assert.deepEqual(lines.map((l) => l.text), ['bold italic l\xe0 \xe9t\xe9', 'next']);
+    });
+
+    it('ends underline, strikethrough and links with their element', async function () {
+      // pdfkit strokes one line per underlined or struck run and adds one
+      // annotation per linked run.
+      const count = async (html: string, re: RegExp) =>
+        ((await renderText(html)).match(re) || []).length;
+      assert.equal(await count('<p><u>one</u> two <b>three</b></p>', /^S$/gm), 1);
+      assert.equal(await count('<p><s>one</s> two <b>three</b></p>', /^S$/gm), 1);
+      assert.equal(await count(
+          '<p><a href="https://etherpad.org">site</a> two <b>three</b></p>', /\/URI \(/g), 1);
     });
 
     it('emits link annotations for <a href>', async function () {

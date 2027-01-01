@@ -559,7 +559,12 @@ pre {
 }
 
 .ToastRootSuccess {
-  background-color: lawngreen;
+  background-color: var(--ep-accent-tint);
+  border-left: 6px solid var(--ep-accent);
+}
+
+.ToastRootSuccess > .ToastTitle {
+  color: var(--ep-forest);
 }
 
 .ToastRootFailure {
@@ -1029,7 +1034,8 @@ input, button, select, optgroup, textarea {
 
 .sidebar-nav .sidebar-nav-item,
 .sidebar-nav .sidebar-nav-item:link,
-.sidebar-nav .sidebar-nav-item:visited {
+.sidebar-nav .sidebar-nav-item:visited,
+.sidebar-nav .sidebar-logout {
   position: relative;
   display: flex;
   align-items: center;
@@ -1044,7 +1050,8 @@ input, button, select, optgroup, textarea {
   white-space: nowrap;
   overflow: hidden;
 }
-.sidebar-nav .sidebar-nav-item:hover {
+.sidebar-nav .sidebar-nav-item:hover,
+.sidebar-nav .sidebar-logout:hover {
   background: rgba(255,255,255,.08);
   color: #fff;
   text-decoration: none;
@@ -1062,6 +1069,16 @@ input, button, select, optgroup, textarea {
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--ep-accent-h);
+}
+
+.sidebar-nav button.sidebar-logout {
+  width: 100%;
+  margin-top: 8px;
+  border: none;
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
 .sidebar-nav-icon {
@@ -1112,7 +1129,8 @@ input, button, select, optgroup, textarea {
   justify-content: center;
   padding: 16px 0;
 }
-#wrapper.closed .sidebar-nav-item {
+#wrapper.closed .sidebar-nav-item,
+#wrapper.closed .sidebar-logout {
   justify-content: center;
   padding: 9px 0;
 }

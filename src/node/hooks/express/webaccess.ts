@@ -355,7 +355,7 @@ exports.authnFailureDelayMs = 1000;
 const staticResources = [
   /^\/padbootstrap-[a-zA-Z0-9]+\.min\.js$/,
   /^\/timeSliderBootstrap-[a-zA-Z0-9]+\.min\.js$/,
-  /^\/manifest.json$/
+  /^\/manifest\.json$/
 ]
 
 // Response for an authorized admin on /admin-auth/*. GET /admin-auth/socket-token
@@ -384,6 +384,69 @@ const sendPadSocketToken = (req: any, res: any) => {
   res.json({token: padSocketToken(padCredentialBinding(req, settings.cookie?.prefix || ''))});
 };
 
+// The admin UI sends this header with the logout. Only a script can add it, and another origin
+// would need a CORS preflight that Etherpad never grants, so a cross-site form cannot log anyone
+// out. Requests from outside a browser (no Sec-Fetch-Site and no Origin) do not need it.
+const LOGOUT_HEADER = 'x-requested-with';
+
+const isLogoutPath = (path: string) => /^\/admin-auth\/logout\/?$/i.test(path);
+
+// POST /admin-auth/logout ends the caller's own session, so it needs no credentials. The session
+// record is replaced with a tombstone (see SessionStore.revoke) so that requests still running
+// with the session cannot bring it back, the session cookie is cleared and the sockets opened
+// with the session are disconnected (a connected socket keeps the copy of the session it was
+// opened with).
+const logout = async (req: any, res: any) => {
+  const fromBrowser = req.headers['sec-fetch-site'] != null || req.headers.origin != null;
+  if (fromBrowser && !req.headers[LOGOUT_HEADER]) {
+    return res.status(403).json({error: 'missing-logout-header'});
+  }
+  res.set('Cache-Control', 'no-store');
+  const cookieName = `${settings.cookie.prefix || ''}express_sid`;
+  const presented = String(req.headers.cookie || '').split(';')
+      .some((c: string) => c.trim().startsWith(`${cookieName}=`));
+  const clearCookie = () => res.clearCookie(cookieName, {
+    path: '/',
+    httpOnly: true,
+    secure: !!req.secure,
+    sameSite: settings.cookie.sameSite,
+  });
+  if (!presented) return res.status(204).end();
+  // Nobody is logged in with this session (or the cookie did not match a stored session).
+  if (req.session?.user == null) return res.status(204).end();
+  const sessionID = req.sessionID;
+  const username = req.session.user?.username;
+  try {
+    const store = req.sessionStore;
+    if (store != null && typeof store.revoke === 'function') {
+      await new Promise<void>((resolve, reject) => {
+        store.revoke(sessionID, (err: any) => err != null ? reject(err) : resolve());
+      });
+      // Nothing is left to save; without this express-session would write the session back.
+      delete req.session;
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        req.session.destroy((err: any) => err != null ? reject(err) : resolve());
+      });
+    }
+  } catch (err) {
+    httpLogger.error(`failed to end the session on logout: ${err}`);
+    return res.status(500).send('Internal Server Error');
+  }
+  // Every namespace, plugin ones included.
+  const io = require('./socketio').getIo();
+  const namespaces: any[] = io?._nsps != null ? Array.from(io._nsps.values()) : [];
+  for (const namespace of namespaces) {
+    for (const socket of Array.from(namespace?.sockets?.values?.() ?? []) as any[]) {
+      if (socket?.conn?.request?.sessionID === sessionID) socket.disconnect(true);
+    }
+  }
+  clearCookie();
+  httpLogger.info(`Logout${username ? ` of user ${JSON.stringify(username)}` : ''} ` +
+      `from IP ${anonymizeIp(req.ip, settings.ipLogging)}`);
+  return res.status(204).end();
+};
+
 const checkAccess = async (req:any, res:any, next: Function) => {
   // A session keeps the privileges its account had at login time unless every decision re-checks
   // them against the live settings.users. Do that before anything else reads req.session.user; an
@@ -403,11 +466,17 @@ const checkAccess = async (req:any, res:any, next: Function) => {
     }
   }
   if (req.method === 'GET' && req.path === '/pad-socket-token') return sendPadSocketToken(req, res);
+  if (req.method === 'POST' && isLogoutPath(req.path)) {
+    return await logout(req, res);
+  }
   const requireAdmin = req.path.toLowerCase().startsWith('/admin-auth');
-  for (const staticResource of staticResources) {
-    if (req.path.match(staticResource)) {
-      console.log(`Loading [${staticResource}] ${req.path}`);
-      return next()
+  // Only reads of these resources skip the access check.
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    for (const staticResource of staticResources) {
+      if (staticResource.test(req.path)) {
+        httpLogger.debug(`Serving ${req.path} without an access check`);
+        return next();
+      }
     }
   }
 

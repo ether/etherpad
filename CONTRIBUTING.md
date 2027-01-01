@@ -3,6 +3,10 @@
 
 **We have decided that LLM/Agent/AI contributions are fine as long as they are within the instructions set out by this document.**
 
+## Working on an issue
+
+Please don't ask to be assigned to an issue: just open a pull request (a draft is fine). We assign issues to people once they have shown real progress, so a PR is the best way to claim one. If you get stuck, ask for help on the issue, we're happy to help.
+
 ## Pull requests
 
 * PRs MUST include a non-empty description explaining what the change does and why
@@ -123,7 +127,7 @@ The docs are in the `doc/` folder in the git repository, so people can easily fi
 
 Documentation should be kept up-to-date. This means, whenever you add a new API method, add a new hook or change the database model, pack the relevant changes to the docs in the same pull request.
 
-You can build the docs e.g. produce html, using `make docs`. At some point in the future we will provide an online documentation. The current documentation in the github wiki should always reflect the state of `master` (!), since there are no docs in master, yet.
+You can build the docs e.g. produce html, using `make docs`. The published documentation is at https://docs.etherpad.org.
 
 ## Testing
 Front-end tests are found in the `src/tests/frontend/` folder in the repository. Run them by pointing your browser to `<yourdomainhere>/tests/frontend`.
@@ -143,5 +147,4 @@ Etherpad is much more than software.  So if you aren't a developer then worry no
  * Write proposals for grants
  * Co-Author and Publish CVEs
  * Work with SFC to maintain legal side of project
- * Maintain TODO page - https://github.com/ether/etherpad/wiki/TODO#IMPORTANT_TODOS
 

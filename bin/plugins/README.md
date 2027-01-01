@@ -70,6 +70,13 @@ listed in `SKIP_REPOS` in the workflow.
 checkPlugin does not bump the plugin version; the plugin's `npmpublish.yml`
 does that when the push lands.
 
+`test-and-release.yml` runs lint and tests on `push` and on `pull_request`, so
+pull requests from forks get CI too. On a pull request from a branch in the
+plugin repo the test jobs skip themselves, because the push run on the same
+commit already covers it. Only a push (or a dispatch) on the default branch
+runs the release job, which alone gets `contents: write` and `id-token: write`.
+Don't switch to `pull_request_target`: it would run fork code with secrets.
+
 Plugins lint with ESLint 9 and a flat config. checkPlugin keeps a plugin's own
 `eslint.config.*`, deletes a leftover stock `.eslintrc.cjs` next to it (ESLint 9
 ignores it), and moves a plugin that only has the stock `.eslintrc.cjs`, or no

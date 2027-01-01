@@ -9,7 +9,7 @@ const exportHandler = require('../../handler/ExportHandler');
 const importHandler = require('../../handler/ImportHandler');
 const padManager = require('../../db/PadManager');
 import readOnlyManager from '../../db/ReadOnlyManager';
-const rateLimit = require('express-rate-limit');
+const {rateLimit} = require('express-rate-limit');
 const securityManager = require('../../db/SecurityManager');
 const webaccess = require('./webaccess');
 import {

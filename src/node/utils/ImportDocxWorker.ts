@@ -9,7 +9,8 @@
  * - this module must not load Settings.ts, which reads settings.json when it
  * is imported.
  *
- * Only the resulting HTML or the error goes back to the caller.
+ * The paragraphs go to the caller, which returns the styles that plugins want for
+ * them, and then the resulting HTML or the error.
  */
 
 import {parentPort, workerData} from 'node:worker_threads';
@@ -23,7 +24,12 @@ const report = (message: any) => {
   if (port != null) port.postMessage(message);
 };
 
-convertDocxBuffer(Buffer.from(data.buffer), data.limits).then((html: string) => {
+const getStyles = (paragraphs: any[]) => new Promise((resolve) => {
+  port.once('message', resolve);
+  report({paragraphs});
+});
+
+convertDocxBuffer(Buffer.from(data.buffer), data.limits, getStyles).then((html: string) => {
   report({html});
 }, (err: any) => {
   // A limit that was hit is reported as such so the caller can refuse the

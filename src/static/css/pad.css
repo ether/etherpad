@@ -380,3 +380,18 @@ body.history-mode .history-authors-row {
   opacity: 0.85;
   padding: 6px 8px;
 }
+/* The live user list hides #otheruserstable when you are the only person
+   connected; in history mode it carries the authors row, so keep it shown. */
+body.history-mode #otheruserstable { display: table !important; }
+/* Author names and unnamed-author swatches copied from the timeslider. */
+body.history-mode .history-authors-row .author {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+body.history-mode .history-authors-row .author-anonymous {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  vertical-align: middle;
+}

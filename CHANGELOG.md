@@ -1,3 +1,65 @@
+# 3.6.0
+
+3.6.0 adds dark mode as a pad-wide setting, a Log out button for the admin page and a plugin hook for the paragraph styles of imported Word files. Pad updates are sent to a pad's clients with one broadcast, which cuts the server's work per change, and timeslider/history requests are faster. It also hardens a few places in logins and the built-in OIDC provider, and fixes a long list of Word, HTML and PDF import/export problems. Plugins that address pad rooms by the bare pad id, custom clients that send the session cookie in the URL and sites that rely on core aligning imported Word paragraphs need to check the Behaviour changes below; together with the new features they are why this is a minor release.
+
+### Behaviour changes
+
+- **Plugins — pad socket.io rooms are named `pad:<padId>` (#8867).** Pad rooms used the bare pad id in the default namespace; they now have a `pad:` prefix, so they can't share a name with any other room. The new `padMessageHandler.padRoom(padId)` returns a pad's room name and `padMessageHandler.getPadSockets(padId)` lists its sockets; both are documented under the `socketio` server hook. A plugin that sends to or looks up a pad room by the bare pad id (`io.sockets.in(padId)`, `socket.to(padId)`, `adapter.rooms.get(padId)`) no longer reaches the pad's sockets and has to use `padRoom()`. Plugins that use their own namespace are not affected. ep_webrtc 2.5.93 and ep_ai_chat 1.2.6 and later are updated.
+- **Import — core no longer aligns imported Word paragraphs (#8859, thanks @himavanthkar).** The alignment of `.docx` paragraphs is now set by plugins through the `importDocxParagraphStyles` hook (#8778). ep_align 11.0.94 and later do it; with an older ep_align, imported paragraphs are no longer aligned until the plugin is updated. Without ep_align nothing changes.
+- **socket.io — session cookies are read from the `Cookie` header only (#8832).** The handshake no longer falls back to a `cookie` query parameter. A custom node.js client that still sends `?cookie=` is treated as anonymous, and the server logs a warning; send the cookie with `extraHeaders: {cookie}` instead. Browsers and first-party clients are not affected.
+- **Settings — `securityContact` accepts a comma- or semicolon-separated string (#8776, thanks @danny-txt).** A value such as `"admin@example.org, https://example.org/security"`, as typed into the admin settings form, was rejected as a whole; it is now split into separate contacts. The admin page also says why a contact was rejected (#8808, issue #8767).
+- **OIDC — failed client authentications are rate limited (#8819).** The built-in OIDC provider's token and other client-authenticating endpoints now count failed client secrets per client IP under `loginFailureRateLimiting.maxPerIp`, with a counter separate from the login and API key counters. Once it is used up, requests get HTTP 429 with a `Retry-After` header.
+- **API — the text of a new pad is cleaned (#8790, thanks @PedroFlores199).** `createPad` and `createGroupPad` now turn `\r\n` into `\n` and tabs into spaces, as `setText`, `appendText` and `setHTML` already do. Existing pads don't change.
+- **Installer — the one-line installers install into `./etherpad` (#8823).** If `ETHERPAD_DIR` is unset and only `./etherpad-lite` exists, they keep using it so re-runs update existing installs.
+
+### New features
+
+- **Pads — dark mode as a pad-wide setting (#8860).** The Settings popup's "Pad-wide Settings" column has a Dark mode option. It is the default for viewers who haven't picked a theme themselves, and with "Enforce settings for other users" it applies to everyone. Pads that never set it behave as before.
+- **Admin — a Log out button that ends the admin session (#8824).** `POST /admin-auth/logout` ends the caller's session, clears its cookie and disconnects the sockets opened with it; the admin sidebar has a Log out button.
+- **Plugins — `importDocxParagraphStyles` hook (#8778, thanks @himavanthkar).** Plugins can style the paragraphs of an imported `.docx`; a paragraph's alignment is kept on its own paragraph.
+
+### Security hardening
+
+- **OIDC — an in-process restart ends provider logins (#8821).** The admin page's restart builds the built-in OIDC provider again; its login sessions, grants and interactions now start empty as after a full restart, so everyone signed in through the provider logs in again.
+- **Web access — only reads of public resources skip the access check (#8820).** The exemption for `/manifest.json` and the pad bootstrap bundles now matches those paths exactly and only for GET and HEAD.
+- **Translations — translated labels are rendered as text (#8833).** The history view and the import dialog no longer parse markup in a translation string.
+- **OAuth — safer `client_credentials` example (#8851).** The HTTP API docs use a placeholder secret, and `client_credentials` and the placeholder are on the weak SSO client secret warning list.
+
+### Notable enhancements
+
+- **Performance — one broadcast per group of clients for pad updates (#8866).** Each revision is read once per update, and clients that need the same message get it from one broadcast instead of one emit each; server CPU per change dropped by about 46% with 60 users on a pad.
+- **Performance — faster changeset code (#8802, #8865).** The easysync classes and helpers no longer create closures per object or per call; timeslider history requests for a pad with 10,000 revisions were 48–65% faster.
+- **History — history mode follows the live pad's view settings (#8872).** Line numbers, author colours and font in history mode now match the live editor, including settings from the URL or plugins such as ep_hide_line_numbers, without saving them to the prefs cookie.
+- **Mobile — the bottom bar hides while the keyboard is open (#8812, issue #8597).** While editing on a phone the pad actions bar is hidden, so it can't jump or sit under the keyboard's suggestion strip; it comes back when the keyboard closes.
+- **Updates — release signing public keys are shipped (#8807).** `src/node/updater/allowed_signers` now holds the release signing key and its offline backup.
+
+### Notable fixes
+
+- **API — OAuth `client_credentials` tokens work for the HTTP API again (#8848, thanks @PedroFlores199).** Since Koa 3 a service's token from `/oidc/token` was refused by the API; the docs example also used a grant type that the provider rejects.
+- **API — `restoreRevision` adds a valid changeset (#8777, thanks @PedroFlores199).** On a pad with more than one line the changeset was invalid, so `pad.check()` failed and the `.etherpad` export could not be imported; the restored text also got an extra empty line.
+- **Export — Word lists (#8830, thanks @PedroFlores199; #8838, #8857, thanks @himavanthkar).** Lists that follow a line of text and leading blank lines are kept, numbered lists continue after an indented bullet, and list numbers above 32767 no longer reset to 1.
+- **Export — native PDF (#8779, thanks @himavanthkar).** Lost spaces between elements, list layout and numbering, and underline, strikethrough and links running on to the rest of the line are fixed.
+- **Import — underlined text from Word files is kept (#8839, thanks @himavanthkar).**
+- **Import/export — the blank line after a list is kept in HTML (#8840, thanks @himavanthkar).**
+- **Translations — a value that contains a placeholder no longer hangs the timeslider (#8831).** html10n substitutes arguments in one pass, continues past a missing argument and no longer matches prototype members.
+- **Translations — plural forms (#8800, #8822, thanks @VioRibbon).** Plural macros with Greek, Portuguese, Polish and Czech option values render, and a plural macro without a number uses the `other` form instead of showing "undefined".
+- **Pads — the pad-wide language menu shows the pad's default (#8852, issue #8850).**
+- **Pads — the desktop Settings panel stays under the gear in RTL layouts (#8774, #8846, thanks @VioRibbon).**
+- **History — import is hidden while viewing history (#8836, issue #8835), and the chat header time and unnamed-author swatches show in history mode (#8809).**
+- **Toolbar — buttons that are not registered are skipped instead of breaking the toolbar (#8803, thanks @qelr); right-hand buttons keep their hover highlight in the narrow layout (#8827, issue #8826).**
+- **Server — exits cleanly with code 0 after SIGTERM (#8805, thanks @PedroFlores199).** systemd and Docker no longer see every stop as a failure.
+- **systemd — `MemoryDenyWriteExecute` in the shipped unit file is read correctly (#8806, thanks @skid9000).** A comment on the same line as the setting made systemd reject the value.
+- **Startup — Vite `__dirname` and express-rate-limit warnings removed (#8847, thanks @danny-txt).**
+- **Social meta — script and variant subtags are no longer used as the `og:locale` region (#8771, thanks @baimocn).**
+- **Documentation — the wiki content now lives in the docs (#8815, #8816, #8817, #8818, #8825, #8829, #8844, #8849, #8861, #8862).** Install and security pages, the etherpad.org pages, a plugin framework API page rewritten from the code, the translatewiki steps and the useful wiki pages were added; links to the retired wiki were replaced. `AGENTS.MD` is renamed `AGENTS.md`.
+
+### Localisation
+
+- **11 shipped translations are in the language menu (#8772, thanks @VioRibbon).** Translations not known to `languages4translatewiki`, such as Saraiki, Western Balochi, Laki and Northern Luri, were missing from `/locales.json`; right-to-left ones keep their direction.
+- **Serbian and BCP 47 locale tags (#8775, #8801, thanks @VioRibbon).** `sr-ec`, `sr-el`, `sr-Cyrl-RS`, `zh-CN`, `pt-BR` and similar tags load the right file, and core Serbian strings are kept when a plugin ships `sr.json`.
+- **The Settings dialog heading is translated (#8773, thanks @VioRibbon).**
+- Localisation updates from https://translatewiki.net.
+
 # 3.5.0
 
 3.5.0 fixes two security problems in logins: sessions kept the rights an account had when it logged in, even after its password was changed, its admin flag was removed or the account was deleted; and nothing limited how many failed logins a client could make. It also adds support for signed release tags in the updater and fixes a translation loop that could freeze the browser. The new `loginFailureRateLimiting` setting and the new re-login rules (see Behaviour changes) are why this is a minor release. Upgrading is strongly recommended.
@@ -25,7 +87,7 @@
 - **CLI — `importSqlFile` writes the right keys again (#8768, thanks @mdabydeen).** Since the TypeScript port, every row was stored under a wrong key while the import reported success, so no imported pad could be found. Dumps imported with the broken script have to be imported again.
 - **Hosts — bracketed IPv6 hosts are accepted and invalid ports rejected (#8765, thanks @baimocn; #8770).** Host values such as `[2001:db8::1]:9001` were rejected, so social meta tags and the OpenAPI document fell back to `localhost` for IPv6 requests and `publicURL` could not be an IPv6 URL; ports outside 1–65535 were accepted. Non-string host values are now rejected instead of throwing.
 - **Documentation — supported versions are stated in `SECURITY.md` (#8784).** Security fixes go into the latest release only; 1.x and 2.x are end of life.
-- **Documentation — pull requests must disclose AI use (#8769).** `AGENTS.MD` asks contributors to say when a tool wrote or changed code.
+- **Documentation — pull requests must disclose AI use (#8769).** `AGENTS.md` asks contributors to say when a tool wrote or changed code.
 - **Tests — longer hook timeouts for the signed-tag tests on Windows (#8786).**
 
 # 3.4.0
@@ -542,7 +604,7 @@ Thanks to everyone whose privately reported security issues were fixed and publi
 - **CLI — fix the database migration/import scripts against the ueberdb2 promise API (#7982 / #7983).** `migrateDB.ts` opened source and target databases, copied all keys, then resolved without closing either — so under ueberdb2 6.1.x the keep-alive timer kept the process hanging after "Done syncing dbs", and buffered target writes were only guaranteed flushed on `close()`. It now closes both databases (flushing writes, clearing the timer) on success and error paths and exits with an explicit status. `importSqlFile.ts` and `migrateDirtyDBtoRealDB.ts` were ported off the pre-v6 callback API to `await db.init()` / `db.set(k, v)` / `db.close()`, removing two `@ts-ignore`s that hid broken calls and fixing an undefined `length` in a progress log; `tsc --noEmit` on the bin package is now clean.
 - **CI — stop the installer smoke test hanging the 6-hour job ceiling (#7981).** The "Installer test" had hung on every ubuntu/macOS run since 3.2.0: `pnpm run prod` is a nested launcher, so `kill "$PID"; wait "$PID"` only signalled the outer pnpm and blocked forever if the node server didn't exit on SIGTERM. Teardown now runs the launcher in its own process group, kills the whole group (SIGTERM then SIGKILL), drops the blocking `wait`, and adds an 8-minute `timeout-minutes` backstop to both smoke steps.
 - **CI — run the Debian-package smoke test on PRs (#7969).** The packaged-boot smoke test previously ran only on push to `develop` — i.e. after merge — which is why the ueberdb2 startup-exit regression turned `develop` red instead of being blocked at PR time. A `pull_request` trigger (scoped to production-footprint paths) now runs the build+smoke job on PRs; the release/apt-publish jobs stay tag-guarded.
-- **Release — park the non-functional `ep_etherpad` npm publish (#7922).** The `releaseEtherpad` workflow republished `./src` as `ep_etherpad`, a package with zero dependents that nothing in the repo or any deployment path consumes, and it had been failing with E404 (no OIDC trusted publisher configured). The job is now gated behind an explicit `confirm: true` dispatch input so a stray run fails fast with a clear message, with the status documented in the workflow header and `AGENTS.MD`.
+- **Release — park the non-functional `ep_etherpad` npm publish (#7922).** The `releaseEtherpad` workflow republished `./src` as `ep_etherpad`, a package with zero dependents that nothing in the repo or any deployment path consumes, and it had been failing with E404 (no OIDC trusted publisher configured). The job is now gated behind an explicit `confirm: true` dispatch input so a stray run fails fast with a clear message, with the status documented in the workflow header and `AGENTS.md`.
 - **Tests — port the orphaned legacy timeslider specs to Playwright (#7949).** The `src/tests/frontend/specs/` mocha suite is run by no CI workflow, so its timeslider coverage was dead — which is how the #7946 history-mode regression reached a release. The still-meaningful cases (revision labels, export links, deep-link entry) were ported to `frontend-new` Playwright specs re-targeted at the real in-pad UI, and the three now-ported legacy specs were deleted.
 
 ### Dependencies

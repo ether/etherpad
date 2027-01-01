@@ -11,8 +11,9 @@ const plugins = require('../../../static/js/pluginfw/plugins');
 import settings, {getEpVersion, getGitCommit, reloadSettings} from '../../utils/Settings';
 import {getLatestVersion} from '../../utils/UpdateCheck';
 import {redactSettings} from '../../utils/AdminSettingsRedact';
-import {hasSecurityContact} from '../../utils/securityContacts';
+import {securityContactStatus} from '../../utils/securityContacts';
 import {revalidateSessionUser} from '../../utils/sessionUser';
+const SessionStore = require('../../db/SessionStore');
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
@@ -55,15 +56,21 @@ const adminSockets = new Set<Socket>();
 
 /**
  * Tell one admin client whether /.well-known/security.txt would be served at
- * all. Only the boolean crosses the wire — the contact addresses themselves
- * stay in settings.json. Sent as its own event (not only inside the `settings`
+ * all, plus a reason code for each entry that was set but rejected. The
+ * contact addresses themselves never cross the wire; they stay in
+ * settings.json. Sent as its own event (not only inside the `settings`
  * payload) because `load` emits nothing when the settings file cannot be read,
  * and because nothing re-sends it after an in-process restart.
  */
 const emitSecurityContactFlag = (socket: Socket) => {
   try {
+    const {configured, rejected} = securityContactStatus(settings.securityContact);
+    // `rejected` holds reason codes, never the rejected values, and is only
+    // present when something was rejected: the notice then says that a contact
+    // was set but refused, and why, instead of "no contact is configured".
     socket.emit('securityContactConfigured', {
-      configured: hasSecurityContact(settings.securityContact),
+      configured,
+      ...(rejected.length > 0 ? {rejected} : {}),
     });
   } catch (err: any) {
     logger.error(`Could not send securityContact flag: ${err?.message ?? err}`);
@@ -96,6 +103,8 @@ async function mapWithConcurrency<T, R>(
 // still valid.
 const stillAdmin = (socket: any): boolean => {
   const session = socket.conn?.request?.session;
+  // A logout that ran while this socket's handshake was loading the session.
+  if (SessionStore.isRevoked(socket.conn?.request?.sessionID)) return false;
   if (!revalidateSessionUser(session)) return false;
   return !!session?.user?.is_admin;
 };
@@ -149,6 +158,7 @@ exports.socketio = (hookName: string, {io}: any) => {
       } catch (err) {
         return logger.error(`Error loading settings: ${err}`);
       }
+      const contactStatus = securityContactStatus(settings.securityContact);
       const flags = {
         gdprAuthorErasure: !!(settings.gdprAuthorErasure &&
             settings.gdprAuthorErasure.enabled),
@@ -156,10 +166,11 @@ exports.socketio = (hookName: string, {io}: any) => {
         // /admin/update/status, which is not registered when the tier is
         // "off" (issue #8573). Sent only to admin sockets.
         updatesTier: settings.updates.tier,
-        // Whether /.well-known/security.txt would be served at all. Only the
-        // boolean crosses the wire — the contact addresses themselves stay in
-        // settings.json, which the admin already sees there.
-        securityContactConfigured: hasSecurityContact(settings.securityContact),
+        // Whether /.well-known/security.txt would be served at all, and a
+        // reason code for each entry that was rejected. The contact addresses
+        // themselves stay in settings.json, which the admin already sees there.
+        securityContactConfigured: contactStatus.configured,
+        securityContactRejected: contactStatus.rejected,
       };
       if (settings.showSettingsInAdminPage === false) {
         socket.emit('settings', {results: 'NOT_ALLOWED', flags});

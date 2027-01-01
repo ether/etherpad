@@ -39,7 +39,10 @@ import {parse as parseJsonc, printParseErrorCode, ParseError} from 'jsonc-parser
 import log4js from 'log4js';
 import {createHash} from 'node:crypto';
 import randomString from './randomstring';
-import {parseSecurityContacts} from './securityContacts';
+import {
+  SECURITY_CONTACT_REJECTION_TEXT,
+  securityContactRejectionReason,
+} from './securityContacts';
 import {DEFAULT_DOCX_LIMITS} from './ImportDocxLimits';
 const suppressDisableMsg = ' -- To suppress these warning messages change ' +
     'suppressErrorsInPadText to true in your settings.json\n';
@@ -418,8 +421,11 @@ export type SettingsType = {
   /**
    * Contacts for the RFC 9116 security.txt endpoint (/.well-known/security.txt
    * and the legacy /security.txt). Null (the default) means no contact is
-   * configured and both paths answer 404. A value is either a single entry or
-   * an array of entries; each entry is a plain email address ("admin@example.org",
+   * configured and both paths answer 404. A value is either a single entry
+   * or an array of entries, and an entry may itself be a
+   * comma/semicolon-separated string of contacts (what the one-line admin
+   * settings field produces for several contacts);
+   * each entry is a plain email address ("admin@example.org",
    * served as "mailto:admin@example.org") or a URI starting with "mailto:",
    * "https://" or "tel:". Entries containing control characters or whitespace,
    * and anything else (including http:// URLs), are skipped with a warning at
@@ -1540,12 +1546,19 @@ export const reloadSettings = () => {
     // Validate `securityContact`. Invalid entries are skipped by the
     // security.txt route, so warn once here (at settings load) rather than on
     // every request — otherwise a typo would be invisible to the operator.
-    const {rejected: rejectedSecurityContacts} = parseSecurityContacts(settings.securityContact);
-    if (rejectedSecurityContacts.length > 0) {
+    // Each rejected value is named with the reason, so an operator who did set
+    // a contact can tell why security.txt still answers 404 (#8767).
+    const securityContact: unknown = settings.securityContact;
+    const securityContactEntries = securityContact == null ? []
+        : (Array.isArray(securityContact) ? securityContact : [securityContact]);
+    for (const entry of securityContactEntries) {
+      const reason = securityContactRejectionReason(entry);
+      // Empty means "not set" (e.g. SECURITY_CONTACT= in Docker): no warning.
+      if (reason == null || reason === 'empty') continue;
       logger.warn(
-          `Ignoring invalid securityContact entr${rejectedSecurityContacts.length === 1 ? 'y' : 'ies'}: ` +
-          `${JSON.stringify(rejectedSecurityContacts)}. Each entry must be an email address or a ` +
-          `mailto:, https:// or tel: URI.`);
+          `Ignoring invalid securityContact entry ${JSON.stringify(entry)}: ` +
+          `${SECURITY_CONTACT_REJECTION_TEXT[reason]}. Each entry must be an email address ` +
+          'or a mailto:, https:// or tel: URI; /.well-known/security.txt does not list it.');
     }
 
     // Validate `privacyBanner.dismissal`. The client treats every value other
@@ -1717,7 +1730,8 @@ export const reloadSettings = () => {
       const sso = (settings as any).sso;
       const ssoClients: Array<{client_id?: string, client_secret?: string}> =
         (sso && Array.isArray(sso.clients)) ? sso.clients : [];
-      const weakSecrets = new Set(['admin', 'user', 'secret', 'changeme', '']);
+      const weakSecrets = new Set(['admin', 'user', 'secret', 'changeme', 'client_credentials',
+        '<long random secret>', '']);
       const secretOffenders = ssoClients
         .filter((c) => c && typeof c.client_secret === 'string' && weakSecrets.has(c.client_secret))
         .map((c) => c.client_id || '(unnamed client)');

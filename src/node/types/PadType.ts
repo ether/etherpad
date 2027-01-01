@@ -9,7 +9,7 @@ export type PadType = {
   getInternalRevisionAText: (text:number|string)=>Promise<AText>,
   getValidRevisionRange: (fromRev: string, toRev: string)=>PadRange,
   getRevisionAuthor: (rev: number)=>Promise<string>,
-  getRevision: (rev?: string)=>Promise<any>,
+  getRevision: (rev: number)=>Promise<any>,
   head: number,
   getAllAuthors: ()=>string[],
   getAllAuthorColors: ()=>Promise<MapArrayType<string>>,
@@ -21,6 +21,7 @@ export type PadType = {
   getRevisionDate: (rev: number)=>Promise<number>,
   getRevisionChangeset: (rev: number)=>Promise<AChangeSet>,
   appendRevision: (changeset: AChangeSet, author: string)=>Promise<void>,
+  check: ()=>Promise<void>,
 }
 
 

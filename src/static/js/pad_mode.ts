@@ -63,6 +63,11 @@ class PadModeController {
   // onto the outer slider — clientVars only carries the entry-time snapshot.
   private savedRevObserver: MutationObserver | null = null;
   private syncingHash = false;
+  // Set once the live pad has applied its view settings (cookie, pad options,
+  // URL parameters). A direct #rev/N visit can have the slider ready before
+  // that, so following the live view waits for it.
+  private liveViewReady = false;
+  private liveViewObserver: MutationObserver | null = null;
 
   // History-mode bridges — populated on enter, torn down on exit.
   private exportSnapshot: HrefSnapshot | null = null;
@@ -259,6 +264,7 @@ class PadModeController {
     // callbacks die with it.)
     this.outerControlListeners.forEach(({el, type, fn}) => el.removeEventListener(type, fn));
     this.outerControlListeners = [];
+    this.stopFollowingLiveView();
   }
 
   // Attach a listener to an outer control and register it for teardown on
@@ -355,6 +361,7 @@ class PadModeController {
         win.requestAnimationFrame(registerHook);
         return;
       }
+      if (this.liveViewReady) this.followLiveView(BS);
       BS.onSlider((revno: number) => { this.onRevChange(revno, win); });
       // Drive the initial sync (the slider may have already fired before
       // we got here on a fast load).
@@ -562,13 +569,13 @@ class PadModeController {
         header.id = 'history-chat-header';
         header.className = 'history-chat-header';
         header.setAttribute('data-l10n-id', 'pad.historyMode.chat.replayHeader');
-        header.textContent = 'Chat as of —';
         this.chatHeaderSnapshot = {
           parent: chattext.parentNode as HTMLElement,
           sibling: chattext,
         };
         chattext.parentNode.insertBefore(header, chattext);
         this.chatHeaderEl = header;
+        this.setChatHeaderTime('—');
       }
     }
   }
@@ -600,13 +607,25 @@ class PadModeController {
     if (!this.chatHeaderEl) return;
     const d = new Date(asOf);
     const z = (n: number) => String(n).padStart(2, '0');
-    const time = `${z(d.getHours())}:${z(d.getMinutes())}`;
-    // html10n.get is not always loaded; fall back to a literal string.
+    this.setChatHeaderTime(`${z(d.getHours())}:${z(d.getMinutes())}`);
+  }
+
+  // Store the time in data-l10n-args so that html10n re-translating the page
+  // (e.g. when the language finishes loading or is changed) renders the
+  // label with the time instead of the raw "{{time}}" placeholder.
+  private setChatHeaderTime(time: string): void {
+    if (!this.chatHeaderEl) return;
+    this.chatHeaderEl.setAttribute('data-l10n-args', JSON.stringify({time}));
+    // html10n may not be loaded, or its translations may not have arrived
+    // yet (get() then returns undefined); keep the previous literal fallback.
+    // Once html10n translates the page it renders the label from the args.
     const html10n: any = (window as any).html10n;
     const label = (html10n && typeof html10n.get === 'function')
         ? html10n.get('pad.historyMode.chat.replayHeader', {time})
+        : undefined;
+    this.chatHeaderEl.textContent = typeof label === 'string' && label
+        ? label
         : `Chat as of ${time}`;
-    this.chatHeaderEl.textContent = label;
   }
 
   // Mirror the inner timeslider's #authorsList (rendered by broadcast.ts)
@@ -634,7 +653,11 @@ class PadModeController {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.className = 'history-authors-row';
-    td.textContent = text;
+    // Copy the nodes, not just the text: the author names and the unnamed
+    // author swatches are <span>s whose colour is an inline background.
+    innerAuthors.childNodes.forEach((n) => {
+      td.appendChild(document.importNode(n, true));
+    });
     tr.appendChild(td);
     tbl.appendChild(tr);
   }
@@ -649,6 +672,88 @@ class PadModeController {
       if (!m) return;
       anchor.setAttribute('href', `${m[1]}/${revno}/export/${m[2]}`);
     });
+  }
+
+  // The embedded slider starts from the prefs cookie, but the live pad can
+  // show something else: a URL parameter such as ?showLineNumbers=false, or a
+  // plugin, sets the view without saving it. Show history mode the way the
+  // live editor shows the pad, without saving it either, and keep following
+  // the live editor while history mode is open so a plugin that changes the
+  // view later is picked up too.
+  private followLiveView(BS: any): void {
+    this.stopFollowingLiveView();
+    const last: {lineNumbers?: boolean; colors?: boolean; font?: string} = {};
+    const sync = () => {
+      try {
+        const view = this.readLiveView();
+        if (view.lineNumbers != null && view.lineNumbers !== last.lineNumbers) {
+          last.lineNumbers = view.lineNumbers;
+          BS.setShowLineNumbers?.(view.lineNumbers, false);
+        }
+        if (view.colors != null && view.colors !== last.colors) {
+          last.colors = view.colors;
+          BS.setShowAuthorColors?.(view.colors, false);
+        }
+        if (view.font != null && view.font !== last.font) {
+          last.font = view.font;
+          BS.setPadFontFamily?.(view.font, false);
+        }
+      } catch (_e) { /* best effort: the slider keeps its cookie settings */ }
+    };
+    sync();
+    const {outerBody, innerBody} = this.liveEditorBodies();
+    if (!outerBody && !innerBody) return;
+    this.liveViewObserver = new MutationObserver(sync);
+    const opts = {attributes: true, attributeFilter: ['class', 'style']};
+    if (outerBody) this.liveViewObserver.observe(outerBody, opts);
+    if (innerBody) this.liveViewObserver.observe(innerBody, opts);
+  }
+
+  private stopFollowingLiveView(): void {
+    if (this.liveViewObserver) this.liveViewObserver.disconnect();
+    this.liveViewObserver = null;
+  }
+
+  private liveEditorBodies(): {outerBody: HTMLElement | null; innerBody: HTMLElement | null} {
+    try {
+      const outer = document.querySelector<HTMLIFrameElement>('iframe[name="ace_outer"]');
+      const outerBody = outer?.contentDocument?.body ?? null;
+      const inner = outer?.contentDocument
+          ?.querySelector<HTMLIFrameElement>('iframe[name="ace_inner"]');
+      const innerBody = inner?.contentDocument?.body ?? null;
+      return {outerBody, innerBody};
+    } catch (_e) {
+      return {outerBody: null, innerBody: null};
+    }
+  }
+
+  // What the live editor really shows. The Settings controls are not enough:
+  // ?noColors=true turns colours off in the editor but leaves the checkbox
+  // ticked, and a plugin can set line numbers or the font on the editor
+  // directly. So read the editor's own DOM, the same classes and style its
+  // setters write, and fall back to the controls only if it is not there.
+  private readLiveView(): {lineNumbers: boolean | null; colors: boolean | null; font: string | null} {
+    const {outerBody, innerBody} = this.liveEditorBodies();
+    const checkbox = (id: string) => document.getElementById(id) as HTMLInputElement | null;
+    const lineNumbersBox = checkbox('options-linenoscheck');
+    const colorsBox = checkbox('options-colorscheck');
+    const fontMenu = document.getElementById('viewfontmenu') as HTMLSelectElement | null;
+    return {
+      lineNumbers: outerBody ? !outerBody.classList.contains('line-numbers-hidden')
+        : lineNumbersBox ? lineNumbersBox.checked : null,
+      colors: innerBody ? innerBody.classList.contains('authorColors')
+        : colorsBox ? colorsBox.checked : null,
+      font: innerBody ? innerBody.style.fontFamily : fontMenu ? fontMenu.value : null,
+    };
+  }
+
+  // Called by the live pad once its view settings are in place. If history
+  // mode is already open (a direct #rev/N visit), start following it now.
+  onLiveViewReady(): void {
+    this.liveViewReady = true;
+    if (this.mode !== 'history') return;
+    const BS = (this.iframe?.contentWindow as any)?.BroadcastSlider;
+    if (BS && typeof BS.onSlider === 'function') this.followLiveView(BS);
   }
 
   // Outer Settings popup grew a "History playback" section. Drive the inner
@@ -762,6 +867,9 @@ export const padMode = {
   },
   exitHistory(): void {
     singleton?.exitHistory();
+  },
+  onLiveViewReady(): void {
+    singleton?.onLiveViewReady();
   },
   getMode(): 'live' | 'history' {
     return singleton ? singleton.getMode() : 'live';

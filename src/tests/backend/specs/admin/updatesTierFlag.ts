@@ -33,7 +33,7 @@ const adminSocket = async () => {
       .join('; ');
   const socket = io(`${common.baseUrl}/settings`, {
     forceNew: true,
-    query: {cookie: reqCookieHdr},
+    extraHeaders: {cookie: reqCookieHdr},
   });
   // The server emits `updatesTier` as soon as the connection is accepted.
   socket.tierOnConnect = new Promise<unknown>((resolve) => socket.once('updatesTier', resolve));

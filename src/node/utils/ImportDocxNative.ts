@@ -2,32 +2,33 @@
 
 const mammoth = require('mammoth');
 const JSZip = require('jszip');
+import {randomBytes} from 'node:crypto';
 import zlib from 'node:zlib';
 import path from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {DEFAULT_DOCX_LIMITS} from './ImportDocxLimits';
 
-// mammoth strips paragraph alignment (<w:jc>) when it converts a docx to
-// HTML; it has no equivalent style-mapping for justification. To keep
-// alignment through the round-trip we walk the docx's main document part
-// directly, pull the `w:val` from each `<w:p>`'s `<w:jc>`, and inject a
-// matching `style="text-align:..."` onto the corresponding block element
-// in mammoth's output. Match is by document order: the Nth `<p>` /
-// `<h1>...<h6>` in mammoth's output corresponds to the Nth `<w:p>` in
-// the docx.
-const JC_RE = /<w:jc\s+w:val=["']([^"']+)["']/;
-// Word's `w:jc` accepts more values than CSS text-align; map the ones
-// we want to surface and skip the rest.
-const JC_TO_CSS: Record<string, string> = {
-  left: 'left',
-  start: 'left',
-  center: 'center',
-  right: 'right',
-  end: 'right',
-  both: 'justify',
-  justify: 'justify',
-  distribute: 'justify',
-};
+// mammoth leaves some formatting out of its HTML, such as the alignment of a
+// paragraph. To put it back, every paragraph of the parsed document gets a
+// numbered bookmark in front of its content. mammoth writes that bookmark as an
+// empty `<a id="...">` right after the opening tag of the paragraph, where it is
+// replaced with the styles that a plugin (importDocxParagraphStyles hook) returns
+// for that number.
+export interface DocxParagraph {
+  index: number;
+  styleName: string|null;
+  alignment: string|null;
+}
+// The values of the style properties by paragraph index.
+export type DocxStyles = Map<number, {[property: string]: string}>;
+// The style properties that plugins can set, with their values. Everything else
+// that a plugin returns is ignored.
+const PARAGRAPH_STYLES = new Map<string, string[]>([
+  ['text-align', ['left', 'center', 'right', 'justify']],
+]);
+// Upper bound on the length of the values handed to the plugins. They are copied
+// once per paragraph, and Word itself allows 253 characters for a style name.
+const MAX_PARAGRAPH_VALUE_LENGTH = 255;
 
 /**
  * Raised when a docx exceeds one of the import limits (uncompressed size,
@@ -470,56 +471,51 @@ const countParagraphs = (xml: string): number => {
 };
 
 /**
- * Alignment of every paragraph of the document part, in document order.
- *
- * Also linear: each search starts where the previous one ended, so a
- * document with many `<w:p` openers costs one pass over the input instead of
- * a rescan per opener. The walk stops at an opener that is never closed -
- * the paragraph count above has already bounded such a document.
- *
- * The count runs first and unconditionally, so the paragraph cap is applied
- * to every document, including one without any `w:jc` alignment.
+ * Applies the paragraph cap to the main document part of an already checked
+ * package.
  */
-const collectAlignments = (xml: string): Array<string|null> => {
-  countParagraphs(xml);
-  const aligns: Array<string|null> = [];
-  let pos = 0;
-  for (;;) {
-    const open = xml.indexOf('<w:p', pos);
-    if (open < 0) break;
-    const afterOpen = open + 4;
-    if (afterOpen < xml.length && isNameChar(xml[afterOpen])) {
-      pos = afterOpen;
-      continue;
-    }
-    const tagEnd = xml.indexOf('>', afterOpen);
-    if (tagEnd < 0) break;
-    const close = xml.indexOf('</w:p>', tagEnd + 1);
-    if (close < 0) break;
-    const jcMatch = JC_RE.exec(xml.slice(tagEnd + 1, close));
-    const css = jcMatch ? JC_TO_CSS[jcMatch[1].toLowerCase()] : null;
-    aligns.push(css || null);
-    pos = close + '</w:p>'.length;
-  }
-  return aligns;
-};
-
-/**
- * Alignment map of the main document part of an already checked package.
- */
-const extractAlignmentMap = async (zip: any, mainPart: string): Promise<Array<string|null>> => {
+const checkParagraphCount = async (zip: any, mainPart: string): Promise<void> => {
   try {
     const file = zip.file(mainPart);
-    if (!file) return [];
-    const xml: string = await file.async('text');
-    return collectAlignments(xml);
+    if (file) countParagraphs(await file.async('text'));
   } catch (err: any) {
-    // A limit that was hit is a refusal, not a best-effort fallback.
+    // A limit that was hit is a refusal. Anything else is left for mammoth,
+    // which reads the same part.
     if (err instanceof DocxLimitError) throw err;
-    // Best-effort — if the docx structure is anything other than a
-    // standard document part, fall back to no alignment.
-    return [];
   }
+};
+
+const paragraphValue = (value: any): string|null =>
+  typeof value === 'string' ? value.slice(0, MAX_PARAGRAPH_VALUE_LENGTH) : null;
+
+/**
+ * Puts a bookmark with a number in front of the content of every paragraph of
+ * the document body, tables included, and returns the paragraphs in the order of
+ * the document. The bodies of the notes are not children of the document and are
+ * left out.
+ */
+const markParagraphs = (document: any, mark: string): DocxParagraph[] => {
+  const paragraphs: DocxParagraph[] = [];
+  const stack: any[] = [document];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node == null || !Array.isArray(node.children)) continue;
+    // Pushed before the bookmark is added, so it is not walked itself.
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+    if (node.type !== 'paragraph') continue;
+    const index = paragraphs.length;
+    // Usually checkParagraphCount() has refused such a file before it was parsed.
+    if (index >= MAX_DOCX_PARAGRAPHS) {
+      throw new DocxLimitError(`docx has more than ${MAX_DOCX_PARAGRAPHS} paragraphs`);
+    }
+    paragraphs.push({
+      index,
+      styleName: paragraphValue(node.styleName),
+      alignment: paragraphValue(node.alignment),
+    });
+    node.children.unshift({type: 'bookmarkStart', name: `${mark}${index}`});
+  }
+  return paragraphs;
 };
 
 /**
@@ -603,20 +599,16 @@ const inspectParsedDocument = (document: any): void => {
   }
 };
 
-const applyAlignmentToHtml = (html: string, aligns: Array<string|null>): string => {
-  if (aligns.length === 0 || !aligns.some((a) => a && a !== 'left')) return html;
-  let i = 0;
-  return html.replace(/<(p|h[1-6])(\b[^>]*)>/gi, (whole: string, tag: string, attrs: string) => {
-    const align = aligns[i++];
-    if (!align || align === 'left') return whole;
-    if (/\bstyle\s*=/.test(attrs)) {
-      return `<${tag}${attrs.replace(
-          /\bstyle\s*=\s*(['"])([^'"]*)\1/i,
-          (_full: string, q: string, val: string) => `style=${q}${val}; text-align:${align}${q}`)}>`;
-    }
-    return `<${tag}${attrs} style="text-align:${align}">`;
-  });
-};
+// Turns the bookmarks of markParagraphs() into styles. Only `<p>` and headings
+// get one; from any other element, such as `<li>`, the bookmark is just removed.
+const applyStyles = (html: string, mark: string, styles: DocxStyles): string =>
+  html.replace(new RegExp(`(?:<(p|h[1-6])>)?<a id="${mark}(\\d+)"></a>`, 'g'),
+      (_whole: string, tag: string|undefined, index: string) => {
+        if (!tag) return '';
+        const style = Object.entries(styles.get(Number(index)) || {})
+            .map(([property, value]) => `${property}:${value}`).join(';');
+        return style ? `<${tag} style="${style}">` : `<${tag}>`;
+      });
 
 // Tags whose start ends a line of the pad: `<br>` breaks the current line and
 // the rest are block elements the content collector starts a new line for.
@@ -689,15 +681,16 @@ const countHtmlLinesAndChars = (html: string, charLimit: number,
 /**
  * Converts one .docx buffer to HTML, applying every limit. Runs inside the
  * conversion worker; it takes the limits as plain numbers and loads nothing
- * from Settings.ts.
+ * from Settings.ts. `getStyles` asks the main thread for the styles of the
+ * paragraphs, because the plugins are loaded there.
  */
-export const convertDocxBuffer = async (buffer: Buffer,
-    limits: DocxConversionLimits): Promise<string> => {
-  // Bound what mammoth and the alignment walk are about to inflate. Runs
+export const convertDocxBuffer = async (buffer: Buffer, limits: DocxConversionLimits,
+    getStyles: (paragraphs: DocxParagraph[]) => Promise<DocxStyles>): Promise<string> => {
+  // Bound what mammoth and the paragraph count are about to inflate. Runs
   // first, before any full inflate of the package. The loaded package is kept
-  // for the alignment walk, so it is read once.
+  // for the paragraph count, so it is read once.
   const {zip, mainPart} = await loadCheckedPackage(buffer, limits);
-  const aligns = await extractAlignmentMap(zip, mainPart);
+  await checkParagraphCount(zip, mainPart);
   const totalLimit = limits.totalSize;
   const textLimit = limits.textLength;
   // Every reference to an image converts it again, so the bytes read are
@@ -710,6 +703,9 @@ export const convertDocxBuffer = async (buffer: Buffer,
   const imageBudget = Math.min(limits.imageBytes, totalLimit);
   let imageBytes = 0;
   let imageBudgetExceeded = false;
+  // Random, so that no bookmark of the document itself is taken for one of ours.
+  const mark = `ep-${randomBytes(8).toString('hex')}-`;
+  let paragraphs: DocxParagraph[] = [];
   const result = await mammoth.convertToHtml(
     {buffer},
     {
@@ -721,8 +717,11 @@ export const convertDocxBuffer = async (buffer: Buffer,
       // the document by mammoth itself; leaving it out keeps the conversion to
       // the styles Etherpad knows.
       includeEmbeddedStyleMap: false,
+      // mammoth drops underlining unless it is mapped to an element.
+      styleMap: ['u => u'],
       transformDocument: (parsed: any) => {
         inspectParsedDocument(parsed);
+        paragraphs = markParagraphs(parsed, mark);
         return parsed;
       },
       convertImage: mammoth.images.imgElement(async (image: any) => {
@@ -743,7 +742,7 @@ export const convertDocxBuffer = async (buffer: Buffer,
     throw new DocxLimitError(
         `docx reads more than ${imageBudget} bytes of images across its references`);
   }
-  let html: string = result.value || '';
+  const html = applyStyles(result.value || '', mark, await getStyles(paragraphs));
   // The converted HTML is parsed on the main thread, where its cost grows with
   // its length, so it is bounded before it is scanned character by character:
   // twice the text limit covers the markup around the text, base64 images are
@@ -769,7 +768,6 @@ export const convertDocxBuffer = async (buffer: Buffer,
     throw new DocxLimitError(
         `docx produces ${counts.lines} lines, limit is ${MAX_DOCX_PARAGRAPHS}`);
   }
-  html = applyAlignmentToHtml(html, aligns);
   return html;
 };
 
@@ -783,6 +781,40 @@ const WORKER_FILE = path.join(__dirname, 'ImportDocxWorker.ts');
 // `importMaxDocxConversionMemory` setting bounds.
 const YOUNG_GENERATION_MB = 32;
 const STACK_MB = 4;
+
+/**
+ * Asks the plugins for the styles of the paragraphs and keeps those that
+ * PARAGRAPH_STYLES allows. A plugin that fails does not stop the import, the
+ * document only loses the formatting of the plugins.
+ */
+const getParagraphStyles = async (paragraphs: DocxParagraph[]): Promise<DocxStyles> => {
+  // Required here and not at the top of the file: the worker does not need them.
+  const log4js = require('log4js');
+  const hooks = require('../../static/js/pluginfw/hooks');
+  const logger = log4js.getLogger('ImportDocxNative');
+  const result: DocxStyles = new Map(paragraphs.map(({index}) => [index, {}]));
+  try {
+    // Every plugin gets the same list, so none of them can change it.
+    paragraphs.forEach(Object.freeze);
+    Object.freeze(paragraphs);
+    let ignored = 0;
+    for (const {index, styles} of
+      await hooks.aCallAll('importDocxParagraphStyles', {paragraphs})) {
+      for (const [property, value] of Object.entries(styles || {})) {
+        const target = result.get(index);
+        if (target && PARAGRAPH_STYLES.get(property)?.includes(value as string)) {
+          target[property] = value as string;
+        } else if (ignored++ === 0) {
+          logger.warn('importDocxParagraphStyles hook returned a style that is not supported: ' +
+              JSON.stringify({index, property, value}).slice(0, 200));
+        }
+      }
+    }
+  } catch (err: any) {
+    logger.error(`importDocxParagraphStyles hook failed: ${err.stack || err}`);
+  }
+  return result;
+};
 
 /**
  * Runs one conversion in a worker thread and waits for its result.
@@ -836,7 +868,12 @@ const runConversionInWorker = (buffer: Buffer, limits: DocxConversionLimits,
           `docx conversion did not finish within the ${timeLimitMs} ms time limit`));
     }, timeLimitMs);
     worker.on('message', (msg: any) => {
-      if (msg != null && typeof msg.html === 'string') {
+      if (msg != null && Array.isArray(msg.paragraphs)) {
+        // The time limit keeps running, so it covers the plugins as well.
+        getParagraphStyles(msg.paragraphs).then((styles) => {
+          if (!settled) worker.postMessage(styles);
+        }, finish);
+      } else if (msg != null && typeof msg.html === 'string') {
         finish(null, msg.html);
       } else if (msg != null && msg.error != null) {
         const message = String(msg.error.message ?? '');

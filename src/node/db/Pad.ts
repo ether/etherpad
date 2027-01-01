@@ -39,6 +39,10 @@ type PadViewSettings = {
   rtlIsTrue: boolean;
   padFontFamily: string;
   fadeInactiveAuthorColors: boolean;
+  // Pad-wide dark mode. Absent means the pad has no dark-mode opinion and
+  // each viewer gets their own browser/OS preference, exactly as before this
+  // option existed. Only real booleans are ever stored.
+  darkMode?: boolean;
 };
 
 type PadSettings = {
@@ -239,6 +243,7 @@ class Pad {
           !!rawView.fadeInactiveAuthorColors,
       },
     };
+    if (typeof rawView.darkMode === 'boolean') result.view.darkMode = rawView.darkMode;
     if (settings.enablePluginPadOptions) {
       let totalBytes = 0;
       for (const [k, v] of Object.entries(rawPadSettings)) {
@@ -290,12 +295,16 @@ class Pad {
   }
 
   setPadSettings(rawPadSettings: any) {
+    const rawView = {...(rawPadSettings?.view ?? {})};
+    // A non-boolean darkMode is ignored rather than allowed to wipe the value
+    // already stored for the pad.
+    if ('darkMode' in rawView && typeof rawView.darkMode !== 'boolean') delete rawView.darkMode;
     const nextPadSettings = {
       ...this.getPadSettings(),
       ...rawPadSettings,
       view: {
         ...this.getPadSettings().view,
-        ...(rawPadSettings?.view ?? {}),
+        ...rawView,
       },
     };
     this.padSettings = Pad.normalizePadSettings(nextPadSettings);
@@ -696,8 +705,9 @@ class Pad {
         const context = {pad: this, authorId, type: 'text', content: settings.defaultPadText};
         await hooks.aCallAll('padDefaultContent', context);
         if (context.type !== 'text') throw new Error(`unsupported content type: ${context.type}`);
-        text = exports.cleanText(context.content);
+        text = context.content;
       }
+      text = exports.cleanText(text);
       // The author *attribute* applied to the initial text — i.e. what colours
       // it in the editor — is the stable system author when the content is
       // auto-generated default text (#7885), or when non-empty text was

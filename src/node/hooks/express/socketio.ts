@@ -12,6 +12,7 @@ import {
   checkSocketOrigin, isValidAdminSocketToken, isValidPadSocketToken, padCredentialBinding,
 } from '../../utils/socketOrigin';
 import {revalidateSessionUser} from '../../utils/sessionUser';
+const SessionStore = require('../../db/SessionStore');
 const socketIORouter = require('../../handler/SocketIORouter');
 const hooks = require('../../../static/js/pluginfw/hooks');
 const padMessageHandler = require('../../handler/PadMessageHandler');
@@ -55,6 +56,8 @@ export const expressCloseServer = async () => {
   logger.info('All socket.io clients have disconnected');
 };
 
+let lastQueryCookieWarning = 0;
+
 const socketSessionMiddleware = (args: any) => (socket: any, next: Function) => {
   const req = socket.request;
   // Express sets req.ip but socket.io does not. Replicate Express's behavior here.
@@ -65,9 +68,14 @@ const socketSessionMiddleware = (args: any) => (socket: any, next: Function) => 
       req.ip = socket.handshake.address;
     }
   }
-  if (!req.headers.cookie) {
-    // socketio.js-client on node.js doesn't support cookies, so pass them via a query parameter.
-    req.headers.cookie = socket.handshake.query.cookie;
+  // Cookies are only read from the Cookie header. URLs end up in proxy and access logs, so a
+  // session cookie must never be accepted from the query string. Older node.js clients sent
+  // them there, so say why they are now anonymous (without logging the value).
+  if (socket.handshake?.query?.cookie != null && Date.now() - lastQueryCookieWarning > 60000) {
+    lastQueryCookieWarning = Date.now();
+    logger.warn('A socket.io client sent cookies in the `cookie` query parameter. They are ' +
+                'ignored; send them in the Cookie header instead (socket.io-client: ' +
+                '`extraHeaders: {cookie}`).');
   }
   express.sessionMiddleware(req, {}, (err: any) => {
     if (err) return next(err);
@@ -75,6 +83,8 @@ const socketSessionMiddleware = (args: any) => (socket: any, next: Function) => 
     // live settings.users. This changes this connection's copy; handleConnection() may save that
     // copy later, which writes the dropped user back to the store (fails closed).
     revalidateSessionUser(req.session);
+    // A logout that ran while this handshake was loading the session: connect without it.
+    if (SessionStore.isRevoked(req.sessionID)) stripAmbientCredentials(req);
     next();
   });
 };

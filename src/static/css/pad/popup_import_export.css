@@ -1,6 +1,11 @@
 .readonly .acl-write {
   display: none;
 }
+/* History mode shows an old revision, but an import would replace the live
+   pad. Hide the Import column there; export links follow the viewed revision. */
+.history-mode #import_export .acl-write {
+  display: none;
+}
 .exportlink {
   margin-bottom: 10px;
   display: block;

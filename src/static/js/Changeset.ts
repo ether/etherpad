@@ -568,6 +568,74 @@ export const composeAttributes = (att1: string, att2: string, resultIsMutation: 
 
 
 /**
+ * Reads the ops of the attribution lines held by a TextLinesMutator one line at a time, and
+ * writes the result lines back to it. Used by mutateAttributionLines.
+ *
+ * These are prototype methods rather than closures inside mutateAttributionLines so that a call
+ * does not create new functions (see https://github.com/ether/etherpad/issues/8799).
+ */
+class AttribLinesMutation {
+  mut: TextLinesMutator;
+  /** The Ops in the current line from `lines`. */
+  lineOps: Generator<Op> | null = null;
+  lineOpsNext: IteratorResult<Op> | null = null;
+  lineAssem: MergingOpAssembler | null = null;
+
+  constructor(mut: TextLinesMutator) {
+    this.mut = mut;
+  }
+
+  lineOpsHasNext() {
+    return this.lineOpsNext && !this.lineOpsNext.done;
+  }
+
+  /**
+   * Returns false if we are on the last attribute line in `lines` and there is no additional op in
+   * that line.
+   *
+   * @returns {boolean} True if there are more ops to go through.
+   */
+  isNextMutOp() {
+    return this.lineOpsHasNext() || this.mut.hasMore();
+  }
+
+  /**
+   * @returns {Op} The next Op from `lineIter`. If there are no more Ops, `lineIter` is reset to
+   *     iterate over the next line, which is consumed from `mut`. If there are no more lines,
+   *     returns a null Op.
+   */
+  nextMutOp(): Op {
+    if (!this.lineOpsHasNext() && this.mut.hasMore()) {
+      // There are more attribute lines in `lines` to do AND either we just started so `lineIter` is
+      // still null or there are no more ops in current `lineIter`.
+      const line = this.mut.removeLines(1);
+      this.lineOps = deserializeOps(line);
+      this.lineOpsNext = this.lineOps.next();
+    }
+    if (!this.lineOpsHasNext()) return new Op(); // No more ops and no more lines.
+    const op = this.lineOpsNext!.value as Op;
+    this.lineOpsNext = this.lineOps!.next();
+    return op;
+  }
+
+  /**
+   * Appends an op to `lineAssem`. In case `lineAssem` includes one single newline, adds it to the
+   * `lines` mutator.
+   */
+  outputMutOp(op: Op) {
+    if (!this.lineAssem) {
+      this.lineAssem = new MergingOpAssembler();
+    }
+    this.lineAssem.append(op);
+    if (op.lines <= 0) return;
+    assert(op.lines === 1, `Can't have op.lines of ${op.lines} in attribution lines`);
+    // ship it to the mut
+    this.mut.insert(this.lineAssem.toString(), 1);
+    this.lineAssem = null;
+  }
+}
+
+/**
  * Applies a changeset to an array of attribute lines.
  *
  * @param {string} cs - The encoded changeset.
@@ -582,72 +650,20 @@ export const mutateAttributionLines = (cs: any, lines: string[] | RegExpMatchArr
   let csBankIndex = 0;
   // treat the attribution lines as text lines, mutating a line at a time
   const mut = new TextLinesMutator(lines);
-
-  /**
-   * The Ops in the current line from `lines`.
-   *
-   * @type {?Generator<Op>}
-   */
-  let lineOps: { next: () => any; } | null = null;
-  let lineOpsNext: { done: any; value: any; } | null = null;
-
-  const lineOpsHasNext = () => lineOpsNext && !lineOpsNext.done;
-  /**
-   * Returns false if we are on the last attribute line in `lines` and there is no additional op in
-   * that line.
-   *
-   * @returns {boolean} True if there are more ops to go through.
-   */
-  const isNextMutOp = () => lineOpsHasNext() || mut.hasMore();
-
-  /**
-   * @returns {Op} The next Op from `lineIter`. If there are no more Ops, `lineIter` is reset to
-   *     iterate over the next line, which is consumed from `mut`. If there are no more lines,
-   *     returns a null Op.
-   */
-  const nextMutOp = () => {
-    if (!lineOpsHasNext() && mut.hasMore()) {
-      // There are more attribute lines in `lines` to do AND either we just started so `lineIter` is
-      // still null or there are no more ops in current `lineIter`.
-      const line = mut.removeLines(1);
-      lineOps = deserializeOps(line);
-      lineOpsNext = lineOps.next();
-    }
-    if (!lineOpsHasNext()) return new Op(); // No more ops and no more lines.
-    const op = lineOpsNext!.value;
-    lineOpsNext = lineOps!.next();
-    return op;
-  };
-  let lineAssem: { append: (arg0: any) => void; toString: () => string; } | null = null;
-
-  /**
-   * Appends an op to `lineAssem`. In case `lineAssem` includes one single newline, adds it to the
-   * `lines` mutator.
-   */
-  const outputMutOp = (op: Op) => {
-    if (!lineAssem) {
-      lineAssem = new MergingOpAssembler();
-    }
-    lineAssem!.append(op);
-    if (op.lines <= 0) return;
-    assert(op.lines === 1, `Can't have op.lines of ${op.lines} in attribution lines`);
-    // ship it to the mut
-    mut.insert(lineAssem!.toString(), 1);
-    lineAssem = null;
-  };
+  const m = new AttribLinesMutation(mut);
 
   let csOp = new Op();
   let attOp = new Op();
-  while (csOp.opcode || !csOpsNext.done || attOp.opcode || isNextMutOp()) {
+  while (csOp.opcode || !csOpsNext.done || attOp.opcode || m.isNextMutOp()) {
     if (!csOp.opcode && !csOpsNext.done) {
       // coOp done, but more ops in cs.
       csOp = csOpsNext.value;
       csOpsNext = csOps.next();
     }
-    if (!csOp.opcode && !attOp.opcode && !lineAssem && !lineOpsHasNext()) {
+    if (!csOp.opcode && !attOp.opcode && !m.lineAssem && !m.lineOpsHasNext()) {
       break; // done
     } else if (csOp.opcode === '=' && csOp.lines > 0 && !csOp.attribs && !attOp.opcode &&
-      !lineAssem && !lineOpsHasNext()) {
+      !m.lineAssem && !m.lineOpsHasNext()) {
       // Skip multiple lines without attributes; this is what makes small changes not order of the
       // document size.
       mut.skipLines(csOp.lines);
@@ -665,16 +681,16 @@ export const mutateAttributionLines = (cs: any, lines: string[] | RegExpMatchArr
         // Either one or no newlines in '+' `csOp`, copy to `opOut` and reset `csOp`.
         csOp.opcode = '';
       }
-      outputMutOp(opOut);
+      m.outputMutOp(opOut);
       csBankIndex += opOut.chars;
     } else {
-      if (!attOp.opcode && isNextMutOp()) attOp = nextMutOp();
+      if (!attOp.opcode && m.isNextMutOp()) attOp = m.nextMutOp();
       const opOut = slicerZipperFunc(attOp, csOp, pool);
-      if (opOut.opcode) outputMutOp(opOut);
+      if (opOut.opcode) m.outputMutOp(opOut);
     }
   }
 
-  assert(!lineAssem, `line assembler not finished:${cs}`);
+  assert(!m.lineAssem, `line assembler not finished:${cs}`);
   mut.close();
 };
 
@@ -767,19 +783,23 @@ export const joinAttributionLines = (theAlines: string[]): string => {
   return assem.toString();
 };
 
+/**
+ * Appends an op to the line assembler, and pushes the assembled line to `lines` when the op ends a
+ * line. Used by splitAttributionLines; a module-level function rather than a closure so that a call
+ * does not create a new function (see https://github.com/ether/etherpad/issues/8799).
+ */
+const appendAttribLineOp = (assem: MergingOpAssembler, lines: string[], op: Op) => {
+  assem.append(op);
+  if (op.lines > 0) {
+    lines.push(assem.toString());
+    assem.clear();
+  }
+};
+
 export const splitAttributionLines = (attrOps: string, text: string) => {
   const assem = new MergingOpAssembler();
   const lines: string[] = [];
   let pos = 0;
-
-  const appendOp = (op:Op) => {
-    assem.append(op);
-    if (op.lines > 0) {
-      lines.push(assem.toString());
-      assem.clear();
-    }
-    pos += op.chars;
-  };
 
   for (const op of deserializeOps(attrOps)) {
     let numChars = op.chars;
@@ -789,7 +809,8 @@ export const splitAttributionLines = (attrOps: string, text: string) => {
       assert(newlineEnd > 0, 'newlineEnd <= 0 in splitAttributionLines');
       op.chars = newlineEnd - pos;
       op.lines = 1;
-      appendOp(op);
+      appendAttribLineOp(assem, lines, op);
+      pos += op.chars;
       numChars -= op.chars;
       numLines -= op.lines;
     }
@@ -797,7 +818,8 @@ export const splitAttributionLines = (attrOps: string, text: string) => {
       op.chars = numChars;
       op.lines = 1;
     }
-    appendOp(op);
+    appendAttribLineOp(assem, lines, op);
+    pos += op.chars;
   }
 
   return lines;
@@ -1296,61 +1318,112 @@ export const makeAttribsString = (opcode: string, attribs: Attribute[]|string, p
 };
 
 /**
+ * State of a subattribution call. doCsOp is a prototype method rather than a closure inside
+ * subattribution so that a call does not create a new function (see
+ * https://github.com/ether/etherpad/issues/8799).
+ */
+class Subattribution {
+  attOps: Generator<Op>;
+  attOpsNext: IteratorResult<Op>;
+  assem = new SmartOpAssembler();
+  attOp = new Op();
+  csOp = new Op();
+
+  constructor(astr: string) {
+    this.attOps = deserializeOps(astr);
+    this.attOpsNext = this.attOps.next();
+  }
+
+  doCsOp() {
+    const csOp = this.csOp;
+    if (!csOp.chars) return;
+    while (csOp.opcode && (this.attOp.opcode || !this.attOpsNext.done)) {
+      if (!this.attOp.opcode) {
+        this.attOp = this.attOpsNext.value as Op;
+        this.attOpsNext = this.attOps.next();
+      }
+      if (csOp.opcode && this.attOp.opcode && csOp.chars >= this.attOp.chars &&
+        this.attOp.lines > 0 && csOp.lines <= 0) {
+        csOp.lines++;
+      }
+      const opOut = slicerZipperFunc(this.attOp, csOp, null);
+      if (opOut.opcode) this.assem.append(opOut);
+    }
+  }
+}
+
+/**
  * Like "substring" but on a single-line attribution string.
  */
 export const subattribution = (astr: string, start: number, optEnd?: number) => {
-  const attOps = deserializeOps(astr);
-  let attOpsNext = attOps.next();
-  const assem = new SmartOpAssembler();
-  let attOp = new Op();
-  const csOp = new Op();
-
-  const doCsOp = () => {
-    if (!csOp.chars) return;
-    while (csOp.opcode && (attOp.opcode || !attOpsNext.done)) {
-      if (!attOp.opcode) {
-        attOp = attOpsNext.value as Op;
-        attOpsNext = attOps.next();
-      }
-      if (csOp.opcode && attOp.opcode && csOp.chars >= attOp.chars &&
-        attOp.lines > 0 && csOp.lines <= 0) {
-        csOp.lines++;
-      }
-      const opOut = slicerZipperFunc(attOp, csOp, null);
-      if (opOut.opcode) assem.append(opOut);
-    }
-  };
+  const st = new Subattribution(astr);
+  const {assem, csOp} = st;
 
   csOp.opcode = '-';
   csOp.chars = start;
 
-  doCsOp();
+  st.doCsOp();
 
   if (optEnd === undefined) {
-    if (attOp.opcode) {
-      assem.append(attOp);
+    if (st.attOp.opcode) {
+      assem.append(st.attOp);
     }
-    while (!attOpsNext.done) {
-      assem.append(attOpsNext.value);
-      attOpsNext = attOps.next();
+    while (!st.attOpsNext.done) {
+      assem.append(st.attOpsNext.value);
+      st.attOpsNext = st.attOps.next();
     }
   } else {
     csOp.opcode = '=';
     csOp.chars = optEnd - start;
-    doCsOp();
+    st.doCsOp();
   }
 
   return assem.toString();
 };
 
-export const inverse = (cs: string, lines: string|RegExpMatchArray|string[] | null, alines: string[]|{
+type InverseLines = string|RegExpMatchArray|string[] | null;
+type InverseALines = string[]|{
   get: (idx: number) => string,
-}, pool: AttributePool) => {
-  // lines and alines are what the exports is meant to apply to.
-  // They may be arrays or objects with .get(i) and .length methods.
-  // They include final newlines on lines.
+};
 
-  const linesGet = (idx: number) => {
+/**
+ * Memoizes a one-argument string function. Used by inverse.
+ */
+const cachedStrFunc = (func: Function) => {
+  const cache:{
+    [key: string]: string
+  } = {};
+  return (s: string | number) => {
+    if (!cache[s]) {
+      cache[s] = func(s);
+    }
+    return cache[s];
+  };
+};
+
+/**
+ * Reads the text lines and attribution lines that a changeset given to inverse applies to.
+ *
+ * These are prototype methods rather than closures inside inverse so that a call does not create
+ * new functions (see https://github.com/ether/etherpad/issues/8799).
+ */
+class InverseCursor {
+  lines: InverseLines;
+  alines: InverseALines;
+  curLine = 0;
+  curChar = 0;
+  curLineOps: null|Generator<Op> = null;
+  curLineOpsNext: IteratorResult<Op>|null = null;
+  curLineOpsLine: number | undefined;
+  curLineNextOp = new Op('+');
+
+  constructor(lines: InverseLines, alines: InverseALines) {
+    this.lines = lines;
+    this.alines = alines;
+  }
+
+  linesGet(idx: number) {
+    const lines = this.lines;
     // @ts-ignore
     if ("get" in lines) {
       // @ts-ignore
@@ -1358,119 +1431,111 @@ export const inverse = (cs: string, lines: string|RegExpMatchArray|string[] | nu
     } else {
       return lines![idx];
     }
-  };
+  }
 
   /**
    * @param {number} idx -
    * @returns {string}
    */
-  const alinesGet = (idx: number): string => {
+  alinesGet(idx: number): string {
+    const alines = this.alines;
     // @ts-ignore
     if ("get" in alines) {
       return alines.get(idx);
     } else {
       return alines[idx];
     }
-  };
+  }
 
-  let curLine = 0;
-  let curChar = 0;
-  let curLineOps: null|Generator<Op> = null;
-  let curLineOpsNext:IteratorResult<Op>|null = null;
-  let curLineOpsLine: number;
-  let curLineNextOp = new Op('+');
-
-  const unpacked = unpack(cs);
-  const builder = new Builder(unpacked.newLen);
-
-  const consumeAttribRuns = (numChars: number, func: Function /* (len, attribs, endsLine)*/) => {
-    if (!curLineOps || curLineOpsLine !== curLine) {
-      curLineOps = deserializeOps(alinesGet(curLine));
-      curLineOpsNext = curLineOps.next();
-      curLineOpsLine = curLine;
+  consumeAttribRuns(numChars: number, func: Function /* (len, attribs, endsLine)*/) {
+    if (!this.curLineOps || this.curLineOpsLine !== this.curLine) {
+      this.curLineOps = deserializeOps(this.alinesGet(this.curLine));
+      this.curLineOpsNext = this.curLineOps.next();
+      this.curLineOpsLine = this.curLine;
       let indexIntoLine = 0;
-      while (!curLineOpsNext.done) {
-        curLineNextOp = curLineOpsNext.value;
-        curLineOpsNext = curLineOps.next();
-        if (indexIntoLine + curLineNextOp.chars >= curChar) {
-          curLineNextOp.chars -= (curChar - indexIntoLine);
+      while (!this.curLineOpsNext.done) {
+        this.curLineNextOp = this.curLineOpsNext.value;
+        this.curLineOpsNext = this.curLineOps.next();
+        if (indexIntoLine + this.curLineNextOp.chars >= this.curChar) {
+          this.curLineNextOp.chars -= (this.curChar - indexIntoLine);
           break;
         }
-        indexIntoLine += curLineNextOp.chars;
+        indexIntoLine += this.curLineNextOp.chars;
       }
     }
 
     while (numChars > 0) {
-      if (!curLineNextOp.chars && curLineOpsNext!.done) {
-        curLine++;
-        curChar = 0;
-        curLineOpsLine = curLine;
-        curLineNextOp.chars = 0;
-        curLineOps = deserializeOps(alinesGet(curLine));
-        curLineOpsNext = curLineOps!.next();
+      if (!this.curLineNextOp.chars && this.curLineOpsNext!.done) {
+        this.curLine++;
+        this.curChar = 0;
+        this.curLineOpsLine = this.curLine;
+        this.curLineNextOp.chars = 0;
+        this.curLineOps = deserializeOps(this.alinesGet(this.curLine));
+        this.curLineOpsNext = this.curLineOps!.next();
       }
-      if (!curLineNextOp.chars) {
-        if (curLineOpsNext!.done) {
-          curLineNextOp = new Op();
+      if (!this.curLineNextOp.chars) {
+        if (this.curLineOpsNext!.done) {
+          this.curLineNextOp = new Op();
         } else {
-          curLineNextOp = curLineOpsNext!.value;
-          curLineOpsNext = curLineOps.next();
+          this.curLineNextOp = this.curLineOpsNext!.value;
+          this.curLineOpsNext = this.curLineOps!.next();
         }
       }
-      const charsToUse = Math.min(numChars, curLineNextOp.chars);
-      func(charsToUse, curLineNextOp.attribs, charsToUse === curLineNextOp.chars &&
-        curLineNextOp.lines > 0);
+      const charsToUse = Math.min(numChars, this.curLineNextOp.chars);
+      func(charsToUse, this.curLineNextOp.attribs, charsToUse === this.curLineNextOp.chars &&
+        this.curLineNextOp.lines > 0);
       numChars -= charsToUse;
-      curLineNextOp.chars -= charsToUse;
-      curChar += charsToUse;
+      this.curLineNextOp.chars -= charsToUse;
+      this.curChar += charsToUse;
     }
 
-    if (!curLineNextOp.chars && curLineOpsNext!.done) {
-      curLine++;
-      curChar = 0;
+    if (!this.curLineNextOp.chars && this.curLineOpsNext!.done) {
+      this.curLine++;
+      this.curChar = 0;
     }
-  };
+  }
 
-  const skip = (N: number, L: number) => {
+  skip(N: number, L: number) {
     if (L) {
-      curLine += L;
-      curChar = 0;
-    } else if (curLineOps && curLineOpsLine === curLine) {
-      consumeAttribRuns(N, () => {});
+      this.curLine += L;
+      this.curChar = 0;
+    } else if (this.curLineOps && this.curLineOpsLine === this.curLine) {
+      this.consumeAttribRuns(N, noop);
     } else {
-      curChar += N;
+      this.curChar += N;
     }
-  };
+  }
 
-  const nextText = (numChars: number) => {
+  nextText(numChars: number) {
     let len = 0;
     const assem = new StringAssembler();
-    const firstString = linesGet(curLine).substring(curChar);
+    const firstString = this.linesGet(this.curLine).substring(this.curChar);
     len += firstString.length;
     assem.append(firstString);
 
-    let lineNum = curLine + 1;
+    let lineNum = this.curLine + 1;
     while (len < numChars) {
-      const nextString = linesGet(lineNum);
+      const nextString = this.linesGet(lineNum);
       len += nextString.length;
       assem.append(nextString);
       lineNum++;
     }
 
     return assem.toString().substring(0, numChars);
-  };
+  }
+}
 
-  const cachedStrFunc = (func: Function) => {
-    const cache:{
-      [key: string]: string
-    } = {};
-    return (s: string | number) => {
-      if (!cache[s]) {
-        cache[s] = func(s);
-      }
-      return cache[s];
-    };
-  };
+const noop = () => {};
+
+export const inverse = (cs: string, lines: InverseLines, alines: InverseALines,
+                        pool: AttributePool) => {
+  // lines and alines are what the exports is meant to apply to.
+  // They may be arrays or objects with .get(i) and .length methods.
+  // They include final newlines on lines.
+
+  const cursor = new InverseCursor(lines, alines);
+  const unpacked = unpack(cs);
+  const builder = new Builder(unpacked.newLen);
 
   for (const csOp of deserializeOps(unpacked.ops)) {
     if (csOp.opcode === '=') {
@@ -1487,19 +1552,19 @@ export const inverse = (cs: string, lines: string|RegExpMatchArray|string[] | nu
           // are in oldAttribs but not in attribs). I don't know if that is intentional.
           return backAttribs.toString();
         });
-        consumeAttribRuns(csOp.chars, (len: number, attribs: string, endsLine: number) => {
+        cursor.consumeAttribRuns(csOp.chars, (len: number, attribs: string, endsLine: number) => {
           builder.keep(len, endsLine ? 1 : 0, undoBackToAttribs(attribs));
         });
       } else {
-        skip(csOp.chars, csOp.lines);
+        cursor.skip(csOp.chars, csOp.lines);
         builder.keep(csOp.chars, csOp.lines);
       }
     } else if (csOp.opcode === '+') {
       builder.remove(csOp.chars, csOp.lines);
     } else if (csOp.opcode === '-') {
-      const textBank = nextText(csOp.chars);
+      const textBank = cursor.nextText(csOp.chars);
       let textBankIndex = 0;
-      consumeAttribRuns(csOp.chars, (len: number, attribs: string) => {
+      cursor.consumeAttribRuns(csOp.chars, (len: number, attribs: string) => {
         builder.insert(textBank.substr(textBankIndex, len), attribs);
         textBankIndex += len;
       });

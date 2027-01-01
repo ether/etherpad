@@ -6,8 +6,10 @@ import os from 'os';
 import {promises as fs} from 'fs';
 
 const assert = require('assert').strict;
+const JSZip = require('jszip');
 const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
+const plugins = require('../../../static/js/pluginfw/plugin_defs');
 import settings from '../../../node/utils/Settings';
 
 describe(__filename, function () {
@@ -42,6 +44,15 @@ describe(__filename, function () {
       assert.match(html, /two/);
     });
 
+    it('keeps underlined text', async function () {
+      try { require.resolve('html-to-docx'); }
+      catch { this.skip(); return; }
+      const docx: Buffer = await require('html-to-docx')(
+          '<p>plain <u>under</u> <strong>bold <u>both</u></strong></p>');
+      assert.strictEqual(await docxBufferToHtml(docx),
+          '<p>plain <u>under</u> <strong>bold <u>both</u></strong></p>');
+    });
+
     it('emits no remote image URLs', async function () {
       const buf = await fs.readFile(
           path.join(__dirname, 'fixtures', 'sample.docx'));
@@ -50,27 +61,156 @@ describe(__filename, function () {
       assert.doesNotMatch(html, /<img[^>]+src="\/\//);
     });
 
-    it('preserves paragraph alignment from <w:jc>', async function () {
-      // Round through html-to-docx so the input docx has <w:jc> entries
-      // we can verify mammoth + our workaround surface as text-align.
-      try { require.resolve('html-to-docx'); }
-      catch { this.skip(); return; }
-      const htmlToDocx = require('html-to-docx');
-      const docx: Buffer = await htmlToDocx(
-          '<h1 style="text-align:right">Right heading</h1>' +
-          '<p style="text-align:center">Center paragraph</p>' +
-          '<p>Left paragraph</p>' +
-          '<p style="text-align:justify">Justify paragraph</p>');
-      const html = await docxBufferToHtml(docx);
-      assert.match(html, /<h1[^>]*style="[^"]*text-align:right/,
-          `expected right-aligned h1 in: ${html}`);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:center/,
-          `expected center-aligned p in: ${html}`);
-      assert.match(html, /<p[^>]*style="[^"]*text-align:justify/,
-          `expected justify-aligned p in: ${html}`);
-      // Left-aligned paragraph should NOT carry a redundant style attr
-      // (we skip "left" because it's the CSS default).
-      assert.match(html, /<p>Left paragraph<\/p>/);
+    const p = (text: string, props = '') =>
+      `<w:p><w:pPr>${props}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const item = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+    const center = '<w:jc w:val="center"/>';
+
+    const buildDocx = async (...body: string[]): Promise<Buffer> => {
+      const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      const relationships = (...targets: [string, string][]) => '<Relationships ' +
+          'xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+          targets.map(([type, target], i) =>
+            `<Relationship Id="r${i}" Type="${office}/${type}" Target="${target}"/>`).join('') +
+          '</Relationships>';
+      const zip = new JSZip();
+      zip.file('_rels/.rels', relationships(['officeDocument', 'word/document.xml']));
+      zip.file('word/_rels/document.xml.rels',
+          relationships(['numbering', 'numbering.xml'], ['styles', 'styles.xml']));
+      zip.file('word/numbering.xml', `<w:numbering xmlns:w="${w}">` +
+          '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/>' +
+          '</w:lvl></w:abstractNum>' +
+          '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>');
+      zip.file('word/styles.xml', `<w:styles xmlns:w="${w}">` +
+          '<w:style w:type="paragraph" w:styleId="h1"><w:name w:val="Heading 1"/></w:style>' +
+          '</w:styles>');
+      zip.file('word/document.xml',
+          `<w:document xmlns:w="${w}"><w:body>${body.join('')}</w:body></w:document>`);
+      return await zip.generateAsync({type: 'nodebuffer'});
+    };
+
+    describe('importDocxParagraphStyles hook', function () {
+      let backup: any;
+      const setHooks = (...fns: Function[]) => {
+        plugins.hooks.importDocxParagraphStyles = fns.map((fn, i) => ({
+          hook_name: 'importDocxParagraphStyles',
+          hook_fn: fn,
+          hook_fn_name: `fake${i}`,
+          part: {plugin: 'fake'},
+        }));
+      };
+
+      beforeEach(function () { backup = plugins.hooks.importDocxParagraphStyles; });
+      afterEach(function () {
+        if (backup == null) delete plugins.hooks.importDocxParagraphStyles;
+        else plugins.hooks.importDocxParagraphStyles = backup;
+      });
+
+      it('leaves the alignment to the plugins', async function () {
+        setHooks();
+        const html = await docxBufferToHtml(await buildDocx(
+            p('Title', `<w:pStyle w:val="h1"/>${center}`),
+            p('End', '<w:jc w:val="both"/>')));
+        assert.equal(html, '<h1>Title</h1><p>End</p>');
+      });
+
+      it('styles the right paragraph next to blank lines, lists and tables', async function () {
+        setHooks((hookName: string, {paragraphs}: any) => paragraphs
+            .filter(({alignment}: any) => alignment != null)
+            .map(({index, alignment}: any) => ({index, styles: {'text-align': alignment}})));
+        const html = await docxBufferToHtml(await buildDocx(
+            p('Title', center),
+            '<w:p/>', // a blank line, as python-docx writes it
+            p('Dear all'),
+            p('one', item),
+            p('two', item + center),
+            p('Between'),
+            `<w:tbl><w:tr><w:tc>${p('cell', center)}</w:tc></w:tr></w:tbl>`,
+            p('Signature', '<w:jc w:val="right"/>'),
+            p('End')));
+        assert.equal(html,
+            '<p style="text-align:center">Title</p><p></p><p>Dear all</p>' +
+            '<ul><li>one</li><li>two</li></ul><p>Between</p>' +
+            '<table><tr><td><p style="text-align:center">cell</p></td></tr></table>' +
+            '<p style="text-align:right">Signature</p><p>End</p>');
+      });
+
+      it('gives plugins the paragraphs and applies the styles they return', async function () {
+        let context: any;
+        setHooks(async (hookName: string, ctx: any) => {
+          context = ctx;
+          await new Promise((resolve) => { setTimeout(resolve, 10); });
+          return [
+            {index: 0, styles: {'text-align': 'left'}},
+            {index: 2, styles: {'text-align': 'justify'}},
+          ];
+        }, () => [{index: 0, styles: {'text-align': 'right'}}], () => undefined);
+        const html = await docxBufferToHtml(await buildDocx(
+            p('Title', `<w:pStyle w:val="h1"/>${center}`),
+            p('one', item),
+            `<w:tbl><w:tr><w:tc>${p('cell')}</w:tc></w:tr></w:tbl>`,
+            p('End', center)));
+        assert.deepEqual(context.paragraphs, [
+          {index: 0, styleName: 'Heading 1', alignment: 'center'},
+          {index: 1, styleName: null, alignment: null},
+          {index: 2, styleName: null, alignment: null},
+          {index: 3, styleName: null, alignment: 'center'},
+        ]);
+        assert.equal(html,
+            '<h1 style="text-align:right">Title</h1><ul><li>one</li></ul>' +
+            '<table><tr><td><p style="text-align:justify">cell</p></td></tr></table>' +
+            '<p>End</p>');
+      });
+
+      it('ignores every style that is not on the list', async function () {
+        setHooks(() => [
+          {index: 0, styles: {'color': 'red', 'text-align': 'right'}},
+          {index: 1, styles: {'text-align': 'center;position:fixed'}},
+          {index: 1, styles: {'text-align': '"><script>alert(1)</script>'}},
+          {index: 1, styles: {'text-align': ['center']}},
+          {index: 1, styles: {'text-align:center;color': 'red'}},
+          {index: 1, styles: 'text-align:center'},
+          {index: 1, style: 'text-align:center'},
+          {index: 9, styles: {'text-align': 'center'}},
+        ]);
+        const html = await docxBufferToHtml(await buildDocx(p('Title', center), p('End')));
+        assert.equal(html, '<p style="text-align:right">Title</p><p>End</p>');
+      });
+
+      it('gives plugins a list that they cannot change', async function () {
+        let paragraphs: any;
+        setHooks((hookName: string, ctx: any) => { paragraphs = ctx.paragraphs; });
+        await docxBufferToHtml(await buildDocx(p('Title', center)));
+        assert.throws(() => { paragraphs.push({}); }, TypeError);
+        assert.throws(() => { paragraphs[0].alignment = 'right'; }, TypeError);
+      });
+
+      const badHooks: [string, Function][] = [
+        ['throws', () => { throw new Error('test'); }],
+        ['returns no styles', () => [{index: 0}]],
+        ['returns no object', () => [null]],
+        ['returns null', () => null],
+      ];
+      for (const [what, fn] of badHooks) {
+        it(`imports the document if a plugin ${what}`, async function () {
+          setHooks(fn);
+          const html = await docxBufferToHtml(await buildDocx(p('Title', center), p('End')));
+          assert.equal(html, '<p>Title</p><p>End</p>');
+        });
+      }
+
+      it('applies the time limit to plugins as well', async function () {
+        const limit = settings.importMaxDocxConversionTime;
+        settings.importMaxDocxConversionTime = 3000;
+        try {
+          setHooks(() => new Promise(() => {}));
+          await assert.rejects(docxBufferToHtml(await buildDocx(p('Title'))),
+              {name: 'DocxLimitError', message: /3000 ms time limit/});
+        } finally {
+          settings.importMaxDocxConversionTime = limit;
+        }
+      });
     });
   });
 
@@ -263,6 +403,19 @@ describe(__filename, function () {
               .trim();
       assert.strictEqual(bodyOf(c), bodyOf(a),
           `html body drift\nA:${JSON.stringify(bodyOf(a))}\nC:${JSON.stringify(bodyOf(c))}`);
+    });
+
+    it('html export -> import keeps the blank lines after a list', async function () {
+      const src = 'testBlankLineAfterListSrc';
+      const dst = 'testBlankLineAfterListDst';
+      await seedPad(src, '');
+      await require('../../../node/utils/ImportHtml').setPadHTML(await padManager.getPad(src),
+          '<ul class="bullet"><li>one</li></ul><br>text<br>' +
+          '<ol class="number"><li>two</li></ol><br><br>end');
+      const srcText = (await padManager.getPad(src)).text().trimEnd();
+      assert.strictEqual(srcText, '*one\n\ntext\n*two\n\n\nend');
+      await importToPad(dst, await exportPad(src, 'html'), 'html');
+      assert.strictEqual((await padManager.getPad(dst)).text().trimEnd(), srcText);
     });
 
     it('a==c round-trip: docx export -> import -> export (line text)',

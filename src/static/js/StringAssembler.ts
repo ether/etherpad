@@ -3,7 +3,7 @@
  */
 export class StringAssembler {
   private str = ''
-  clear = ()=> {
+  clear() {
     this.str = '';
   }
   /**
