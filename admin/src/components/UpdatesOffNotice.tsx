@@ -28,7 +28,7 @@ export const UpdatesOffNotice = ({onDismiss}: {onDismiss?: () => void}) => {
         </a>
       </div>
       {onDismiss && (
-        <button type="button" className="update-banner-dismiss" onClick={onDismiss}>
+        <button type="button" className="pm-btn pm-btn-ghost update-banner-dismiss" onClick={onDismiss}>
           {t('update.off.dismiss')}
         </button>
       )}

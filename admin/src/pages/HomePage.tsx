@@ -7,6 +7,7 @@ import {ArrowUpFromDot, Download, ExternalLink, Plug, RefreshCw, Search, Trash, 
 import {IconButton} from "../components/IconButton.tsx";
 import * as Dialog from "@radix-ui/react-dialog";
 import {SecurityContactNotice} from "../components/SecurityContactNotice.tsx";
+import {AdminEmailNotice} from "../components/AdminEmailNotice.tsx";
 
 // Direction a sort starts in when it is picked from the dropdown: names run
 // A to Z, while versions and dates start with the highest/newest first. The
@@ -185,6 +186,7 @@ export const HomePage = () => {
     <div className="pm-page">
 
       <SecurityContactNotice/>
+      <AdminEmailNotice/>
 
       <Dialog.Root
         open={confirmInstall !== null}
