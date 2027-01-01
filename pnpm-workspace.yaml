@@ -50,6 +50,8 @@ overrides:
 minimumReleaseAgeExclude:
   - 'ueberdb2@6.1.19'
   - 'ep_ai_mcp@1.0.5'
+  # Our own plugin; its test fix was blocking develop CI. Safe to remove
+  # once 11.0.97 is over 24h old (after 2027-01-02 15:25 UTC).
   - 'ep_align@11.0.97'
   - '@radix-ui/primitive@1.1.5'
   - '@radix-ui/react-collection@1.1.12'
