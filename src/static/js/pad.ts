@@ -909,6 +909,10 @@ const pad = {
       if (settings.useMonospaceFontGlobal === true) {
         pad.changeViewOption('padFontFamily', 'RobotoMono');
       }
+      // The live view is now in place, so history mode can copy it. History
+      // keeps following the editor after this, so plugins that change the
+      // view later (e.g. in postAceInit) are picked up as well.
+      padMode.onLiveViewReady();
 
       // Prevent sticky chat or chat and users to be checked for mobiles
       const checkChatAndUsersVisibility = (x) => {
@@ -934,11 +938,7 @@ const pad = {
       showPadRetentionNotice((clientVars as any).padRetention);
       void maybeShowOutdatedNotice();
 
-      // Plugins can change the view in postAceInit too, so tell history mode
-      // the live view is settled only after those hooks have run.
-      const liveViewReady = () => padMode.onLiveViewReady();
-      Promise.resolve(hooks.aCallAll('postAceInit', {ace: padeditor.ace, clientVars, pad}))
-          .then(liveViewReady, (err) => { liveViewReady(); throw err; });
+      hooks.aCallAll('postAceInit', {ace: padeditor.ace, clientVars, pad});
     };
 
     // order of inits is important here:

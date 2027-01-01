@@ -62,9 +62,10 @@ class PadModeController {
   private savedRevObserver: MutationObserver | null = null;
   private syncingHash = false;
   // Set once the live pad has applied its view settings (cookie, pad options,
-  // URL parameters and postAceInit plugins). A direct #rev/N visit can have
-  // the slider ready before that, so the view sync waits for it.
+  // URL parameters). A direct #rev/N visit can have the slider ready before
+  // that, so following the live view waits for it.
   private liveViewReady = false;
+  private liveViewObserver: MutationObserver | null = null;
 
   // History-mode bridges — populated on enter, torn down on exit.
   private exportSnapshot: HrefSnapshot | null = null;
@@ -259,6 +260,7 @@ class PadModeController {
     // callbacks die with it.)
     this.outerControlListeners.forEach(({el, type, fn}) => el.removeEventListener(type, fn));
     this.outerControlListeners = [];
+    this.stopFollowingLiveView();
   }
 
   // Attach a listener to an outer control and register it for teardown on
@@ -351,7 +353,7 @@ class PadModeController {
         win.requestAnimationFrame(registerHook);
         return;
       }
-      if (this.liveViewReady) this.syncInitialViewSettings(BS);
+      if (this.liveViewReady) this.followLiveView(BS);
       BS.onSlider((revno: number) => { this.onRevChange(revno, win); });
       // Drive the initial sync (the slider may have already fired before
       // we got here on a fast load).
@@ -632,42 +634,84 @@ class PadModeController {
 
   // The embedded slider starts from the prefs cookie, but the live pad can
   // show something else: a URL parameter such as ?showLineNumbers=false, or a
-  // plugin, sets the view without saving it. Start history mode from what the
-  // live pad shows, without saving it either.
-  private syncInitialViewSettings(BS: any): void {
-    const checkbox = (id: string) => document.getElementById(id) as HTMLInputElement | null;
-    try {
-      const lineNumbers = checkbox('options-linenoscheck');
-      if (lineNumbers) BS.setShowLineNumbers?.(lineNumbers.checked, false);
-      const colors = this.liveShowsAuthorColors();
-      if (colors != null) BS.setShowAuthorColors?.(colors, false);
-      const font = document.getElementById('viewfontmenu') as HTMLSelectElement | null;
-      if (font) BS.setPadFontFamily?.(font.value, false);
-    } catch (_e) { /* best effort: the slider keeps its cookie settings */ }
+  // plugin, sets the view without saving it. Show history mode the way the
+  // live editor shows the pad, without saving it either, and keep following
+  // the live editor while history mode is open so a plugin that changes the
+  // view later is picked up too.
+  private followLiveView(BS: any): void {
+    this.stopFollowingLiveView();
+    const last: {lineNumbers?: boolean; colors?: boolean; font?: string} = {};
+    const sync = () => {
+      try {
+        const view = this.readLiveView();
+        if (view.lineNumbers != null && view.lineNumbers !== last.lineNumbers) {
+          last.lineNumbers = view.lineNumbers;
+          BS.setShowLineNumbers?.(view.lineNumbers, false);
+        }
+        if (view.colors != null && view.colors !== last.colors) {
+          last.colors = view.colors;
+          BS.setShowAuthorColors?.(view.colors, false);
+        }
+        if (view.font != null && view.font !== last.font) {
+          last.font = view.font;
+          BS.setPadFontFamily?.(view.font, false);
+        }
+      } catch (_e) { /* best effort: the slider keeps its cookie settings */ }
+    };
+    sync();
+    const {outerBody, innerBody} = this.liveEditorBodies();
+    if (!outerBody && !innerBody) return;
+    this.liveViewObserver = new MutationObserver(sync);
+    const opts = {attributes: true, attributeFilter: ['class', 'style']};
+    if (outerBody) this.liveViewObserver.observe(outerBody, opts);
+    if (innerBody) this.liveViewObserver.observe(innerBody, opts);
   }
 
-  // What the live editor really shows. ?noColors=true turns colours off in
-  // the editor but leaves the checkbox ticked, so the checkbox alone is not
-  // enough; the editor body carries the authorColors class when they show.
-  private liveShowsAuthorColors(): boolean | null {
+  private stopFollowingLiveView(): void {
+    if (this.liveViewObserver) this.liveViewObserver.disconnect();
+    this.liveViewObserver = null;
+  }
+
+  private liveEditorBodies(): {outerBody: HTMLElement | null; innerBody: HTMLElement | null} {
     try {
       const outer = document.querySelector<HTMLIFrameElement>('iframe[name="ace_outer"]');
+      const outerBody = outer?.contentDocument?.body ?? null;
       const inner = outer?.contentDocument
           ?.querySelector<HTMLIFrameElement>('iframe[name="ace_inner"]');
-      const body = inner?.contentDocument?.body;
-      if (body) return body.classList.contains('authorColors');
-    } catch (_e) { /* fall back to the checkbox */ }
-    const colors = document.getElementById('options-colorscheck') as HTMLInputElement | null;
-    return colors ? colors.checked : null;
+      const innerBody = inner?.contentDocument?.body ?? null;
+      return {outerBody, innerBody};
+    } catch (_e) {
+      return {outerBody: null, innerBody: null};
+    }
+  }
+
+  // What the live editor really shows. The Settings controls are not enough:
+  // ?noColors=true turns colours off in the editor but leaves the checkbox
+  // ticked, and a plugin can set line numbers or the font on the editor
+  // directly. So read the editor's own DOM, the same classes and style its
+  // setters write, and fall back to the controls only if it is not there.
+  private readLiveView(): {lineNumbers: boolean | null; colors: boolean | null; font: string | null} {
+    const {outerBody, innerBody} = this.liveEditorBodies();
+    const checkbox = (id: string) => document.getElementById(id) as HTMLInputElement | null;
+    const lineNumbersBox = checkbox('options-linenoscheck');
+    const colorsBox = checkbox('options-colorscheck');
+    const fontMenu = document.getElementById('viewfontmenu') as HTMLSelectElement | null;
+    return {
+      lineNumbers: outerBody ? !outerBody.classList.contains('line-numbers-hidden')
+        : lineNumbersBox ? lineNumbersBox.checked : null,
+      colors: innerBody ? innerBody.classList.contains('authorColors')
+        : colorsBox ? colorsBox.checked : null,
+      font: innerBody ? innerBody.style.fontFamily : fontMenu ? fontMenu.value : null,
+    };
   }
 
   // Called by the live pad once its view settings are in place. If history
-  // mode is already open (a direct #rev/N visit), sync the slider now.
+  // mode is already open (a direct #rev/N visit), start following it now.
   onLiveViewReady(): void {
     this.liveViewReady = true;
     if (this.mode !== 'history') return;
     const BS = (this.iframe?.contentWindow as any)?.BroadcastSlider;
-    if (BS && typeof BS.onSlider === 'function') this.syncInitialViewSettings(BS);
+    if (BS && typeof BS.onSlider === 'function') this.followLiveView(BS);
   }
 
   // Outer Settings popup grew a "History playback" section. Drive the inner

@@ -28,6 +28,8 @@ test('history mode keeps line numbers hidden by the URL parameter', async ({page
   const live = (await liveLine.boundingBox())!;
 
   await page.click('.buttonicon-history');
+  await expect(page.locator('#history-banner .history-banner-label'))
+      .toHaveText('Viewing history');
   const history = page.frameLocator('#history-frame');
   await expect(history.locator('body')).toHaveClass(/line-numbers-hidden/);
   const historyLine = history.locator('#innerdocbody > div').first();
@@ -84,4 +86,28 @@ test('direct history link picks up view settings applied after the slider', asyn
   await expect(page.locator('#editorcontainer.initialized')).toBeAttached();
   await expect(page.locator('#options-linenoscheck')).not.toBeChecked();
   await expect(history.locator('body')).toHaveClass(/line-numbers-hidden/);
+});
+
+// A plugin can set line numbers or the font on the live editor directly,
+// without touching the Settings controls. History mode follows the editor.
+test('history mode follows view changes made on the live editor', async ({page}) => {
+  await page.goto(`http://localhost:9001/p/FRONTEND_TESTS${randomUUID()}`);
+  await expect(page.locator('#editorcontainer.initialized')).toBeAttached();
+  await page.click('.buttonicon-history');
+  const history = page.frameLocator('#history-frame');
+  await expect(history.locator('#innerdocbody')).toBeVisible();
+  await waitForSlider(page);
+  await expect(history.locator('body')).not.toHaveClass(/line-numbers-hidden/);
+
+  // What ace's showslinenumbers and textface setters do to the editor.
+  await page.evaluate(() => {
+    const outer = document.querySelector<HTMLIFrameElement>('iframe[name="ace_outer"]')!;
+    outer.contentDocument!.body.classList.add('line-numbers-hidden');
+    const inner = outer.contentDocument!
+        .querySelector<HTMLIFrameElement>('iframe[name="ace_inner"]')!;
+    inner.contentDocument!.body.style.fontFamily = 'monospace';
+  });
+  await expect(page.locator('#options-linenoscheck')).toBeChecked();
+  await expect(history.locator('body')).toHaveClass(/line-numbers-hidden/);
+  await expect(history.locator('#innerdocbody')).toHaveCSS('font-family', 'monospace');
 });
