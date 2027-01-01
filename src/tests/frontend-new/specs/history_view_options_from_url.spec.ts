@@ -90,7 +90,9 @@ test('direct history link picks up view settings applied after the slider', asyn
 
 // A plugin can set line numbers or the font on the live editor directly,
 // without touching the Settings controls. History mode follows the editor.
-test('history mode follows view changes made on the live editor', async ({page}) => {
+test('history mode follows view changes made on the live editor', {
+  tag: '@feature:line-numbers',
+}, async ({page}) => {
   await page.goto(`http://localhost:9001/p/FRONTEND_TESTS${randomUUID()}`);
   await expect(page.locator('#editorcontainer.initialized')).toBeAttached();
   await page.click('.buttonicon-history');
