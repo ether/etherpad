@@ -212,7 +212,7 @@ In case you want to remove a plugin via the command line:
 
 ```sh
 cd /path/to/etherpad
-pnpm run plugings remove ep_${plugin_name}
+pnpm run plugins remove ep_${plugin_name}
 ```
 
 ### Suggested Plugins
