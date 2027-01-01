@@ -982,10 +982,7 @@ class Pad {
     }
 
     // remove the readonly entries
-    p.push(readOnlyManager.getReadOnlyId(padID).then(async (readonlyID: string) => {
-      await db.remove(`readonly2pad:${readonlyID}`);
-    }));
-    p.push(db.remove(`pad2readonly:${padID}`));
+    p.push(readOnlyManager.removeReadOnlyId(padID));
 
     // Drop any pad retention deletion record for this pad, so an explicit
     // deletion doesn't leave one behind. (The key is written by

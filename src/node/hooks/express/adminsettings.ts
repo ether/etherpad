@@ -17,6 +17,7 @@ const SessionStore = require('../../db/SessionStore');
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
+import readOnlyManager from '../../db/ReadOnlyManager';
 import {deleteRevisions} from '../../utils/Cleanup';
 import {loadApiKey} from '../../handler/APIKeyHandler';
 
@@ -445,7 +446,7 @@ exports.socketio = (hookName: string, {io}: any) => {
           // the readonly mapping, then the main key + pad-list/cache entry.
           const subKeys: string[] = (await db.findKeys(`pad:${padId}:*`, null)) || [];
           await Promise.all(subKeys.map((k) => db.remove(k)));
-          await db.remove(`pad2readonly:${padId}`);
+          await readOnlyManager.removeReadOnlyId(padId);
           await padManager.removePad(padId);
         }
         // Always emit a terminal reply (even for an already-absent id) so the
