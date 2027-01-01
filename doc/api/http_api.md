@@ -665,6 +665,7 @@ Note that all the revisions will be lost! In most of the cases one should use `c
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 #### movePad(sourceID, destinationID[, force=false])
 * API >= 1.2.9

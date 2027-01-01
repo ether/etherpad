@@ -859,6 +859,11 @@ class Pad {
     // if it's a group pad, let's make sure the group exists.
     const destGroupID = await this.checkIfGroupExistAndReturnIt(destinationID);
 
+    // See copy(): forcing would remove this pad, with its chat and history, before it is copied.
+    if (destinationID === this.id) {
+      throw new CustomError('destinationID is the same as sourceID', 'apierror');
+    }
+
     // if force is true and already exists a Pad with the same id, remove that Pad
     await this.removePadIfForceIsTrueAndAlreadyExist(destinationID, force);
 
@@ -871,7 +876,13 @@ class Pad {
 
     // initialize the pad with a new line to avoid getting the defaultText
     const dstPad = await padManager.getPad(destinationID, '\n', authorId);
-    dstPad.pool = this.pool.clone();
+    // Revision 0, which getPad() has just written, refers to attributes by their
+    // number in dstPad's pool. So add the source's attributes to that pool rather
+    // than replacing it: in the source's pool the same number can be another
+    // attribute, and the system author, who writes revision 0 by default, can be
+    // missing. Then the copy fails check(), and its .etherpad export can't be
+    // imported.
+    this.pool.eachAttrib((k: string, v: string) => { dstPad.pool.putAttrib([k, v]); });
 
     const oldAText = this.atext;
 
@@ -886,11 +897,11 @@ class Pad {
     const assem = new SmartOpAssembler();
     for (const op of opsFromAText(oldAText)) {
       if (op.opcode === '+') {
-        const map = AttributeMap.fromString(op.attribs, dstPad.pool);
-        if (!map.get('author')) {
-          map.set('author', replayAuthorId);
-          op.attribs = map.toString();
-        }
+        // From the source's numbering to the copy's.
+        const map = new AttributeMap(dstPad.pool)
+            .update(AttributeMap.fromString(op.attribs, this.pool));
+        if (!map.get('author')) map.set('author', replayAuthorId);
+        op.attribs = map.toString();
       }
       assem.append(op);
     }
