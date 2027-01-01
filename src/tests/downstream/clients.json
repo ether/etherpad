@@ -2,7 +2,7 @@
   {
     "name": "etherpad-pad",
     "repo": "https://github.com/ether/pad.git",
-    "ref": "725ac744c760d3aa4fbf3e48a72257c51910d83d",
+    "ref": "f8971bf2b5a4b55bd8943f01fe395634d40ca571",
     "kind": "rust",
     "enabled": true,
     "vectorTest": "cargo test --test vectors",
