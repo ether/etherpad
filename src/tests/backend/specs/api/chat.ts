@@ -76,6 +76,22 @@ describe(__filename, function () {
           .expect(200);
     });
 
+    it('Gets an empty chat history before the first chat msg', async function () {
+      await agent.get(`${endPoint('getChatHistory')}?padID=${padID}`)
+          .set("authorization", await generateJWTToken())
+          .expect('Content-Type', /json/)
+          .expect(200)
+          .expect((res:any) => {
+            assert.equal(res.body.code, 0, res.body.message);
+            assert.deepEqual(res.body.data.messages, []);
+          });
+      // An explicit range is still out of bounds on an empty pad.
+      await agent.get(`${endPoint('getChatHistory')}?padID=${padID}&start=0&end=0`)
+          .set("authorization", await generateJWTToken())
+          .expect(200)
+          .expect((res:any) => assert.equal(res.body.code, 1, res.body.message));
+    });
+
     it('Adds a chat message to the pad', async function () {
       await agent.get(`${endPoint('appendChatMessage')}?padID=${padID}&text=blalblalbha` +
                 `&authorID=${authorID}&time=${timestamp}`)
