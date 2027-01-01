@@ -10,6 +10,7 @@ const assert = require('assert').strict;
 const common = require('../common');
 const api = require('../../../node/db/API');
 const db = require('../../../node/db/DB');
+const readOnlyManager = require('../../../node/db/ReadOnlyManager').default;
 
 describe(__filename, function () {
   before(async function () { await common.init(); });
@@ -63,6 +64,28 @@ describe(__filename, function () {
     await api.createPad(padId, 'second');
     assert.notEqual(await assertReadOnlyIdWorks(padId), oldId);
     await assert.rejects(api.getPadID(oldId), {message: 'padID does not exist'});
+  });
+
+  it('does not outlive the pad if somebody asks for it during the deletion', async function () {
+    const padId = common.randomString();
+    await readOnlyManager.getReadOnlyId(padId);
+    const {remove} = db;
+    let asked;
+    db.remove = async (key: string) => {
+      if (key === `pad2readonly:${padId}`) {
+        // Give the other removal time to finish, if it doesn't wait for this one.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        asked = await readOnlyManager.getReadOnlyId(padId);
+      }
+      await remove(key);
+    };
+    try {
+      await readOnlyManager.removeReadOnlyId(padId);
+    } finally {
+      db.remove = remove;
+    }
+    assert(asked != null);
+    assert((await readOnlyManager.getPadId(asked)) == null);
   });
 
   it('is repaired if an earlier version left half of it behind', async function () {

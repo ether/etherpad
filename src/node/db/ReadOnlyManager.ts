@@ -61,10 +61,10 @@ const getReadOnlyId = async (padId:string) => {
 const removeReadOnlyId = async (padId:string) => {
   const readOnlyId = await db.get(`pad2readonly:${padId}`);
   if (readOnlyId == null) return;
-  await Promise.all([
-    db.remove(`pad2readonly:${padId}`),
-    db.remove(`readonly2pad:${readOnlyId}`),
-  ]);
+  // One after the other: if the second entry could go first, getReadOnlyId() would
+  // take what is left for half an ID and write a new one, which outlives the pad.
+  await db.remove(`pad2readonly:${padId}`);
+  await db.remove(`readonly2pad:${readOnlyId}`);
 };
 
 /**
