@@ -50,6 +50,7 @@ overrides:
 minimumReleaseAgeExclude:
   - 'ueberdb2@6.1.19'
   - 'ep_ai_mcp@1.0.5'
+  - 'ep_align@11.0.97'
   - '@radix-ui/primitive@1.1.5'
   - '@radix-ui/react-collection@1.1.12'
   - '@radix-ui/react-context@1.2.0'
