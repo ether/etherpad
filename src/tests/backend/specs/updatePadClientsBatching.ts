@@ -255,7 +255,7 @@ describe(__filename, function () {
 
     // Make the write to the second socket of the broadcast throw once.
     const ns = socketioHook.getIo().sockets;
-    const roomOrder = [...ns.adapter.rooms.get(padId)];
+    const roomOrder = [...ns.adapter.rooms.get(padMessageHandler.padRoom(padId))];
     const failing = ns.sockets.get(roomOrder[1]);
     const origWrite = failing.client.writeToEngine;
     let thrown = 0;
