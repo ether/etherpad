@@ -114,6 +114,13 @@ export const App = () => {
           useStore.getState().setSecurityContactRejected(
               rejectionCodes(settings.flags.securityContactRejected));
         }
+        if (typeof settings.flags.adminEmailConfigured === 'boolean') {
+          useStore.getState().setAdminEmailConfigured(
+              settings.flags.adminEmailConfigured);
+        }
+        if (typeof settings.flags.mailConfigured === 'boolean') {
+          useStore.getState().setMailConfigured(settings.flags.mailConfigured);
+        }
       }
       if (settings.results === 'NOT_ALLOWED') {
         console.log('Not allowed to view settings.json')
@@ -135,6 +142,17 @@ export const App = () => {
         useStore.getState().setSecurityContactConfigured(payload.configured);
         // Absent when nothing was rejected.
         useStore.getState().setSecurityContactRejected(rejectionCodes(payload.rejected));
+      }
+    });
+
+    // Same for the admin-email prompt (issue #8791): sent on connect and
+    // again after a settings reload.
+    settingSocket.on('adminNotificationConfigured', (payload: any) => {
+      if (typeof payload?.adminEmailConfigured === 'boolean') {
+        useStore.getState().setAdminEmailConfigured(payload.adminEmailConfigured);
+      }
+      if (typeof payload?.mailConfigured === 'boolean') {
+        useStore.getState().setMailConfigured(payload.mailConfigured);
       }
     });
 

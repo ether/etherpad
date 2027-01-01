@@ -38,7 +38,6 @@ const renderLeaf = (
   node: Node,
   path: JSONPath,
   text: string,
-  key: string,
   onEdit: (path: JSONPath, value: unknown) => void,
   resolvedValue: unknown,
 ) => {
@@ -85,7 +84,9 @@ const renderLeaf = (
     // A setting the form can fill in gets an input instead of a read-only chip,
     // so "unset" is one keystroke away from "set". Same element type as the
     // string branch above, so typing does not remount the input and lose focus.
-    if (isFillableSetting(key)) {
+    // Fillability is keyed by the full dotted path: a null `mail.host` leaf is
+    // fillable even though its own key name ("host") means nothing on its own.
+    if (isFillableSetting(path.join('.'))) {
       return (
         <StringInput
           value=""
@@ -125,7 +126,8 @@ export const JsoncNode = ({ node, property, text, onEdit, suppressOwnHeader }: P
   // a label (a whole sentence): it always wins, comment or not — the comment's
   // explanation stays in the help slot below the control. Otherwise the label
   // comes from the comment, falling back to the humanized key name.
-  const labelI18nKey = labelI18nKeyFor(key);
+  const pathKey = path.join('.');
+  const labelI18nKey = labelI18nKeyFor(pathKey);
   const fallbackLabel = (): string => (labelI18nKey ? t(labelI18nKey) : humanize(key));
 
   let label: string;
@@ -149,10 +151,10 @@ export const JsoncNode = ({ node, property, text, onEdit, suppressOwnHeader }: P
   // Some fields carry a curated, translated warning that must match the wording
   // shown elsewhere (the home-page notice). It replaces the comment-derived
   // help rather than being appended, so the row stays short.
-  const helpKey = helpI18nKeyFor(key);
+  const helpKey = helpI18nKeyFor(pathKey);
   if (helpKey) help = t(helpKey);
 
-  const rowId = `settings-row-${path.join('.') || 'root'}`;
+  const rowId = `settings-row-${pathKey || 'root'}`;
   const helpId = help ? `${rowId}-help` : undefined;
 
   // ---- Object / array groups ----
@@ -205,7 +207,7 @@ export const JsoncNode = ({ node, property, text, onEdit, suppressOwnHeader }: P
         {label}
       </label>
       <div className="settings-row-control">
-        {renderLeaf(node, path, text, key, onEdit, resolvedValue)}
+        {renderLeaf(node, path, text, onEdit, resolvedValue)}
       </div>
       {help && (
         <p className="settings-row-help" id={helpId}>{help}</p>

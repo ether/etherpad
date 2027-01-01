@@ -111,3 +111,51 @@ test('history mode follows view changes made on the live editor', async ({page})
   await expect(history.locator('body')).toHaveClass(/line-numbers-hidden/);
   await expect(history.locator('#innerdocbody')).toHaveCSS('font-family', 'monospace');
 });
+
+// With ?noColors=true the live editor keeps colours off whatever the
+// "Author colours" box says. Unticking and ticking it again in Settings while
+// in history mode must not turn colours on in history mode.
+test('history mode keeps colours off for ?noColors=true after the Settings box is toggled', async ({page}) => {
+  await page.goto(`http://localhost:9001/p/FRONTEND_TESTS${randomUUID()}?noColors=true`);
+  const liveBody = page.frameLocator('iframe[name="ace_outer"]')
+      .frameLocator('iframe[name="ace_inner"]').locator('#innerdocbody');
+  await expect(page.locator('#editorcontainer.initialized')).toBeAttached();
+  await page.click('.buttonicon-history');
+  const history = page.frameLocator('#history-frame');
+  await expect(history.locator('#innerdocbody')).toBeVisible();
+  await waitForSlider(page);
+  await expect(history.locator('#innerdocbody')).not.toHaveClass(/authorColors/);
+
+  await page.locator("button[data-l10n-id='pad.toolbar.settings.title']").click();
+  await expect(page.locator('#settings')).toHaveClass(/popup-show/);
+  const colours = page.locator('label[for="options-colorscheck"]');
+  await colours.click();
+  await expect(page.locator('#options-colorscheck')).not.toBeChecked();
+  await colours.click();
+  await expect(page.locator('#options-colorscheck')).toBeChecked();
+
+  await expect(liveBody).not.toHaveClass(/authorColors/);
+  await expect(history.locator('#innerdocbody')).not.toHaveClass(/authorColors/);
+});
+
+// The Settings controls still drive history mode when the live editor
+// follows them.
+test('Settings changes made in history mode show in history mode', async ({page}) => {
+  await page.goto(`http://localhost:9001/p/FRONTEND_TESTS${randomUUID()}`);
+  await expect(page.locator('#editorcontainer.initialized')).toBeAttached();
+  await page.click('.buttonicon-history');
+  const history = page.frameLocator('#history-frame');
+  await expect(history.locator('#innerdocbody')).toBeVisible();
+  await waitForSlider(page);
+  await expect(history.locator('#innerdocbody')).toHaveClass(/authorColors/);
+  await expect(history.locator('body')).not.toHaveClass(/line-numbers-hidden/);
+
+  await page.locator("button[data-l10n-id='pad.toolbar.settings.title']").click();
+  await expect(page.locator('#settings')).toHaveClass(/popup-show/);
+  await page.locator('label[for="options-colorscheck"]').click();
+  await expect(history.locator('#innerdocbody')).not.toHaveClass(/authorColors/);
+  await page.locator('label[for="options-linenoscheck"]').click();
+  await expect(history.locator('body')).toHaveClass(/line-numbers-hidden/);
+  await page.locator('#viewfontmenu').selectOption('RobotoMono', {force: true});
+  await expect(history.locator('#innerdocbody')).toHaveCSS('font-family', /RobotoMono/);
+});
