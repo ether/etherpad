@@ -9,7 +9,7 @@ describe(__filename, function () {
     await common.init();
   });
 
-  for (const fn of ['copyPad', 'movePad']) {
+  for (const fn of ['copyPad', 'copyPadWithoutHistory', 'movePad']) {
     for (const force of [true, 'true', false]) {
       it(`${fn} onto the same pad with force=${JSON.stringify(force)} keeps the pad`,
           async function () {
