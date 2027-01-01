@@ -40,8 +40,10 @@ const getReadOnlyId = async (padId:string) => {
   // check if there is a pad2readonly entry
   let readOnlyId = await db.get(`pad2readonly:${padId}`);
 
-  // there is no readOnly Entry in the database, let's create one
-  if (readOnlyId == null) {
+  // There is no readOnly entry in the database, or only half of one: deleting a
+  // pad without a read-only ID used to leave a pad2readonly entry whose ID leads
+  // nowhere. Let's create one.
+  if (readOnlyId == null || (await db.get(`readonly2pad:${readOnlyId}`)) == null) {
     readOnlyId = `r.${randomString(16)}`;
     await Promise.all([
       db.set(`pad2readonly:${padId}`, readOnlyId),
@@ -50,6 +52,19 @@ const getReadOnlyId = async (padId:string) => {
   }
 
   return readOnlyId;
+};
+
+/**
+ * removes the read only id of a pad, if it has one
+ * @param {String} padId the id of the pad
+ */
+const removeReadOnlyId = async (padId:string) => {
+  const readOnlyId = await db.get(`pad2readonly:${padId}`);
+  if (readOnlyId == null) return;
+  await Promise.all([
+    db.remove(`pad2readonly:${padId}`),
+    db.remove(`readonly2pad:${readOnlyId}`),
+  ]);
 };
 
 /**
@@ -77,6 +92,7 @@ const getIds = async (id:string) => {
 export default {
   isReadOnlyId,
   getReadOnlyId,
+  removeReadOnlyId,
   getPadId,
   getIds,
   // Export for testing purposes
