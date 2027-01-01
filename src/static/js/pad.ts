@@ -909,6 +909,10 @@ const pad = {
       if (settings.useMonospaceFontGlobal === true) {
         pad.changeViewOption('padFontFamily', 'RobotoMono');
       }
+      // The live view is now in place, so history mode can copy it. History
+      // keeps following the editor after this, so plugins that change the
+      // view later (e.g. in postAceInit) are picked up as well.
+      padMode.onLiveViewReady();
 
       // Prevent sticky chat or chat and users to be checked for mobiles
       const checkChatAndUsersVisibility = (x) => {
