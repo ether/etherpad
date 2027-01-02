@@ -33,6 +33,24 @@ test.describe('Language select and change', function () {
     await page.locator('.buttonicon-bold').evaluate((el) => el.parentElement!.title === 'Fett (Strg-B)');
   });
 
+  test('keeps a distinct settings heading and accessible name across language changes', async ({page}) => {
+    await showSettings(page)
+    const heading = page.locator('#settings-title')
+    const gear = page.locator('button[data-l10n-id="pad.toolbar.settings.title"]')
+    for (const [code, title, tooltip] of [
+      ['ps', 'اوڼنې', 'تنځیمات'],
+      ['es', 'Configuración', 'Configuración'],
+    ]) {
+      await langDropdown(page).click()
+      await langDropdown(page).locator(`[data-value="${code}"]`).click()
+      await expect(heading).toHaveText(title)
+      await expect(heading).not.toHaveAttribute('title')
+      await expect(heading).toHaveAttribute('aria-label', title)
+      await expect(page.getByRole('dialog', {name: title})).toBeVisible()
+      await expect(gear).toHaveAttribute('title', tooltip)
+    }
+  })
+
   test('makes text English', async function ({page}) {
 
     await showSettings(page)
@@ -52,6 +70,17 @@ test.describe('Language select and change', function () {
     // check if the language is now English
     await page.locator('.buttonicon-bold').evaluate((el) => el.parentElement!.title !== 'Fett (Strg-B)');
   });
+
+  test('loads Saraiki and applies its writing direction', async ({page}) => {
+    await showSettings(page)
+    const dropdown = langDropdown(page)
+    await dropdown.click()
+    await page.locator('.nice-select.open [data-value="skr-arab"]').click()
+    await expect(dropdown.locator('.current')).toHaveText('سرائیکی')
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+    await expect(page.locator('.buttonicon-bold').locator('..'))
+        .toHaveAttribute('title', 'بولڈ(Ctrl+B)')
+  })
 
   test('changes direction when picking an rtl lang', async function ({page}) {
 

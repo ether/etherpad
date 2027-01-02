@@ -1233,6 +1233,13 @@ hello<br>world
         assert.strictEqual(keepListStart(same), same);
       }
     });
+
+    it('leaves out a start that is too large for Word', function () {
+      assert.strictEqual(keepListStart('<ol start="32767">'), '<ol data-start="32767">');
+      for (const same of ['<ol start="32768">', '<ol start="100000000000000000000">']) {
+        assert.strictEqual(keepListStart(same), same);
+      }
+    });
   });
 
   describe('dropEmptyBlocks', function () {

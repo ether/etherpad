@@ -2,7 +2,7 @@
 
 Etherpad and every `ether/ep_*` plugin publish to npm using
 [npm Trusted Publishing][npm-tp] over OpenID Connect. This eliminates the need
-to store, rotate, or accidentally leak long-lived `NPM_TOKEN` secrets — each
+to store, rotate, or accidentally leak long-lived `NPM_TOKEN` secrets. Each
 publish is authenticated against the GitHub Actions runner with a short-lived
 OIDC token instead.
 
@@ -78,7 +78,7 @@ token at all.
 If a package previously had an `NPM_TOKEN` secret in CI:
 
 1. Add the trusted publisher on npmjs.com (steps above).
-2. Bump the workflow to the OIDC version — done in
+2. Bump the workflow to the OIDC version. This is done in
    `bin/plugins/lib/npmpublish.yml` (which is propagated to every plugin by
    the `update-plugins` workflow).
 3. Remove the now-unused `NPM_TOKEN` secret from the GitHub repo settings.
@@ -115,7 +115,7 @@ than `pnpm publish` or `gnpm publish`. Both wrappers shell out to whichever
 requires npm >= 11.5.1, and going through the wrapper makes it easy to end up
 with the wrong CLI version. Invoking `npm` directly removes that ambiguity.
 
-`pnpm` is still used for everything else (install, build, version bump) — only
+`pnpm` is still used for everything else (install, build, version bump); only
 the final publish step calls `npm` directly.
 
 ## Troubleshooting
@@ -124,7 +124,7 @@ the final publish step calls `npm` directly.
 
 The trusted publisher hasn't been configured on npmjs.com for that package, or
 the repository / workflow filename in the trusted publisher config doesn't
-match the running workflow. Double-check the workflow filename — it must be the
+match the running workflow. Double-check the workflow filename: it must be the
 *basename* of the workflow YAML, not the job name.
 
 **`npm error code E_OIDC_NO_TOKEN`**
@@ -135,5 +135,5 @@ The workflow is missing `permissions: id-token: write`. Add it to the job
 **`npm error need: 11.5.1`**
 
 The runner is using an older bundled npm. The workflow upgrades npm
-(`npm install -g npm@^11.5.1` in plugins, `npm@latest` in core) to fix this —
+(`npm install -g npm@^11.5.1` in plugins, `npm@latest` in core) to fix this;
 make sure that step ran before the publish step.

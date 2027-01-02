@@ -1,10 +1,12 @@
 import { useEffect } from 'react';
 import { useStore } from '../../store/store';
-import { editJsonc, hasTopLevelKey } from './jsoncEdit';
-import { isFillableSetting } from './fillableSettings';
+import { ensureFocusTargetExists } from './fillableSettings';
 
 type Props = {
-  /** Top-level settings key to scroll to, focus and briefly highlight. */
+  /**
+   * Settings key to scroll to, focus and briefly highlight. A dotted value
+   * (`mail.host`) addresses a nested leaf under an object section.
+   */
   target: string;
 };
 
@@ -29,14 +31,13 @@ const POLL_TRIES = 100;
 export const FocusTarget = ({ target }: Props) => {
   const rawText = useStore((s) => s.settings);
 
-  // Add a missing key so there is something to focus. Only for settings the
-  // form knows how to fill in; anything else is left alone.
+  // Add a missing key (or nested leaf) so there is something to focus. Only
+  // for settings the form knows how to fill in; anything else is left alone.
   useEffect(() => {
-    if (!isFillableSetting(target)) return;
     const current = useStore.getState().settings;
     if (typeof current !== 'string' || current.trim() === '') return;
-    if (hasTopLevelKey(current, target)) return;
-    useStore.getState().setSettings(editJsonc(current, [target], null));
+    const next = ensureFocusTargetExists(current, target);
+    if (next !== current) useStore.getState().setSettings(next);
   }, [target, rawText]);
 
   useEffect(() => {

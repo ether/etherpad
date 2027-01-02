@@ -3,6 +3,10 @@
 
 **We have decided that LLM/Agent/AI contributions are fine as long as they are within the instructions set out by this document.**
 
+## Working on an issue
+
+Please don't ask to be assigned to an issue: just open a pull request (a draft is fine). We assign issues to people once they have shown real progress, so a PR is the best way to claim one. If you get stuck, ask for help on the issue, we're happy to help.
+
 ## Pull requests
 
 * PRs MUST include a non-empty description explaining what the change does and why

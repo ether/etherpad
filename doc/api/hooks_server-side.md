@@ -388,7 +388,15 @@ Things in context:
 2. io - the socketio object
 3. server - the http server object
 
-I have no idea what this is useful for, someone else will have to add this description.
+Plugins can use `io` to add their own namespaces or to send messages to the sockets of a pad.
+
+The sockets of a pad are in a room of the default namespace named
+`padMessageHandler.padRoom(padId)` (`pad:<padId>`), not in a room named after the bare pad id.
+To send to every socket of a pad, use
+`io.sockets.in(padMessageHandler.padRoom(padId)).emit(...)`; to list them, use
+`padMessageHandler.getPadSockets(padId)`, where `padMessageHandler` is
+`require('ep_etherpad-lite/node/handler/PadMessageHandler')`. To support older Etherpad
+versions as well, fall back to the bare pad id when `padRoom` is missing.
 
 ## `preAuthorize`
 
@@ -866,8 +874,8 @@ exports.exportHTMLAdditionalContent = async (hookName, {padId}) => {
 > **Note:** markup returned by this hook is sanitized before it reaches the
 > office-export converters (DOCX/PDF/ODT/DOC). Those converters run on the
 > server and dereference subresource URLs, so any attribute or CSS `url()`
-> that resolves to an absolute URL — `<img src>`, `srcset`, `poster`,
-> `<link href>`, `style="background:url(...)"` — is removed, along with
+> that resolves to an absolute URL (`<img src>`, `srcset`, `poster`,
+> `<link href>`, `style="background:url(...)"`) is removed, along with
 > `<script>`, `<iframe>`, `<object>`, `<embed>` and `<base>`. Relative URLs,
 > `data:` URIs and ordinary `<a href>` hyperlinks are preserved. The plain
 > HTML export is not affected. The same applies to `getLineHTMLForExport` and

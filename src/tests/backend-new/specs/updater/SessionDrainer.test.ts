@@ -1,5 +1,7 @@
 import {describe, it, expect, vi, beforeEach, afterEach} from 'vitest';
-import {createDrainer, isAcceptingConnections, _resetForTests} from '../../../../node/updater/SessionDrainer';
+import {
+  cancelActiveDrain, createDrainer, isAcceptingConnections, _resetForTests,
+} from '../../../../node/updater/SessionDrainer';
 
 describe('SessionDrainer', () => {
   beforeEach(() => { vi.useFakeTimers(); _resetForTests(); });
@@ -48,6 +50,24 @@ describe('SessionDrainer', () => {
     drainer.cancel();
     const r = await done;
     expect(r).toEqual({outcome: 'cancelled'});
+  });
+
+  it('cancelActiveDrain cancels the running drain, whoever created it', async () => {
+    const done = createDrainer({drainSeconds: 60, broadcast: () => {}}).start();
+    cancelActiveDrain();
+    expect(await done).toEqual({outcome: 'cancelled'});
+    expect(isAcceptingConnections()).toBe(true);
+  });
+
+  it('cancelActiveDrain leaves a drain that is over or not started alone', async () => {
+    const first = createDrainer({drainSeconds: 60, broadcast: () => {}}).start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await first).toEqual({outcome: 'completed'});
+    const next = createDrainer({drainSeconds: 60, broadcast: () => {}});
+    cancelActiveDrain();
+    const done = next.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await done).toEqual({outcome: 'completed'});
   });
 
   it('cancel does not fire any further broadcasts', async () => {

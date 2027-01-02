@@ -229,7 +229,7 @@ curl -i https://your-host/.well-known/security.txt
 To serve Etherpad from a path such as `https://example.com/pad` rather than from
 the root of a domain, the proxy must send the `X-Proxy-Path` header so that
 Etherpad rewrites its own asset and API URLs to include the prefix. This header
-is honoured regardless of the `trustProxy` setting — see the [Configuration documentation](./configuration.md).
+is honoured regardless of the `trustProxy` setting; see the [Configuration documentation](./configuration.md).
 
 ```nginx
 location /pad/ {
@@ -260,9 +260,9 @@ reverse proxy required. Configure the `ssl` block in `settings.json`:
 }
 ```
 
-* `key` — path to the private key file.
-* `cert` — path to the certificate file.
-* `ca` — an (optional) array of intermediate/chain certificate paths.
+* `key`: path to the private key file.
+* `cert`: path to the certificate file.
+* `ca`: an (optional) array of intermediate/chain certificate paths.
 
 Restart Etherpad after editing the settings. It will now serve HTTPS on its
 configured port.

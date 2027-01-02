@@ -46,7 +46,7 @@ disk, never sent to a plugin, and is thrown away on server restart.
   removed in the same change that introduced `ipLogging`.
 - No IP addresses are passed to server-side plugin hooks by Etherpad
   itself. Plugins that receive a raw `req` can still read `req.ip`
-  directly — audit your installed plugins if you need to rule that
+  directly, so audit your installed plugins if you need to rule that
   out.
 
 ## Cookies
@@ -163,7 +163,7 @@ users how long pads are kept.
 ## Privacy banner (optional)
 
 The `privacyBanner` block in `settings.json` lets you display a short
-notice to every pad user — data-processing statement, retention
+notice to every pad user: data-processing statement, retention
 policy, contact for erasure requests, etc.
 
 ```jsonc
@@ -178,18 +178,18 @@ policy, contact for erasure requests, etc.
 
 The banner is rendered as a persistent gritter notification at the
 bottom of the page (it inherits the same look as every other gritter
-on the pad — no custom skin needed). The body is plain text (HTML is
+on the pad, so no custom skin is needed). The body is plain text (HTML is
 escaped); each line becomes its own paragraph.
 
 `dismissal` controls how the close (×) is handled:
 
-- `"dismissible"` (default) — when the user closes the gritter, the
+- `"dismissible"` (default): when the user closes the gritter, the
   choice is persisted in `localStorage` per origin and the banner is
   not shown again on subsequent pad loads.
-- `"sticky"` — closing the gritter only hides it for the current
+- `"sticky"`: closing the gritter only hides it for the current
   session; the next pad load shows it again. (The close control is
   not removed; for an operator-enforced non-closable notice, render
-  the policy out-of-band — e.g., a skin override or a reverse-proxy
+  the policy out-of-band, e.g. a skin override or a reverse-proxy
   ribbon.)
 
 Unknown `dismissal` values are coerced to `"dismissible"` with a

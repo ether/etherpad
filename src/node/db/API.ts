@@ -401,6 +401,10 @@ exports.getChatHistory = async (padID: string, start?: number|string, end?: numb
 
   // fall back to getting the whole chat-history if a parameter is missing
   if (!hasRange) {
+    // A pad with no chat messages has chatHead -1. Its whole history is
+    // empty, so return that instead of rejecting start 0 as too high.
+    // An explicit range still goes through the bounds checks below.
+    if (chatHead < 0) return {messages: []};
     first = 0;
     last = chatHead;
   }

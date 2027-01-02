@@ -5,6 +5,7 @@ const common = require('../common');
 const plugins = require('../../../static/js/pluginfw/plugin_defs');
 import settings from '../../../node/utils/Settings';
 import {saveState} from '../../../node/updater/state';
+import {createDrainer} from '../../../node/updater/SessionDrainer';
 import {EMPTY_STATE} from '../../../node/updater/types';
 import path from 'node:path';
 
@@ -124,6 +125,20 @@ describe(__filename, function () {
     it('returns 409 when nothing is in flight', async () => {
       installAdminAuth();
       await agent.post('/admin/update/cancel').auth('admin', 'admin-pw').expect(409);
+    });
+
+    it('stops the drain of an update that the scheduler started', async () => {
+      installAdminAuth();
+      const at = new Date().toISOString();
+      await saveState(statePath(), {
+        ...EMPTY_STATE,
+        execution: {status: 'draining', targetTag: 'v99.0.0', drainEndsAt: at, startedAt: at},
+      });
+      // What the scheduler's apply does; only the Apply button goes through the route.
+      const drained = createDrainer({drainSeconds: 2, broadcast: () => {}}).start();
+      await agent.post('/admin/update/cancel')
+          .auth('admin', 'admin-pw').expect(200, {cancelled: true});
+      assert.deepEqual(await drained, {outcome: 'cancelled'});
     });
 
     it('cancels a Tier 3 scheduled update and returns the state to idle', async () => {

@@ -1,4 +1,5 @@
 import {Func} from "mocha";
+import {supplementalLanguages} from '../supplementalLanguages';
 
 
 type PluralFunc = (n: number) => string
@@ -593,6 +594,8 @@ export class Html10n {
    */
   getDirection() {
     if(!this.language) return
+    const info = supplementalLanguages.get(this.language.toLowerCase())
+    if (info) return info.direction
     const langCode = this.language.indexOf('-') == -1? this.language : this.language.substring(0, this.language.indexOf('-'))
     return this.rtl.indexOf(langCode) == -1? 'ltr' : 'rtl'
   }
@@ -653,7 +656,9 @@ export class Html10n {
         , "value": 1
         , "placeholder": 1
       }
-    if (index > 0 && str.id.substring(index + 1) in attrList) {
+    if (node.hasAttribute('data-l10n-text')) {
+      prop = 'textContent'
+    } else if (index > 0 && str.id.substring(index + 1) in attrList) {
       // an attribute has been specified (example: "my_translation_key.placeholder")
       prop = str.id.substring(index + 1)
     } else { // no attribute: assuming text content by default

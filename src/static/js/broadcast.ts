@@ -512,6 +512,16 @@ const loadBroadcastJS = (socket, sendSocketMsg, fireWhenAllScriptsAreLoaded, Bro
           const authors = _.map(padContents.getActiveAuthors(), (name) => authorData[name]);
 
           BroadcastSlider.setAuthors(authors);
+        } else if (obj.type === 'USER_NEWINFO') {
+          // An author joined or changed their name/colour. Author colours are
+          // global, so update them at every slider position, like a freshly
+          // loaded history view would show them.
+          const {userId, name, colorId} = obj.userInfo || {};
+          if (userId && colorId != null) {
+            receiveAuthorData({[userId]: {...authorData[userId], name, colorId}});
+            const authors = _.map(padContents.getActiveAuthors(), (n) => authorData[n]);
+            BroadcastSlider.setAuthors(authors);
+          }
         } else if (obj.type === 'NEW_SAVEDREV') {
           const savedRev = obj.savedRev;
           BroadcastSlider.addSavedRevision(savedRev.revNum, savedRev);

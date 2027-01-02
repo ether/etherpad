@@ -30,18 +30,6 @@ const PARAGRAPH_STYLES = new Map<string, string[]>([
 // once per paragraph, and Word itself allows 253 characters for a style name.
 const MAX_PARAGRAPH_VALUE_LENGTH = 255;
 
-// Alignment in core, until ep_align sets it through the hook.
-// Word's `w:jc` accepts more values than CSS text-align; map the ones
-// we want to surface and skip the rest. Left is the CSS default.
-const JC_TO_CSS = new Map([
-  ['center', 'center'],
-  ['right', 'right'],
-  ['end', 'right'],
-  ['both', 'justify'],
-  ['justify', 'justify'],
-  ['distribute', 'justify'],
-]);
-
 /**
  * Raised when a docx exceeds one of the import limits (uncompressed size,
  * amount of text or paragraph count). The import path turns this into the
@@ -824,12 +812,6 @@ const getParagraphStyles = async (paragraphs: DocxParagraph[]): Promise<DocxStyl
     }
   } catch (err: any) {
     logger.error(`importDocxParagraphStyles hook failed: ${err.stack || err}`);
-  }
-  // Core's own alignment, for the paragraphs that no plugin takes care of.
-  for (const {index, alignment} of paragraphs) {
-    const align = JC_TO_CSS.get(String(alignment).toLowerCase());
-    const target = result.get(index)!;
-    if (align && !target['text-align']) target['text-align'] = align;
   }
   return result;
 };

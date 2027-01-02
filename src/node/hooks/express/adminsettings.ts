@@ -17,6 +17,7 @@ const SessionStore = require('../../db/SessionStore');
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
+import readOnlyManager from '../../db/ReadOnlyManager';
 import {deleteRevisions} from '../../utils/Cleanup';
 import {loadApiKey} from '../../handler/APIKeyHandler';
 
@@ -77,6 +78,27 @@ const emitSecurityContactFlag = (socket: Socket) => {
   }
 };
 
+/**
+ * Whether admin email notifications can actually reach the admin
+ * (issue #8791). Only the two booleans cross the wire — the address and the
+ * SMTP details stay in settings.json. Mail counts as configured only with
+ * both `mail.host` and `mail.from`: without either, the updater logs
+ * "(would send email)" instead of sending (see updater/index.ts).
+ */
+const adminNotificationFlags = () => ({
+  adminEmailConfigured: typeof settings.adminEmail === 'string' &&
+      settings.adminEmail.trim().length > 0,
+  mailConfigured: !!(settings.mail && settings.mail.host && settings.mail.from),
+});
+
+const emitAdminNotificationFlags = (socket: Socket) => {
+  try {
+    socket.emit('adminNotificationConfigured', adminNotificationFlags());
+  } catch (err: any) {
+    logger.error(`Could not send admin notification flags: ${err?.message ?? err}`);
+  }
+};
+
 // Concurrency-limited Promise.all replacement. Preserves the input
 // order in the returned array (caller slices later). Used by padLoad
 // to bound DB reads during hydration.
@@ -132,6 +154,7 @@ exports.socketio = (hookName: string, {io}: any) => {
     // Same reasoning for the security-contact notice: it must appear even on a
     // bare checkout with no settings.json.
     emitSecurityContactFlag(socket);
+    emitAdminNotificationFlags(socket);
     adminSockets.add(socket);
     // The engine.io socket (`socket.conn`) emits "close", never "disconnect";
     // registering there would leak the socket in `adminSockets` forever.
@@ -152,6 +175,7 @@ exports.socketio = (hookName: string, {io}: any) => {
     socket.on('load', async (query: string): Promise<any> => {
       // Refreshed first, so the flag never depends on the file read below.
       emitSecurityContactFlag(socket);
+      emitAdminNotificationFlags(socket);
       let data;
       try {
         data = await fsp.readFile(settings.settingsFilename, 'utf8');
@@ -171,6 +195,9 @@ exports.socketio = (hookName: string, {io}: any) => {
         // themselves stay in settings.json, which the admin already sees there.
         securityContactConfigured: contactStatus.configured,
         securityContactRejected: contactStatus.rejected,
+        // Same reasoning for the admin-email prompt (issue #8791): only the
+        // booleans cross the wire.
+        ...adminNotificationFlags(),
       };
       if (settings.showSettingsInAdminPage === false) {
         socket.emit('settings', {results: 'NOT_ALLOWED', flags});
@@ -419,7 +446,7 @@ exports.socketio = (hookName: string, {io}: any) => {
           // the readonly mapping, then the main key + pad-list/cache entry.
           const subKeys: string[] = (await db.findKeys(`pad:${padId}:*`, null)) || [];
           await Promise.all(subKeys.map((k) => db.remove(k)));
-          await db.remove(`pad2readonly:${padId}`);
+          await readOnlyManager.removeReadOnlyId(padId);
           await padManager.removePad(padId);
         }
         // Always emit a terminal reply (even for an already-absent id) so the
@@ -434,19 +461,27 @@ exports.socketio = (hookName: string, {io}: any) => {
      padName: string,
    }
 
-   socket.on('createPad', async ({padName}: PadCreationOptions)=>{
-    const padExists = await padManager.doesPadExists(padName);
-    if (padExists) {
-     socket.emit('results:createPad', {
-      error: 'Pad already exists',
-     });
-     return;
-    }
-    padManager.getPad(padName);
+   socket.on('createPad', async (data: PadCreationOptions)=>{
+    try {
+     const {padName} = data;
+     const padExists = await padManager.doesPadExists(padName);
+     if (padExists) {
+      socket.emit('results:createPad', {
+       error: 'Pad already exists',
+      });
+      return;
+     }
+     // Rejects an invalid name. Unhandled, that would shut the server down.
+     await padManager.getPad(padName);
      socket.emit('results:createPad', {
       success: `Pad created ${padName}`,
      });
-     return;
+    } catch (err: any) {
+     logger.warn(`createPad failed for ${JSON.stringify(data)}: ${safeErr(err)}`);
+     socket.emit('results:createPad', {
+      error: String(err.message || err),
+     });
+    }
    })
 
     socket.on('cleanupPadRevisions', async (padId: string) => {
@@ -592,7 +627,10 @@ const restartServerInProcess = async () => {
   // instead of making them reconnect to see the change. This happens before the
   // restartServer hook below, which rebuilds the HTTP server and drops every
   // socket — pushing afterwards would reach nobody.
-  for (const socket of Array.from(adminSockets)) emitSecurityContactFlag(socket);
+  for (const socket of Array.from(adminSockets)) {
+    emitSecurityContactFlag(socket);
+    emitAdminNotificationFlags(socket);
+  }
   await plugins.update();
   await hooks.aCallAll('loadSettings', {settings});
   await hooks.aCallAll('restartServer');

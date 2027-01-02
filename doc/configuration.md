@@ -2,7 +2,7 @@
 
 This page explains how Etherpad is configured and documents the
 reverse-proxy and subpath behaviour in detail. It is **not** an exhaustive list
-of every setting — for that, see the fully-commented
+of every setting. For that, see the fully-commented
 [`settings.json.template`](https://github.com/ether/etherpad/blob/develop/settings.json.template),
 which is the authoritative reference.
 
@@ -14,16 +14,16 @@ A new install copies `settings.json.template` to `settings.json` on first run.
 * **Override the file location** by passing the `-s` / `--settings` flag to
   the launcher, e.g. `bin/run.sh -s /etc/etherpad/settings.json`. This lets
   you run multiple instances from one installation. (`bin/run.sh` forwards the
-  flag to `pnpm run prod`, which is the supported entrypoint — there is no
+  flag to `pnpm run prod`, which is the supported entrypoint; there is no
   `server.js`; the runtime is `src/node/server.ts`, loaded via `tsx`.)
-* **Environment-variable substitution** — any string value may reference an
+* **Environment-variable substitution**: any string value may reference an
   environment variable using the syntax `"${ENV_VAR}"` or
   `"${ENV_VAR:default}"`. The variable name **must** be quoted, even when the
   resolved value is a number or boolean. A few rules worth remembering:
   * `"${PORT:9001}"` → the value of `PORT`, or `9001` if unset.
   * `"${MINIFY:true}"` → the boolean `true`/`false`, not the string.
   * `"${UNSET_VAR:null}"` → `null`; `"${UNSET_VAR:}"` → the empty string.
-  * Substitution happens at load time, in memory only — env vars never
+  * Substitution happens at load time, in memory only; env vars never
     overwrite `settings.json` on disk.
 
 When running in Docker, almost every setting is wired to an environment
@@ -47,7 +47,7 @@ This makes Etherpad trust the standard `X-Forwarded-*` headers, so it:
   cookies when the proxy terminates TLS (required for `SameSite=None`).
 
 Leave it at the default `false` when Etherpad is reachable directly on a public
-IP — otherwise any client could forge these headers.
+IP; otherwise any client could forge these headers.
 
 ## Pad message rate limiting
 
@@ -133,7 +133,7 @@ sanitization) wins:
 
 | Order | Header | Origin | Requires `trustProxy: true`? |
 | ----- | ------ | ------ | ---------------------------- |
-| 1 | `x-proxy-path` | Etherpad's own convention | No — always honoured |
+| 1 | `x-proxy-path` | Etherpad's own convention | No (always honoured) |
 | 2 | `X-Forwarded-Prefix` | HAProxy / Traefik / Spring | Yes |
 | 3 | `X-Ingress-Path` | Kubernetes / Home Assistant ingress | Yes |
 
@@ -279,7 +279,7 @@ and nothing else. In Docker, `SECURITY_CONTACT` sets a single contact.
   anyone who asks can read it. Use a role address such as
   `security@your-domain` rather than a personal one.
 * **The Etherpad project only uses it to tell you about a security problem with
-  your instance** — for example running a version with known vulnerabilities for
+  your instance**, for example running a version with known vulnerabilities for
   more than 7 days after a security release. It is never used for anything else:
   no newsletters, no marketing.
 * **Other people use it too.** Security researchers and scanners may use the
@@ -331,14 +331,14 @@ page, install the new one before removing the old one.
 
 These areas have their own pages:
 
-* **Self-update** and **outbound email** (`adminEmail`, `mail.*` SMTP) —
+* **Self-update** and **outbound email** (`adminEmail`, `mail.*` SMTP):
   see [Updates](/admin/updates.md). The corresponding Docker env vars
   (`MAIL_HOST`, `MAIL_FROM`, …) are listed on the [Docker page](/docker.md).
-* **Database** — choose a backend with `dbType` / `dbSettings`. The
+* **Database**: choose a backend with `dbType` / `dbSettings`. The
   supported drivers and example settings are documented in
   [`settings.json.template`](https://github.com/ether/etherpad-lite/blob/develop/settings.json.template),
   and the Docker equivalents (`DB_TYPE`, `DB_HOST`, …) are listed on the
   [Docker page](/docker.md). The on-disk keyspace layout is described in
   [`doc/database.adoc`](https://github.com/ether/etherpad-lite/blob/develop/doc/database.adoc).
-* **Metrics** — Etherpad exposes Prometheus-compatible metrics; see
+* **Metrics**: Etherpad exposes Prometheus-compatible metrics; see
   [Stats](/stats.md).

@@ -53,14 +53,24 @@ class PadModeController {
   private mount: HTMLElement;
   private revLabel: HTMLElement;
   private dateLabel: HTMLElement;
+  private bannerAuthors: HTMLElement;
   private padId: string;
   private innerHashChangeHandler: (() => void) | null = null;
   private revObserver: MutationObserver | null = null;
+  private authorsObserver: MutationObserver | null = null;
   // Watches the embedded slider's #ui-slider-bar so saved revisions added live
   // (NEW_SAVEDREV from a collaborator while we're in history mode) get mirrored
   // onto the outer slider — clientVars only carries the entry-time snapshot.
   private savedRevObserver: MutationObserver | null = null;
   private syncingHash = false;
+  // Set once the live pad has applied its view settings (cookie, pad options,
+  // URL parameters). A direct #rev/N visit can have the slider ready before
+  // that, so following the live view waits for it.
+  private liveViewReady = false;
+  private liveViewObserver: MutationObserver | null = null;
+  // Re-reads the live editor and pushes its view into history mode, even if
+  // nothing changed since the last read. Set while followLiveView is active.
+  private liveViewResync: (() => void) | null = null;
 
   // History-mode bridges — populated on enter, torn down on exit.
   private exportSnapshot: HrefSnapshot | null = null;
@@ -76,6 +86,7 @@ class PadModeController {
     this.mount = document.getElementById('history-frame-mount')!;
     this.revLabel = document.getElementById('history-banner-rev')!;
     this.dateLabel = document.getElementById('history-banner-date')!;
+    this.bannerAuthors = document.getElementById('history-banner-authors')!;
     // /p/:pad → ['', 'p', ':pad'].
     const parts = window.location.pathname.split('/').filter(Boolean);
     this.padId = decodeURIComponent(parts[parts.length - 1] || '');
@@ -214,6 +225,7 @@ class PadModeController {
     this.clearHistoryHash();
     this.revLabel.textContent = '';
     this.dateLabel.textContent = '';
+    this.bannerAuthors.textContent = '';
     const stars = document.getElementById('history-slider-stars');
     if (stars) {
       stars.replaceChildren();
@@ -255,6 +267,7 @@ class PadModeController {
     // callbacks die with it.)
     this.outerControlListeners.forEach(({el, type, fn}) => el.removeEventListener(type, fn));
     this.outerControlListeners = [];
+    this.stopFollowingLiveView();
   }
 
   // Attach a listener to an outer control and register it for teardown on
@@ -282,6 +295,10 @@ class PadModeController {
     if (this.revObserver) {
       this.revObserver.disconnect();
       this.revObserver = null;
+    }
+    if (this.authorsObserver) {
+      this.authorsObserver.disconnect();
+      this.authorsObserver = null;
     }
     if (this.savedRevObserver) {
       this.savedRevObserver.disconnect();
@@ -347,12 +364,33 @@ class PadModeController {
         win.requestAnimationFrame(registerHook);
         return;
       }
+      if (this.liveViewReady) this.followLiveView(BS);
       BS.onSlider((revno: number) => { this.onRevChange(revno, win); });
       // Drive the initial sync (the slider may have already fired before
       // we got here on a fast load).
       this.onRevChange(BS.getSliderPosition?.() ?? 0, win);
     };
     registerHook();
+
+    // The banner authors also change without a slider callback: html10n
+    // translates the label asynchronously, and live NEW_CHANGES /
+    // NEW_AUTHORDATA rewrite #authorsList while the slider is parked
+    // (broadcast.ts setAuthors). Mirror those the same way revObserver
+    // mirrors the revision label.
+    const authorsObserver = new MutationObserver(() => { this.syncAuthorsPanel(win); });
+    const innerAuthorsList = doc.getElementById('authorsList');
+    if (innerAuthorsList) {
+      authorsObserver.observe(
+          innerAuthorsList, {childList: true, subtree: true, characterData: true});
+    }
+    const innerAuthorsLabel = doc.querySelector('.authors-label');
+    if (innerAuthorsLabel) {
+      authorsObserver.observe(
+          innerAuthorsLabel, {childList: true, subtree: true, characterData: true});
+    }
+    // Unlike revObserver, this observer is per-mount: keep it in a field so
+    // unmountIframe can disconnect it when the iframe is torn down.
+    this.authorsObserver = authorsObserver;
 
     this.snapshotForHistory();
     this.wireSettingsBridges(win);
@@ -594,12 +632,30 @@ class PadModeController {
   }
 
   // Mirror the inner timeslider's #authorsList (rendered by broadcast.ts)
-  // into the outer users panel. We replace the live user table while in
-  // history mode and restore it on exit.
+  // into the outer users panel and the history banner. The banner is the
+  // only always-visible carrier: the embedded slider bar is collapsed and
+  // the users popup is closed by default (ether/etherpad#8593). We replace
+  // the live user table while in history mode and restore it on exit.
   private syncAuthorsPanel(innerWin: Window): void {
     const innerAuthors = (innerWin.document as Document).getElementById('authorsList');
+    if (!innerAuthors) return;
+    const text = innerAuthors.textContent || '';
+    const innerLabel = (innerWin.document as Document).querySelector<HTMLElement>('.authors-label');
+    const label = innerLabel?.textContent || '';
+    const bannerText = (label ? `${label} ` : '') + text;
+    // Equality guard: syncAuthorsPanel runs on every slider step AND on every
+    // inner #authorsList mutation; skip redundant writes so the banner's
+    // aria-live=polite region doesn't re-announce identical text during
+    // playback or unrelated DOM churn.
+    if (this.bannerAuthors.textContent !== bannerText) {
+      this.bannerAuthors.textContent = bannerText;
+    }
     const tbl = document.getElementById('otheruserstable');
-    if (!innerAuthors || !tbl) return;
+    if (!tbl) return;
+    // Compare markup, not text: the author spans carry inline colours, so a
+    // revision can change a colour without changing any name.
+    const row = tbl.querySelector('.history-authors-row');
+    if (row && row.innerHTML === innerAuthors.innerHTML) return;
     tbl.innerHTML = '';
     const tr = document.createElement('tr');
     const td = document.createElement('td');
@@ -623,6 +679,95 @@ class PadModeController {
       if (!m) return;
       anchor.setAttribute('href', `${m[1]}/${revno}/export/${m[2]}`);
     });
+  }
+
+  // The embedded slider starts from the prefs cookie, but the live pad can
+  // show something else: a URL parameter such as ?showLineNumbers=false, or a
+  // plugin, sets the view without saving it. Show history mode the way the
+  // live editor shows the pad, without saving it either, and keep following
+  // the live editor while history mode is open so a plugin that changes the
+  // view later is picked up too.
+  private followLiveView(BS: any): void {
+    this.stopFollowingLiveView();
+    const last: {lineNumbers?: boolean; colors?: boolean; font?: string} = {};
+    const sync = () => {
+      try {
+        const view = this.readLiveView();
+        if (view.lineNumbers != null && view.lineNumbers !== last.lineNumbers) {
+          last.lineNumbers = view.lineNumbers;
+          BS.setShowLineNumbers?.(view.lineNumbers, false);
+        }
+        if (view.colors != null && view.colors !== last.colors) {
+          last.colors = view.colors;
+          BS.setShowAuthorColors?.(view.colors, false);
+        }
+        if (view.font != null && view.font !== last.font) {
+          last.font = view.font;
+          BS.setPadFontFamily?.(view.font, false);
+        }
+      } catch (_e) { /* best effort: the slider keeps its cookie settings */ }
+    };
+    sync();
+    this.liveViewResync = () => {
+      delete last.lineNumbers;
+      delete last.colors;
+      delete last.font;
+      sync();
+    };
+    const {outerBody, innerBody} = this.liveEditorBodies();
+    if (!outerBody && !innerBody) return;
+    this.liveViewObserver = new MutationObserver(sync);
+    const opts = {attributes: true, attributeFilter: ['class', 'style']};
+    if (outerBody) this.liveViewObserver.observe(outerBody, opts);
+    if (innerBody) this.liveViewObserver.observe(innerBody, opts);
+  }
+
+  private stopFollowingLiveView(): void {
+    if (this.liveViewObserver) this.liveViewObserver.disconnect();
+    this.liveViewObserver = null;
+    this.liveViewResync = null;
+  }
+
+  private liveEditorBodies(): {outerBody: HTMLElement | null; innerBody: HTMLElement | null} {
+    try {
+      const outer = document.querySelector<HTMLIFrameElement>('iframe[name="ace_outer"]');
+      const outerBody = outer?.contentDocument?.body ?? null;
+      const inner = outer?.contentDocument
+          ?.querySelector<HTMLIFrameElement>('iframe[name="ace_inner"]');
+      const innerBody = inner?.contentDocument?.body ?? null;
+      return {outerBody, innerBody};
+    } catch (_e) {
+      return {outerBody: null, innerBody: null};
+    }
+  }
+
+  // What the live editor really shows. The Settings controls are not enough:
+  // ?noColors=true turns colours off in the editor but leaves the checkbox
+  // ticked, and a plugin can set line numbers or the font on the editor
+  // directly. So read the editor's own DOM, the same classes and style its
+  // setters write, and fall back to the controls only if it is not there.
+  private readLiveView(): {lineNumbers: boolean | null; colors: boolean | null; font: string | null} {
+    const {outerBody, innerBody} = this.liveEditorBodies();
+    const checkbox = (id: string) => document.getElementById(id) as HTMLInputElement | null;
+    const lineNumbersBox = checkbox('options-linenoscheck');
+    const colorsBox = checkbox('options-colorscheck');
+    const fontMenu = document.getElementById('viewfontmenu') as HTMLSelectElement | null;
+    return {
+      lineNumbers: outerBody ? !outerBody.classList.contains('line-numbers-hidden')
+        : lineNumbersBox ? lineNumbersBox.checked : null,
+      colors: innerBody ? innerBody.classList.contains('authorColors')
+        : colorsBox ? colorsBox.checked : null,
+      font: innerBody ? innerBody.style.fontFamily : fontMenu ? fontMenu.value : null,
+    };
+  }
+
+  // Called by the live pad once its view settings are in place. If history
+  // mode is already open (a direct #rev/N visit), start following it now.
+  onLiveViewReady(): void {
+    this.liveViewReady = true;
+    if (this.mode !== 'history') return;
+    const BS = (this.iframe?.contentWindow as any)?.BroadcastSlider;
+    if (BS && typeof BS.onSlider === 'function') this.followLiveView(BS);
   }
 
   // Outer Settings popup grew a "History playback" section. Drive the inner
@@ -661,19 +806,28 @@ class PadModeController {
 
     // Authorship colours, font family and line numbers each appear in two
     // places in the outer Settings UI (the legacy popup ids and the
-    // `#padsettings-…` pane), so bridge every id to the embedded slider's
-    // matching view-setting method.
+    // `#padsettings-…` pane). The control value is not always what the live
+    // editor shows: with ?noColors=true the editor keeps colours off even when
+    // the box is ticked. So after a change, show history mode the way the
+    // live editor now shows the pad. The live pad saves its own cookie.
+    // Before the live pad is ready there is nothing to read, so fall back to
+    // the control value, without saving it.
     const bridgeView = <T extends HTMLElement>(ids: string[], apply: (el: T) => void) =>
       ids.forEach((id) => {
         const el = document.getElementById(id) as T | null;
-        this.bindOuter(el, 'change', () => { try { apply(el!); } catch (_e) {} });
+        this.bindOuter(el, 'change', () => {
+          try {
+            if (this.liveViewResync) this.liveViewResync();
+            else apply(el!);
+          } catch (_e) {}
+        });
       });
     bridgeView<HTMLInputElement>(['options-colorscheck', 'padsettings-options-colorscheck'],
-        (cb) => inner.BroadcastSlider?.setShowAuthorColors?.(cb.checked));
+        (cb) => inner.BroadcastSlider?.setShowAuthorColors?.(cb.checked, false));
     bridgeView<HTMLSelectElement>(['viewfontmenu', 'padsettings-viewfontmenu'],
-        (sel) => inner.BroadcastSlider?.setPadFontFamily?.(sel.value));
+        (sel) => inner.BroadcastSlider?.setPadFontFamily?.(sel.value, false));
     bridgeView<HTMLInputElement>(['options-linenoscheck', 'padsettings-options-linenoscheck'],
-        (cb) => inner.BroadcastSlider?.setShowLineNumbers?.(cb.checked));
+        (cb) => inner.BroadcastSlider?.setShowLineNumbers?.(cb.checked, false));
   }
 
   private setInnerRevision(rev: number): void {
@@ -736,6 +890,9 @@ export const padMode = {
   },
   exitHistory(): void {
     singleton?.exitHistory();
+  },
+  onLiveViewReady(): void {
+    singleton?.onLiveViewReady();
   },
   getMode(): 'live' | 'history' {
     return singleton ? singleton.getMode() : 'live';

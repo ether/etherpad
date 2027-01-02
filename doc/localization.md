@@ -13,7 +13,7 @@ We rely on https://translatewiki.net to handle the translation process for us, s
 
 Translations are sent back to us regularly and will eventually appear in the next release.
 
-Please do not hand-edit the non-English files in `src/locales/` in a pull request: they are overwritten by the regular translatewiki sync. New or changed strings start as keys in `src/locales/en.json` (the source of truth, including the admin UI strings), and translations for every other language — for example `zh-hans` and `zh-hant` — are contributed on translatewiki and flow back automatically.
+Please do not hand-edit the non-English files in `src/locales/` in a pull request: they are overwritten by the regular translatewiki sync. New or changed strings start as keys in `src/locales/en.json` (the source of truth, including the admin UI strings), and translations for every other language (for example `zh-hans` and `zh-hant`) are contributed on translatewiki and flow back automatically.
 
 ## Implementation
 
@@ -52,6 +52,13 @@ to:
 <option data-l10n-id="ep_heading.h1" value="0"></option>
 ```
 
+Keys ending in `.title` normally translate the tooltip. Add `data-l10n-text`
+to display the translation as visible text instead, as in
+`<h1 data-l10n-id="pad.settings.title" data-l10n-text>Settings</h1>`.
+If a core locale lacks `pad.settings.title`, the heading uses that locale's
+built-in `pad.toolbar.settings.title` before plugin and administrator overrides
+are applied. You can customize the heading and tooltip independently.
+
 In the javascript files of your plugin, change all hardcoded messages/strings...
 
 from:
@@ -74,7 +81,7 @@ alert(window.html10n.get('pad.chat'));
 >   followed by `_('pad.chat')`.
 >
 > Wherever possible, prefer marking up your templates with `data-l10n-id`
-> attributes (see above) instead of translating strings in JavaScript at all —
+> attributes (see above) instead of translating strings in JavaScript at all:
 > html10n applies those automatically.
 ### 2. Create translate files in the locales directory of your plugin
 

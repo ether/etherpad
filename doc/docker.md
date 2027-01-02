@@ -34,7 +34,7 @@ Edit `<BASEDIR>/settings.json.docker` at your will. When rebuilding the image, t
 This trips people up often enough that it's worth calling out explicitly (see [#7819](https://github.com/ether/etherpad/issues/7819)):
 
 * `settings.json` inside the container is a **template** containing `${VAR:default}` placeholders.
-* Environment variable substitution happens at **load time, in memory only** — env vars never overwrite `settings.json` on disk.
+* Environment variable substitution happens at **load time, in memory only**; env vars never overwrite `settings.json` on disk.
 * `docker exec <container> cat /opt/etherpad-lite/settings.json` will therefore always show the *templated* file (e.g. `"port": "${PORT:9001}"`), regardless of what `PORT` is set to in your environment. The resolved value is what Etherpad uses at runtime; the file is unchanged.
 * The admin /settings page also reads this file directly, so the raw view shows placeholders too. The page now surfaces a banner and an "Effective" tab that displays the in-memory resolved values when placeholders are present.
 
@@ -58,7 +58,7 @@ volumes:
   - ./settings.json:/opt/etherpad-lite/settings.json
 ```
 
-(Bootstrap by copying `settings.json.docker` to `./settings.json` on the host before the first `up`.) The default compose example below ships this line commented out — uncomment it if you need persistent on-disk edits.
+(Bootstrap by copying `settings.json.docker` to `./settings.json` on the host before the first `up`.) The default compose example below ships this line commented out. Uncomment it if you need persistent on-disk edits.
 
 ### Rebuilding including some plugins
 If you want to install some plugins in your container, it is sufficient to list them in the ETHERPAD_PLUGINS build variable.
@@ -68,13 +68,14 @@ Some plugins will need personalized settings. Just refer to the previous section
 
 ### Office-format import/export
 
-DOCX export, PDF export, and DOCX import work out of the box — Etherpad
+DOCX export, PDF export, and DOCX import work out of the box: Etherpad
 ships pure-JS in-process converters and needs no extra dependencies for
 those three formats.
 
-DOC/ODT/RTF export and PDF import still require LibreOffice. To enable
-them, install LibreOffice via the `INSTALL_SOFFICE` build variable (any
-value), and either set the `soffice` property in
+DOC/ODT export and DOC/ODT/RTF/PDF import still require LibreOffice
+(RTF is import-only: Etherpad does not export RTF). To enable them,
+install LibreOffice via the `INSTALL_SOFFICE` build variable (any value),
+and either set the `soffice` property in
 `<BASEDIR>/settings.json.docker` to `/usr/bin/soffice` or set the
 `SOFFICE` environment variable to `/usr/bin/soffice`.
 
@@ -179,7 +180,7 @@ The `settings.json.docker` available by default allows to control almost every s
 
 ### Updates & privacy (offline / air-gapped)
 
-Etherpad makes a small number of outbound calls (a periodic version check and the admin plugin catalogue). In an air-gapped or firewalled deployment these can be disabled entirely without editing `settings.json` inside the image — set the variables below. See [PRIVACY.md](https://github.com/ether/etherpad/blob/develop/PRIVACY.md) and [doc/admin/updates.md](admin/updates.md) for what each call sends.
+Etherpad makes a small number of outbound calls (a periodic version check and the admin plugin catalogue). In an air-gapped or firewalled deployment these can be disabled entirely without editing `settings.json` inside the image: set the variables below. See [PRIVACY.md](https://github.com/ether/etherpad/blob/develop/PRIVACY.md) and [doc/admin/updates.md](admin/updates.md) for what each call sends.
 
 | Variable                          | Description                                                                                                  | Default                          |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------- |
@@ -348,7 +349,7 @@ Optional privacy banner shown to users. See `settings.json.template` for full fi
 | `EDIT_ONLY`                       | Users may edit pads but not create new ones. Pad creation is only via the API. This applies both to group pads and regular pads.                                                                       | `false`               |
 | `MINIFY`                          | If true, all css & js will be minified before sending to the client. This will improve the loading performance massively, but makes it difficult to debug the javascript/css                           | `true`                |
 | `MAX_AGE`                         | How long may clients use served javascript code (in seconds)? Not setting this may cause problems during deployment. Set to 0 to disable caching.                                                      | `21600` (6 hours)     |
-| `SOFFICE`                         | Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc, rtf). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc/rtf and pdf import remain unavailable. | `null`                |
+| `SOFFICE`                         | Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc; rtf is import-only). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc export and odt/doc/rtf/pdf import remain unavailable. | `null`                |
 | `ALLOW_UNKNOWN_FILE_ENDS`         | Allow import of file types other than the supported ones: txt, doc, docx, rtf, odt, html & htm                                                                                                         | `true`                |
 | `REQUIRE_AUTHENTICATION`          | This setting is used if you require authentication of all users. Note: "/admin" always requires authentication.                                                                                        | `false`               |
 | `REQUIRE_AUTHORIZATION`           | Require authorization by a module, or a user with is_admin set, see below.                                                                                                                             | `false`               |

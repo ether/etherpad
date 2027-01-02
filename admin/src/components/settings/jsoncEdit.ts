@@ -1,5 +1,5 @@
 // admin/src/components/settings/jsoncEdit.ts
-import { applyEdits, modify, parseTree, type JSONPath } from 'jsonc-parser';
+import { applyEdits, findNodeAtLocation, modify, parseTree, type JSONPath } from 'jsonc-parser';
 
 const FORMATTING = {
   formattingOptions: { tabSize: 2, insertSpaces: true, eol: '\n' as const },
@@ -26,4 +26,18 @@ export const hasTopLevelKey = (text: string, key: string): boolean => {
     const k = prop.type === 'property' ? prop.children?.[0] : undefined;
     return k?.type === 'string' && String(k.value) === key;
   });
+};
+
+/** Whether `path` exists in the document (top-level or nested). */
+export const hasJsoncPath = (text: string, path: JSONPath): boolean => {
+  const tree = parseTree(text, [], { allowTrailingComma: true });
+  if (!tree) return false;
+  return findNodeAtLocation(tree, path) !== undefined;
+};
+
+/** The node at `path`, or undefined when it (or an ancestor) is absent. */
+export const jsoncNodeAtPath = (text: string, path: JSONPath) => {
+  const tree = parseTree(text, [], { allowTrailingComma: true });
+  if (!tree) return undefined;
+  return findNodeAtLocation(tree, path);
 };
