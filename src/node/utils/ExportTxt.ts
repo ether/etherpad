@@ -186,18 +186,13 @@ const getTXTFromAtext = (pad: PadType, atext: AText, authorColors?:string) => {
 
   const pieces = [css];
 
-  // Need to deal with constraints imposed on HTML lists; can
-  // only gain one level of nesting at once, can't change type
-  // mid-list, etc.
-  // People might use weird indenting, e.g. skip a level,
-  // so we want to do something reasonable there.  We also
-  // want to deal gracefully with blank lines.
-  // => keeps track of the parents level of indentation
-
-  const listNumbers:MapType = {};
+  // Only numbered levels contribute to the prefix. Bullets still count for indentation.
+  const listNumbers: Record<number, number> = {};
 
   for (let i = 0; i < textLines.length; i++) {
-    const line = _analyzeLine(textLines[i], attribLines[i], apool);
+    const line = _analyzeLine(textLines[i], attribLines[i], apool) as {
+      text: string, aline: string, listLevel: number, listTypeName?: string,
+    };
     let lineContent = getLineTXT(line.text, line.aline);
 
     if (line.listTypeName === 'bullet') {
@@ -214,47 +209,22 @@ const getTXTFromAtext = (pad: PadType, atext: AText, authorColors?:string) => {
       const level = Number(key);
       if (!inList || level > line.listLevel ||
           (level === line.listLevel && line.listTypeName !== 'number')) {
-        delete listNumbers[key];
+        delete listNumbers[level];
       }
     }
 
     if (line.listLevel > 0) {
-      for (let j = line.listLevel - 1; j >= 0; j--) {
-        pieces.push('\t'); // tab indent list numbers..
-        if (!listNumbers[line.listLevel]) {
-          listNumbers[line.listLevel] = 0;
-        }
-      }
+      pieces.push('\t'.repeat(line.listLevel));
 
       if (line.listTypeName === 'number') {
-        /*
-        * listLevel == amount of indentation
-        * listNumber(s) == item number
-        *
-        * Example:
-        * 1. foo
-        *  1.1 bah
-        * 2. latte
-        *  2.1 latte
-        */
-        // @ts-ignore
-        listNumbers[line.listLevel]++;
-        if (line.listLevel > 1) {
-          let x = 1;
-          while (x <= line.listLevel - 1) {
-            // if it's undefined to avoid undefined.undefined.1 for 0.0.1
-            if (!listNumbers[x]) listNumbers[x] = 0;
-            pieces.push(`${listNumbers[x]}.`);
-            x++;
-          }
+        listNumbers[line.listLevel] = (listNumbers[line.listLevel] ?? 0) + 1;
+        for (let level = 1; level < line.listLevel; level++) {
+          if (listNumbers[level] != null) pieces.push(`${listNumbers[level]}.`);
         }
         pieces.push(`${listNumbers[line.listLevel]}. `);
       }
-
-      pieces.push(lineContent, '\n');
-    } else {
-      pieces.push(lineContent, '\n');
     }
+    pieces.push(lineContent, '\n');
   }
 
   return pieces.join('');
