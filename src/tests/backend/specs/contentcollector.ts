@@ -375,6 +375,20 @@ pre
     wantText: ['before', '*bare item', 'after'],
   },
   {
+    description: 'Headings and quotes are on lines of their own',
+    html: '<html><body><h1>Title</h1><h2>Section</h2>text<blockquote>quote</blockquote>more' +
+        '<ul><li><h3>item</h3></li></ul></body></html>',
+    wantAlines: ['+5', '+7', '+4', '+5', '+4', '*0*2*6+1+4'],
+    wantText: ['Title', 'Section', 'text', 'quote', 'more', '*item'],
+  },
+  {
+    description: 'Tables have one line for each row',
+    html: '<html><body>before<table><tr><th>a</th><th>b</th></tr><tr><td>c</td><td>d</td></tr>' +
+        '</table>after<br></body></html>',
+    wantAlines: ['+6', '+3', '+3', '+5'],
+    wantText: ['before', 'a b', 'c d', 'after'],
+  },
+  {
     // Regression for PR #7585 review feedback: a user-intended nbsp
     // sitting at a DOM text-node boundary (split across spans) must
     // still be preserved because canonicalization runs on the whole

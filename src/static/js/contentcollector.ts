@@ -62,6 +62,40 @@ const supportedElems = new Set([
   'ul',
 ]);
 
+// Other elements that a browser shows on lines of their own. Etherpad ignores their style, but their
+// text must not end up on the same line as the text around them.
+const separateElems = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'caption',
+  'center',
+  'dd',
+  'details',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hr',
+  'main',
+  'nav',
+  'section',
+  'summary',
+  'table',
+  'tr',
+]);
+
 const makeContentCollector = (collectStyles, abrowser, apool, className2Author) => {
   const _blockElems = {
     div: 1,
@@ -370,7 +404,14 @@ const makeContentCollector = (collectStyles, abrowser, apool, className2Author) 
       if (!supportedElems.has(node.name)) state.unsupportedElements.add(node.name);
     }
     const isEmpty = _isEmpty(node, state);
-    if (isBlock) _ensureColumnZero(state);
+    const isSeparate = !isBlock && separateElems.has(tagName(node));
+    if (isBlock || isSeparate) _ensureColumnZero(state);
+    // Keep the cells of an imported table apart. Not in the editor, where plugins that draw tables
+    // need the exact text of the cells.
+    if (['td', 'th'].includes(tagName(node)) && typeof window === 'undefined' &&
+        lines.textOfLine(lines.length() - 1).length > 0) {
+      lines.appendText(' ', state.attribString);
+    }
     const startLine = lines.length() - 1;
     _reachBlockPoint(node, 0, state);
 
@@ -616,6 +657,8 @@ const makeContentCollector = (collectStyles, abrowser, apool, className2Author) 
       } else {
         _ensureColumnZero(state);
       }
+    } else if (isSeparate) {
+      _ensureColumnZero(state);
     }
     state.localAttribs = localAttribs;
     if (unsupportedElements && unsupportedElements.size) {
