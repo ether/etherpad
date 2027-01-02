@@ -1,6 +1,6 @@
 'use strict';
 
-const assert = require('assert').strict;
+import {strict as assert} from 'assert';
 const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
 const importHtml = require('../../../node/utils/ImportHtml');
@@ -145,7 +145,7 @@ describe(__filename, function () {
   });
 
   describe('txt export list numbering', function () {
-    const txtFor = async (html: string) => {
+    const txtFor = async (html: string): Promise<string> => {
       const pad = await padManager.getPad(`exportTxtOl_${common.randomString()}`, 'placeholder');
       try {
         await importHtml.setPadHTML(pad, `<html><body>${html}</body></html>`);
@@ -161,6 +161,26 @@ describe(__filename, function () {
           '<ul class="bullet"><li>Sub</li></ul>' +
           '</li><li>Second</li></ol>');
       assert.equal(txt, '\t1. First\n\t\t* Sub\n\t2. Second\n\n');
+    });
+
+    it('numbers items under each bullet without a zero prefix', async function () {
+      const txt = await txtFor(
+          '<ul class="bullet"><li>A' +
+          '<ol class="number"><li>One</li><li>Two</li></ol>' +
+          '</li><li>B' +
+          '<ol class="number"><li>Three</li></ol>' +
+          '</li></ul>');
+      assert.equal(txt, '\t* A\n\t\t1. One\n\t\t2. Two\n\t* B\n\t\t1. Three\n\n');
+    });
+
+    it('keeps numbered ancestors but skips intervening bullets', async function () {
+      const txt = await txtFor(
+          '<ol class="number"><li>A' +
+          '<ul class="bullet"><li>B' +
+          '<ol class="number"><li>C</li></ol>' +
+          '</li></ul>' +
+          '</li><li>D</li></ol>');
+      assert.equal(txt, '\t1. A\n\t\t* B\n\t\t\t1.1. C\n\t2. D\n\n');
     });
 
     it('all deeper levels restart when going back up more than one level', async function () {
