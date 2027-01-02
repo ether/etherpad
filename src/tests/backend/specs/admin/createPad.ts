@@ -37,12 +37,12 @@ describe(__filename, function () {
   let savedUsers: any;
   let socket: any;
 
-  const ask = (...payload: any[]) => new Promise<any>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('no reply')), 10000);
-    socket.once('results:createPad', (reply: any) => { clearTimeout(timer); resolve(reply); });
-    socket.emit('createPad', ...payload);
+  const ask = (event: string, ...payload: any[]) => new Promise<any>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no reply to ${event}`)), 10000);
+    socket.once(`results:${event}`, (reply: any) => { clearTimeout(timer); resolve(reply); });
+    socket.emit(event, ...payload);
   });
-  const createPad = (name: string) => ask({padName: name});
+  const createPad = (name: string) => ask('createPad', {padName: name});
 
   before(async function () {
     this.timeout(60000);
@@ -51,10 +51,10 @@ describe(__filename, function () {
     settings.users =
         {...savedUsers, 'test-admin': {password: 'test-admin-password', is_admin: true}};
     // An authentication plugin can turn the admin's request into a guest's, and
-    // then nothing on this socket is answered.
+    // then nothing on this socket is answered. `authorLoad` always answers an admin.
     try {
       socket = await adminSocket();
-      await createPad(padName);
+      await ask('authorLoad', {});
     } catch (err: any) {
       console.warn(`admin socket unavailable, skipping the createPad tests: ${err.message}`);
       this.skip();
@@ -68,6 +68,7 @@ describe(__filename, function () {
   });
 
   it('has stored the pad when it says so', async function () {
+    assert.deepEqual(await createPad(padName), {success: `Pad created ${padName}`});
     assert.ok(await padManager.doesPadExist(padName));
   });
 
@@ -76,7 +77,7 @@ describe(__filename, function () {
   });
 
   it('answers a request without a name', async function () {
-    const reply = await ask();
+    const reply = await ask('createPad');
     assert.equal(reply.success, undefined);
     assert.ok(reply.error);
   });
