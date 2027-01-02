@@ -38,8 +38,8 @@ on Etherpad's short list of superseded packages that break a working install
 in that state is flagged as deprecated in the *Installed plugins* list rather
 than hidden. The admin UI also refuses to install such a plugin, so a stale
 page cannot get one in through the back door. Nothing is hidden or refused on
-a failed lookup — if the npm registry cannot be reached the full catalog is
-listed and installs proceed — and `pnpm run plugins i ep_<name>` on the server
+a failed lookup (if the npm registry cannot be reached the full catalog is
+listed and installs proceed), and `pnpm run plugins i ep_<name>` on the server
 installs it anyway, for an operator who knows what they are doing.
 
 ### Official and third-party plugins
@@ -63,8 +63,8 @@ like (`src/static/js/pluginfw/pluginTrust.ts`). A plugin from the ether org
 that has not been released with provenance yet shows as third-party until its
 next release.
 
-Placeholder packages — a `0.0.0-*` version, or no `repository` in
-package.json — are left out of the list, but a search for the exact package
+Placeholder packages (a `0.0.0-*` version, or no `repository` in
+package.json) are left out of the list, but a search for the exact package
 name still finds them, so you can find a package you have just published.
 
 The `pluginCatalogThirdParty` setting in `settings.json` changes this:
@@ -430,8 +430,8 @@ Users can close a notification with its close button, or all of them with
 ## Plugin-namespaced pad-wide options
 
 Plugins can ride the existing `padoptions` COLLABROOM rail to store
-pad-wide settings — broadcast to every connected client, persisted with the
-pad, and honored by `enforceSettings` — instead of inventing their own
+pad-wide settings (broadcast to every connected client, persisted with the
+pad, and honored by `enforceSettings`) instead of inventing their own
 message type and storage. The model matches how `enablePadWideSettings`
 works for native toggles like sticky chat or line numbers.
 
@@ -450,7 +450,7 @@ try {
 ```
 
 The flag means the core has the passthrough patch *available*. Whether it
-is actually *enabled* at runtime is a separate per-instance setting — see
+is actually *enabled* at runtime is a separate per-instance setting; see
 below.
 
 ### Runtime flag

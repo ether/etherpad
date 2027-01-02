@@ -231,7 +231,7 @@ When Enter is pressed on a line that has a registered attribute:
 * **Start of line (column 0):** the attribute moves down with the text content,
   and the now-empty line above is cleared.
 
-This is backwards compatible — on Etherpad versions that do not have this hook,
+This is backwards compatible: on Etherpad versions that do not have this hook,
 the registration is silently ignored.
 
 ## aceInitialized
@@ -372,7 +372,7 @@ Called from: `src/static/js/pad_userlist.ts`
 Called when the user clicks an entry in the user list. The default behavior is to
 open the chat panel and prefill the input with `@<name> `, where `<name>` is that
 user's display name (with whitespace replaced by underscores). Plugins can return
-a different prefill string from their callback — the first non-empty string
+a different prefill string from their callback; the first non-empty string
 returned wins.
 
 Typical use is by AI/bot plugins whose author display name (e.g. "AI Assistant")

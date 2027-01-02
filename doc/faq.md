@@ -84,7 +84,7 @@ Then open `http://localhost:9001`.
 Supported export types:
 
 - **Native (no extra dependencies):** `txt`, `html`, `etherpad`, `docx`, `pdf`.
-- **Via LibreOffice:** `odt`, `doc` — these require the `soffice` setting
+- **Via LibreOffice:** `odt`, `doc`. These require the `soffice` setting
 to point at a LibreOffice executable. See
 [How do I enable more import and export formats?](#how-do-i-enable-more-import-and-export-formats)
 
@@ -93,11 +93,11 @@ to point at a LibreOffice executable. See
 Without LibreOffice, PDF export is rendered in-process and only the PDF
 standard fonts are guaranteed to be present. A `font-family` applied in the
 pad (for example by `ep_font_family`) is mapped onto the closest built-in
-family — Helvetica for sans-serif faces, Times for serif faces, Courier for
-monospace ones — so serif, sans and monospace text stay visually distinct
+family (Helvetica for sans-serif faces, Times for serif faces, Courier for
+monospace ones), so serif, sans and monospace text stay visually distinct
 even though the exact face is not embedded. A family that is not recognised
-leaves the text on whatever font it would otherwise use — the surrounding
-font, or monospace inside `<code>`/`<pre>` — rather than changing it.
+leaves the text on whatever font it would otherwise use (the surrounding
+font, or monospace inside `<code>`/`<pre>`) rather than changing it.
 
 To embed a real face, list the font files under `exportPdfFonts` in
 `settings.json`:
@@ -119,7 +119,7 @@ Keys are CSS family names; matching ignores case and treats `-`, `_` and
 spaces alike, so `Times New Roman` and `times-new-roman` are the same key. A
 bare string value is used for every variant. Relative paths resolve against
 the Etherpad root, and `fallback` chooses the built-in family (`helvetica`,
-`times` or `courier`) to use if a file is missing or unreadable — a bad font
+`times` or `courier`) to use if a file is missing or unreadable: a bad font
 path degrades the export, it never fails it. Etherpad ships no fonts for this
 setting; point it at fonts you are licensed to embed.
 
@@ -168,7 +168,7 @@ Use the HTTP API `deletePad` method:
 curl -s "${ETHERPAD_HOST}/api/${ETHERPAD_API_VERSION}/deletePad?apikey=${ETHERPAD_API_KEY}&padID=foo"
 ```
 
-The API also offers `copyPad`, `movePad`, `getRevisionsCount` and more — see the
+The API also offers `copyPad`, `movePad`, `getRevisionsCount` and more; see the
 [HTTP API chapter](./api/http_api.md).
 
 For a web UI, install the `ep_adminpads2` plugin and manage pads from
@@ -311,7 +311,7 @@ pnpm run --filter bin compactStalePads --older-than 90 --keep 50
 ```
 
 These tools require `cleanup.enabled = true` in `settings.json` and are
-**destructive** — history is collapsed or trimmed. Export anything you can't
+**destructive**: history is collapsed or trimmed. Export anything you can't
 afford to lose via the pad's `/export/etherpad` route first. The same primitive
 is available over the wire as the `compactPad` HTTP API method. See the [CLI chapter](./cli.md) for full details.
 

@@ -151,7 +151,7 @@ contentcollector.ts
   `ExportEtherpad.ts` for the native `.etherpad` format) turn the attributed
   text (`atext`) into the final HTML or plain text.
 - `src/node/handler/ExportHandler.ts` receives the export request and dispatches
-  on the requested format — for instance, office formats such as `.docx` and
+  on the requested format. For instance, office formats such as `.docx` and
   `.pdf` are routed through the native converters / LibreOffice rather than
   through the plain HTML/text path.
 

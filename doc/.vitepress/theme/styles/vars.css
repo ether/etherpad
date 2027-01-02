@@ -77,9 +77,28 @@
 }
 
 /**
- * Home page: keep the long-form text below the hero at a readable width.
+ * Home page: line the markdown body up with the hero and feature cards.
+ * VitePress caps those at 72rem of content with 1.5rem / 3rem / 4rem side
+ * padding, so use the same box here and leave room below the features.
  * -------------------------------------------------------------------------- */
 
-.VPHomeContent.vp-doc {
-    max-width: 840px;
+.VPHome .VPHomeContent.vp-doc {
+    max-width: calc(72rem + 2 * 1.5rem);
+    margin-top: 3rem;
+    padding: 0 1.5rem;
+}
+
+@media (min-width: 40rem) {
+    .VPHome .VPHomeContent.vp-doc {
+        max-width: calc(72rem + 2 * 3rem);
+        margin-top: 4rem;
+        padding: 0 3rem;
+    }
+}
+
+@media (min-width: 60rem) {
+    .VPHome .VPHomeContent.vp-doc {
+        max-width: calc(72rem + 2 * 4rem);
+        padding: 0 4rem;
+    }
 }

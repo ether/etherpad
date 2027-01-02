@@ -569,7 +569,7 @@ pad without the creator's author cookie.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {deletionToken: "…32-char random string…"}}`
-* `{code: 0, message:"ok", data: {deletionToken: null}}` — pad already existed
+* `{code: 0, message:"ok", data: {deletionToken: null}}` if the pad already existed
 * `{code: 1, message:"padID does already exist", data: null}`
 * `{code: 1, message:"malformed padID: Remove special characters", data: null}`
 
@@ -634,7 +634,7 @@ deletes a pad.
 
 `deletionToken` is the one-shot recovery token returned by `createPad` /
 `createGroupPad`. An apikey-authenticated caller can pass any (or no) token
-and the call still succeeds — trusted admins bypass the check. An
+and the call still succeeds: trusted admins bypass the check. An
 unauthenticated caller (or a caller that explicitly passes a wrong token)
 is rejected with `invalid deletionToken` unless the operator has set
 `allowPadDeletionByAllUsers: true` in `settings.json`, in which case the
@@ -665,6 +665,7 @@ Note that all the revisions will be lost! In most of the cases one should use `c
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 #### movePad(sourceID, destinationID[, force=false])
 * API >= 1.2.9
@@ -675,7 +676,7 @@ A move is a rename, so the pad's `deletionToken` travels with it: the token
 issued for `sourceID` keeps working against `destinationID`, and the creator is
 not handed a second token when they open the renamed pad. When `force`
 overwrites an existing destination pad, that pad's own token is discarded along
-with its content. **copyPad** does not do this — a copy is a separate pad and
+with its content. **copyPad** does not do this: a copy is a separate pad and
 gets its own token.
 
 *Example returns:*
@@ -690,9 +691,9 @@ collapses the pad's revision history to reclaim database space (issue #6194). Wr
 
 **Gated on `settings.cleanup.enabled = true`** (matches the admin/Cleanup path). The endpoint returns an error if cleanup isn't enabled in `settings.json`, so the public API can't bypass the same opt-in switch the admin UI requires.
 
-When `keepRevisions` is omitted (or null), all history is collapsed into a single base revision that reproduces the current pad text — equivalent to a freshly-imported pad. When set to a positive integer N, the pad keeps only its last N revisions.
+When `keepRevisions` is omitted (or null), all history is collapsed into a single base revision that reproduces the current pad text, equivalent to a freshly-imported pad. When set to a positive integer N, the pad keeps only its last N revisions.
 
-Pad text and chat are preserved in both modes. Saved-revision bookmarks are cleared. **This operation is destructive — export the pad first (for example via the `/p/:padID/export/etherpad` export endpoint) if you need a full-history backup.**
+Pad text and chat are preserved in both modes. Saved-revision bookmarks are cleared. **This operation is destructive: export the pad first (for example via the `/p/:padID/export/etherpad` export endpoint) if you need a full-history backup.**
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {ok: true, mode: "all"}}`
@@ -746,7 +747,7 @@ return true of false
 
 returns an array of authors who contributed to this pad
 
-The synthetic `a.etherpad-system` author (used internally when content is inserted without an explicit `authorId` — HTTP API `setText`/`appendText`/`setHTML` calls without `authorId`, server-side imports, plugins like `ep_post_data`) is omitted from the returned list.
+The synthetic `a.etherpad-system` author (used internally when content is inserted without an explicit `authorId`, e.g. HTTP API `setText`/`appendText`/`setHTML` calls without `authorId`, server-side imports, plugins like `ep_post_data`) is omitted from the returned list.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {authorIDs : ["a.s8oes9dhwrvt0zif", "a.akf8finncvomlqva"]}`

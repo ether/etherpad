@@ -13,7 +13,7 @@ Since Etherpad **2.7**, the timeslider is rendered in-place inside the pad
 page (issue #7659). Direct visits to `/p/:padid/timeslider` 302-redirect to
 `/p/:padid` so the in-pad PadModeController can take over via a `#rev/N`
 URL hash. The full timeslider HTML is still served at
-`/p/:padid/timeslider?embed=1` — that is the URL the in-pad iframe loads,
+`/p/:padid/timeslider?embed=1`. That is the URL the in-pad iframe loads,
 and the URL to use if you embed the timeslider in your own page.
 * `favicon.ico`: overrides the default favicon
 * `robots.txt`: overrides the default `robots.txt`

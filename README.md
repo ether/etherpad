@@ -206,6 +206,15 @@ pnpm run plugins i ep_${plugin_name}
 
 Also see [the plugin list](https://etherpad.org/plugins).
 
+### Plugin Uninstallation
+
+In case you want to remove a plugin via the command line:
+
+```sh
+cd /path/to/etherpad
+pnpm run plugins remove ep_${plugin_name}
+```
+
 ### Suggested Plugins
 
 Run the following command in your Etherpad folder to get all of the features

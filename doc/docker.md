@@ -34,7 +34,7 @@ Edit `<BASEDIR>/settings.json.docker` at your will. When rebuilding the image, t
 This trips people up often enough that it's worth calling out explicitly (see [#7819](https://github.com/ether/etherpad/issues/7819)):
 
 * `settings.json` inside the container is a **template** containing `${VAR:default}` placeholders.
-* Environment variable substitution happens at **load time, in memory only** — env vars never overwrite `settings.json` on disk.
+* Environment variable substitution happens at **load time, in memory only**; env vars never overwrite `settings.json` on disk.
 * `docker exec <container> cat /opt/etherpad-lite/settings.json` will therefore always show the *templated* file (e.g. `"port": "${PORT:9001}"`), regardless of what `PORT` is set to in your environment. The resolved value is what Etherpad uses at runtime; the file is unchanged.
 * The admin /settings page also reads this file directly, so the raw view shows placeholders too. The page now surfaces a banner and an "Effective" tab that displays the in-memory resolved values when placeholders are present.
 
@@ -58,7 +58,7 @@ volumes:
   - ./settings.json:/opt/etherpad-lite/settings.json
 ```
 
-(Bootstrap by copying `settings.json.docker` to `./settings.json` on the host before the first `up`.) The default compose example below ships this line commented out — uncomment it if you need persistent on-disk edits.
+(Bootstrap by copying `settings.json.docker` to `./settings.json` on the host before the first `up`.) The default compose example below ships this line commented out. Uncomment it if you need persistent on-disk edits.
 
 ### Rebuilding including some plugins
 If you want to install some plugins in your container, it is sufficient to list them in the ETHERPAD_PLUGINS build variable.
@@ -68,7 +68,7 @@ Some plugins will need personalized settings. Just refer to the previous section
 
 ### Office-format import/export
 
-DOCX export, PDF export, and DOCX import work out of the box — Etherpad
+DOCX export, PDF export, and DOCX import work out of the box: Etherpad
 ships pure-JS in-process converters and needs no extra dependencies for
 those three formats.
 
@@ -180,7 +180,7 @@ The `settings.json.docker` available by default allows to control almost every s
 
 ### Updates & privacy (offline / air-gapped)
 
-Etherpad makes a small number of outbound calls (a periodic version check and the admin plugin catalogue). In an air-gapped or firewalled deployment these can be disabled entirely without editing `settings.json` inside the image — set the variables below. See [PRIVACY.md](https://github.com/ether/etherpad/blob/develop/PRIVACY.md) and [doc/admin/updates.md](admin/updates.md) for what each call sends.
+Etherpad makes a small number of outbound calls (a periodic version check and the admin plugin catalogue). In an air-gapped or firewalled deployment these can be disabled entirely without editing `settings.json` inside the image: set the variables below. See [PRIVACY.md](https://github.com/ether/etherpad/blob/develop/PRIVACY.md) and [doc/admin/updates.md](admin/updates.md) for what each call sends.
 
 | Variable                          | Description                                                                                                  | Default                          |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------- |

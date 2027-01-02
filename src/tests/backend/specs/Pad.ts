@@ -5,6 +5,7 @@ import {PadType} from "../../../node/types/PadType";
 const Pad = require('../../../node/db/Pad');
 import { strict as assert } from 'assert';
 import {MapArrayType} from "../../../node/types/MapType";
+const api = require('../../../node/db/API');
 const authorManager = require('../../../node/db/AuthorManager');
 const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
@@ -34,6 +35,28 @@ describe(__filename, function () {
     settings.defaultPadText = backups.defaultPadText;
     if (pad != null) await pad.remove();
     pad = null;
+  });
+
+  it('removes both pads from the group when they are deleted concurrently', async function () {
+    const {groupID} = await api.createGroup();
+    try {
+      const first = await api.createGroupPad(groupID, 'first');
+      const second = await api.createGroupPad(groupID, 'second');
+      const keep = await api.createGroupPad(groupID, 'keep');
+      await Promise.all([api.deletePad(first.padID), api.deletePad(second.padID)]);
+      assert.deepEqual(await api.listPads(groupID), {padIDs: [keep.padID]});
+    } finally {
+      await api.deleteGroup(groupID);
+    }
+  });
+
+  it('does not recreate a missing group when removing an orphaned pad', async function () {
+    const {groupID} = await api.createGroup();
+    await api.deleteGroup(groupID);
+    const orphan = await padManager.getPad(`${groupID}$orphan`);
+    await orphan.remove();
+    assert(!await padManager.doesPadExist(orphan.id));
+    await assert.rejects(api.listPads(groupID), {message: 'groupID does not exist'});
   });
 
   describe('cleanText', function () {
