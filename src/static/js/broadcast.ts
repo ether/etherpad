@@ -383,8 +383,9 @@ const loadBroadcastJS = (socket, sendSocketMsg, fireWhenAllScriptsAreLoaded, Bro
 
       // Loading changeset history for new revision
       loadChangesetsForRevision(newRevision, update);
-      // Loading changeset history for old revision (to make diff between old and new revision)
-      loadChangesetsForRevision(padContents.currentRevision);
+      // Loading changeset history for the revision reached so far. If newRevision is far away,
+      // each answer moves it closer, until the path is complete.
+      loadChangesetsForRevision(padContents.currentRevision, update);
     }
 
     const authors = _.map(padContents.getActiveAuthors(), (name) => authorData[name]);
