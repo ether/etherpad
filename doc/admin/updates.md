@@ -2,14 +2,14 @@
 
 Etherpad ships with a built-in update subsystem.
 
-- **Tier 1 (notify)**: default. A banner appears in the admin UI when a new release is available, and pad users see a dismissable gritter notification if the running version is at least one minor version behind the latest release. No execution.
+- **Tier 1 (notify)**: default for Docker and for settings files that do not set `updates.tier`. A banner appears in the admin UI when a new release is available, and pad users see a dismissable gritter notification if the running version is at least one minor version behind the latest release. No execution.
 - **Tier 2 (manual click)**: admins on a git install can click "Apply update" at `/admin/update`. Etherpad drains active sessions, runs `git fetch / checkout / pnpm install / pnpm run build:ui`, and exits with code 75 so a process supervisor restarts it on the new version. Auto-rolls back on failure.
-- **Tier 3 (auto with grace window)**: opt-in. On a git install, a newly detected release transitions execution state to `scheduled` and is applied after `preApplyGraceMinutes`. During the grace window, `/admin/update` shows a live countdown plus Cancel and Apply now buttons; an admin email (if `adminEmail` is set) fires once per scheduled tag.
+- **Tier 3 (auto with grace window)**: default in `settings.json.template`, so new git installs get it (see [Defaults for new installs](#defaults-for-new-installs)). On a git install, a newly detected release transitions execution state to `scheduled` and is applied after `preApplyGraceMinutes`. During the grace window, `/admin/update` shows a live countdown plus Cancel and Apply now buttons; an admin email (if `adminEmail` is set) fires once per scheduled tag.
 - **Tier 4 (autonomous in maintenance window)**: opt-in. Tier 3 + `updates.maintenanceWindow` is required; the scheduler only fires while the wall clock is inside the configured window. Updates detected outside the window queue for the next opening.
 
 ## Settings
 
-In `settings.json`:
+In `settings.json` (the values below are the built-in defaults, used when a key is missing; `settings.json.template` sets some of them differently, see [Defaults for new installs](#defaults-for-new-installs)):
 
 ```jsonc
 {
@@ -27,6 +27,7 @@ In `settings.json`:
     "rollbackHealthCheckSeconds": 60,
     "diskSpaceMinMB": 500,
     "requireSignature": false,
+    "requireSupervisor": false,
     "trustedKeysPath": null,
     "allowedSignersPath": null
   },
@@ -45,18 +46,19 @@ In `settings.json`:
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| `updates.tier` | `"notify"` | One of `"off"`, `"notify"`, `"manual"`, `"auto"`, `"autonomous"`. All tiers are implemented. Higher tiers are silently downgraded if the install method does not allow them (only `"git"` installs can run the write tiers `manual` / `auto` / `autonomous`). |
+| `updates.tier` | `"notify"` (`"auto"` in `settings.json.template`) | One of `"off"`, `"notify"`, `"manual"`, `"auto"`, `"autonomous"`. All tiers are implemented. Higher tiers are silently downgraded if the install method does not allow them (only `"git"` installs can run the write tiers `manual` / `auto` / `autonomous`). |
 | `updates.source` | `"github"` | Reserved for future alternative sources. Only `"github"` is implemented. |
 | `updates.channel` | `"stable"` | Reserved. Stable releases only. |
 | `updates.installMethod` | `"auto"` | One of `"auto"`, `"git"`, `"docker"`, `"npm"`, `"managed"`. Auto-detects via filesystem heuristics. Set explicitly to override. |
 | `updates.checkIntervalHours` | `6` | How often to poll GitHub Releases. |
 | `updates.githubRepo` | `"ether/etherpad"` | Override for forks. |
 | `updates.requireAdminForStatus` | `false` | Lock the `/admin/update/status` endpoint to authenticated admin sessions. Default `false` matches existing Etherpad behavior: `/health` already exposes `releaseId` publicly, and changelog data comes from a public GitHub release. Set `true` to hide the full update payload from non-admins without disabling the updater (`tier: "off"` is the heavier opt-out that removes the endpoints entirely). |
-| `updates.preApplyGraceMinutes` | `0` | **Tier 3 only.** Wait this many minutes between detecting a new release and starting the drain so the admin can cancel via `/admin/update`. `0` applies immediately when allowed. Clamped to `[0, 7*24*60]` (one week). Has no effect at tier `"manual"`. |
+| `updates.preApplyGraceMinutes` | `0` (`1440` in `settings.json.template`) | **Tier 3 only.** Wait this many minutes between detecting a new release and starting the drain so the admin can cancel via `/admin/update`. `0` applies immediately when allowed. Clamped to `[0, 7*24*60]` (one week). Has no effect at tier `"manual"`. |
 | `updates.drainSeconds` | `60` | How long to broadcast "restart imminent" announcements to active pads before exiting. T-60 / T-30 / T-10 broadcasts fire automatically at the matching offsets within this window. |
 | `updates.rollbackHealthCheckSeconds` | `60` | After a fresh boot post-update, give `/health` this long to come up. If it doesn't, RollbackHandler restores the previous SHA. |
 | `updates.diskSpaceMinMB` | `500` | Pre-flight refuses to start an update unless the install volume has at least this many MB free. |
-| `updates.requireSignature` | `false` | When `true`, refuse updates whose target tag is not an annotated tag signed by a key this install trusts. The updater fetches the target tag into a private namespace, checks it is annotated with a matching name, verifies its signature with `git verify-tag` (SSH signatures against `src/node/updater/allowed_signers`; GPG signatures only when `trustedKeysPath` is set) and then checks out that exact commit. Default `false`: only recent releases are signed, so turning the check on by default would block every Tier 2 update. A later release turns it on for automatic updates. See [Release tag signing](#release-tag-signing). |
+| `updates.requireSignature` | `false` (`true` in `settings.json.template`) | When `true`, refuse updates whose target tag is not an annotated tag signed by a key this install trusts. The updater fetches the target tag into a private namespace, checks it is annotated with a matching name, verifies its signature with `git verify-tag` (SSH signatures against `src/node/updater/allowed_signers`; GPG signatures only when `trustedKeysPath` is set) and then checks out that exact commit. Default `false`: only recent releases are signed, so turning the check on by default would block every Tier 2 update. A later release turns it on for automatic updates. See [Release tag signing](#release-tag-signing). |
+| `updates.requireSupervisor` | `false` (`true` in `settings.json.template`) | When `true`, tiers `"auto"` and `"autonomous"` only apply an update when a process supervisor that starts Etherpad again after exit code 75 is detected at boot (see [Process supervisor detection](#process-supervisor-detection)). Without one they act like `"manual"`: the banner shows the update, `policy.reason` in `/admin/update/status` is `no-supervisor`, and a warning is logged at boot. `"manual"` is not affected. |
 | `updates.trustedKeysPath` | `null` | GPG keyring location passed to `git verify-tag` via `$GNUPGHOME`. **Setting this is what enables GPG signatures**: with `null`, only SSH signatures are accepted, so a good signature from any key in the service user's default keyring is rejected. Etherpad's own release tags are SSH-signed and need no keyring. Only meaningful when `requireSignature: true`. |
 | `updates.allowedSignersPath` | `null` | Allowed-signers file used to check SSH-signed tags (`gpg.ssh.allowedSignersFile`). `null` = `src/node/updater/allowed_signers` from this install. Set it for forks that sign releases with their own key. Only meaningful when `requireSignature: true`. |
 | `adminEmail` | `null` | Top-level. Contact for admin notifications. Setting it enables the email nudges below. |
@@ -65,6 +67,42 @@ In `settings.json`:
 | `mail.secure` | `false` | `true` for an implicit-TLS connection (typically port 465); `false` uses STARTTLS upgrade when offered. |
 | `mail.from` | `null` | Envelope/From address. **Required for delivery**: if `mail.from` is unset (even with a host) the updater falls back to log-only `(would send email)`. |
 | `mail.auth` | `null` | SMTP credentials object `{ "user": "...", "pass": "..." }`, passed through to nodemailer. Leave `null` for unauthenticated relays. |
+
+## Defaults for new installs
+
+`settings.json.template` is copied to `settings.json` when none exists (by `bin/run.sh` / `bin/installDeps.sh`, by the `.deb` package on install and by the snap on first start). From 3.6.0 it sets:
+
+```jsonc
+"updates": {
+  "tier": "auto",
+  "preApplyGraceMinutes": 1440,
+  "requireSignature": true,
+  "requireSupervisor": true
+}
+```
+
+What that does depends on the install:
+
+| Install | Result |
+| --- | --- |
+| git checkout run by systemd (`Restart=on-failure` or `always`), pm2 or supervisord | A new release is applied automatically one day after it is found, if its tag is signed. |
+| git checkout run without a detected supervisor (a terminal, `screen`, a plain `pnpm run prod`) | Nothing runs automatically; you get the notify banner. |
+| Docker (including the Home Assistant add-on), snap, `.deb` | Nothing changes: the updater can't write to these installs, so it only shows the banner. Docker uses `settings.json.docker`, which keeps `"notify"`. |
+| Existing installs | Nothing changes: your `settings.json` is not rewritten, and a file without `updates.tier` still gets `"notify"`. |
+
+To keep the old behaviour, set `"tier": "notify"` (or the `UPDATES_TIER=notify` environment variable). To keep automatic updates but apply them only at night, use `"autonomous"` with a `maintenanceWindow`.
+
+Only the latest release is ever applied, whatever its version number: a minor or major release is applied like a patch release. Before a release that needs an admin to do something, read the release notes during the grace day and press **Cancel** on `/admin/update` if needed.
+
+### Process supervisor detection
+
+The write tiers apply an update by exiting with code 75; without a supervisor that starts Etherpad again, the instance stays down. With `updates.requireSupervisor: true` the updater looks for one at boot and only runs `"auto"` / `"autonomous"` when it finds one:
+
+- **systemd:** `INVOCATION_ID` is set, the unit is read from `/proc/self/cgroup`, and `systemctl show --property=Restart` must return `on-failure` or `always`. systemd's default, `Restart=no`, does not count.
+- **pm2:** `pm_id` is set.
+- **supervisord:** `SUPERVISOR_ENABLED=1` is set (its default `autorestart=unexpected` restarts on 75 unless you listed 75 in `exitcodes`).
+
+Any check that can't be completed counts as "no supervisor". If yours is not detected (runit, s6, a container restart policy around a git checkout, a shell loop), set `updates.requireSupervisor` to `false`.
 
 ## What "outdated" means
 
@@ -174,7 +212,7 @@ A browser `POST` to these endpoints, one that sends an `Origin` or `Sec-Fetch-Si
 
 ### Signature verification
 
-Default off. Only recent Etherpad releases are signed; turning verification on by default would block every Tier 2 update. To enable:
+Off unless set (`settings.json.template` sets it from 3.6.0). Only recent Etherpad releases are signed, and an install verifies with the keys of the version it runs, so turning it on for existing installs would block every update. To enable:
 
 ```jsonc
 "updates": {
@@ -201,7 +239,7 @@ A GPG keyring is only used when `updates.trustedKeysPath` is set. That is a chan
 
 Server requirements: `git` >= 2.34 and `ssh-keygen` (Debian/Ubuntu: the `openssh-client` package). No GPG keyring is needed for Etherpad's own release tags.
 
-`updates.requireSignature` is still `false` by default; a later release turns it on for automatic updates.
+`updates.requireSignature` is still `false` when the key is missing, so existing settings files are not affected. `settings.json.template` sets it to `true` from 3.6.0, so new installs only apply signed releases. Installs running 3.5.0 or earlier can't turn it on yet: they verify with their own `allowed_signers`, which lists no keys, unless `allowedSignersPath` points at a file that does.
 
 Pushing by hand with `bin/push-after-release.sh` also refuses to publish unsigned tags once the release's own `src/node/updater/allowed_signers` lists any key.
 

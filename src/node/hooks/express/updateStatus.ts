@@ -5,7 +5,9 @@ import {LRUCache} from 'lru-cache';
 import {ArgsExpressType} from '../../types/ArgsExpressType';
 import settings, {getEpVersion} from '../../utils/Settings';
 import {revalidateSessionUser} from '../../utils/sessionUser';
-import {getDetectedInstallMethod, resolveStalePendingVerification, stateFilePath} from '../../updater';
+import {
+  getDetectedInstallMethod, resolveStalePendingVerification, stateFilePath, supervisorPolicyInput,
+} from '../../updater';
 import {evaluatePolicy} from '../../updater/UpdatePolicy';
 import {isMinorOrMoreBehind} from '../../updater/versionCompare';
 import {loadState} from '../../updater/state';
@@ -180,6 +182,7 @@ export const expressCreateServer = (
           latest: state.latest.version,
           executionStatus: state.execution.status,
           maintenanceWindow: settings.updates.maintenanceWindow,
+          ...supervisorPolicyInput(),
         })
       : null;
     const lockHeld = await isHeld(path.join(settings.root, 'var', 'update.lock'));

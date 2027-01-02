@@ -413,6 +413,13 @@ export type SettingsType = {
      * `maintenance-window-missing`). Shape validated at boot by `parseWindow`.
      */
     maintenanceWindow: {start: string; end: string; tz: 'local' | 'utc'} | null,
+    /**
+     * When true, tiers "auto" and "autonomous" only apply an update when a
+     * process supervisor that restarts Etherpad after exit code 75 is found
+     * (systemd with Restart=on-failure/always, pm2, supervisord). Otherwise
+     * they behave like "manual". See src/node/updater/SupervisorDetector.ts.
+     */
+    requireSupervisor: boolean,
   },
   adminOpenAPI: {
     enabled: boolean,
@@ -703,6 +710,9 @@ const settings: SettingsType = {
     // Tier 4: night-window during which the scheduler may fire. Null disables tier 4 only.
     // Example: { start: "03:00", end: "05:00", tz: "local" } or tz: "utc".
     maintenanceWindow: null,
+    // false keeps the old behaviour for settings files that predate the
+    // setting; settings.json.template sets it to true for new installs.
+    requireSupervisor: false,
   },
   /**
    * Admin OpenAPI document endpoint at /admin/openapi.json.

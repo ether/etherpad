@@ -26,6 +26,15 @@ export interface PolicyInput {
    * permissions still resolve as if tier were `auto`.
    */
   maintenanceWindow?: MaintenanceWindow | unknown | null;
+  /**
+   * `updates.requireSupervisor`. When true, canAuto / canAutonomous also need
+   * `supervised` to be true: the write tiers exit with code 75 and rely on a
+   * supervisor to start Etherpad again. Missing or false keeps the old
+   * behaviour (no check).
+   */
+  requireSupervisor?: boolean;
+  /** Whether a process supervisor that restarts on exit code 75 was detected. */
+  supervised?: boolean;
 }
 
 /**
@@ -36,11 +45,13 @@ export interface PolicyInput {
  * `reason` is one of:
  *   'tier-off' | 'up-to-date' | 'install-method-not-writable'
  *   | 'rollback-failed-terminal'
+ *   | 'no-supervisor'
  *   | 'maintenance-window-missing' | 'maintenance-window-invalid'
  *   | 'ok'.
  */
 export const evaluatePolicy = ({
   installMethod, tier, current, latest, executionStatus, maintenanceWindow,
+  requireSupervisor, supervised,
 }: PolicyInput): PolicyResult => {
   if (tier === 'off') {
     return {canNotify: false, canManual: false, canAuto: false, canAutonomous: false, reason: 'tier-off'};
@@ -58,11 +69,15 @@ export const evaluatePolicy = ({
 
   const terminal = executionStatus === 'rollback-failed';
   const canManual = tier === 'manual' || tier === 'auto' || tier === 'autonomous';
-  const canAuto = !terminal && (tier === 'auto' || tier === 'autonomous');
+  const autoTier = tier === 'auto' || tier === 'autonomous';
+  // Only the automatic tiers are held back: a manual Apply is an admin
+  // action, and the admin page already says a supervisor is required.
+  const noSupervisor = autoTier && requireSupervisor === true && supervised !== true;
+  const canAuto = !terminal && !noSupervisor && autoTier;
 
   let canAutonomous = false;
   let windowReason: string | null = null;
-  if (!terminal && tier === 'autonomous') {
+  if (!terminal && !noSupervisor && tier === 'autonomous') {
     if (maintenanceWindow == null) {
       windowReason = 'maintenance-window-missing';
     } else if (parseWindow(maintenanceWindow) == null) {
@@ -74,7 +89,7 @@ export const evaluatePolicy = ({
 
   const reason = terminal
     ? 'rollback-failed-terminal'
-    : (windowReason ?? 'ok');
+    : noSupervisor ? 'no-supervisor' : (windowReason ?? 'ok');
 
   return {canNotify, canManual, canAuto, canAutonomous, reason};
 };

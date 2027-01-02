@@ -213,10 +213,16 @@
   /*
    * Self-update subsystem.
    * tier: "off" | "notify" | "manual" | "auto" | "autonomous"
-   * Default "notify" shows a banner when an update is available. "off" disables the version check.
+   * New installs default to "auto": on a git install run by a process supervisor
+   * (systemd with Restart=on-failure, pm2, supervisord), a new release is applied
+   * automatically preApplyGraceMinutes after it is found, only if its tag is
+   * signed (requireSignature). Without a supervisor, or on Docker, snap, .deb and
+   * other installs the updater can't write to, you get the "notify" banner.
+   * "notify" only shows a banner when an update is available. "off" disables the
+   * version check. See doc/admin/updates.md.
    */
   "updates": {
-    "tier": "${UPDATES_TIER:notify}",
+    "tier": "${UPDATES_TIER:auto}",
     "source": "github",
     "channel": "stable",
     "installMethod": "auto",
@@ -232,12 +238,16 @@
      * Tier 2+ knobs. Only meaningful at tier "manual" or higher.
      * - preApplyGraceMinutes: tier 3 only — grace minutes between detecting a new
      *     release and starting the drain. Clamped to [0, 7*24*60] (one week).
-     *     Default 0 applies immediately when allowed; raise it to give admins
-     *     time to cancel via /admin/update.
+     *     1440 (one day) gives admins time to cancel via /admin/update, and gives
+     *     maintainers time to pull a bad release before it is applied. 0 applies
+     *     immediately when allowed.
      * - drainSeconds: how long to broadcast "restart imminent" before exiting.
      * - rollbackHealthCheckSeconds: window after restart for /health to come up.
      * - diskSpaceMinMB: pre-flight refuses to start an update without this much free.
      * - requireSignature: refuse updates whose tag isn't signed by a trusted key.
+     * - requireSupervisor: tiers "auto" and "autonomous" only apply an update when a
+     *     process supervisor that restarts Etherpad after exit code 75 is detected.
+     *     Set false if yours is not detected (see doc/admin/updates.md).
      * - trustedKeysPath: override the keyring location passed to git verify-tag (GNUPGHOME).
      * - allowedSignersPath: allowed-signers file used to check SSH-signed tags. Null =
      *     src/node/updater/allowed_signers from this install. Set it for forks that sign
@@ -247,11 +257,12 @@
      *     downgrades to canAuto). Shape: {"start":"HH:MM","end":"HH:MM","tz":"local"|"utc"}.
      *     `end` is exclusive; `end < start` denotes a cross-midnight window.
      */
-    "preApplyGraceMinutes": 0,
+    "preApplyGraceMinutes": 1440,
     "drainSeconds": 60,
     "rollbackHealthCheckSeconds": 60,
     "diskSpaceMinMB": 500,
-    "requireSignature": false,
+    "requireSignature": true,
+    "requireSupervisor": true,
     "trustedKeysPath": null,
     "allowedSignersPath": null,
     "maintenanceWindow": null

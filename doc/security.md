@@ -49,6 +49,9 @@ Upgrading to the latest release is the only way to get security fixes.
   [releases page](https://github.com/ether/etherpad-desktop/releases/latest).
 
 Etherpad can tell you when a new release is out. The `updates.tier` setting in
-`settings.json` controls this. The default, `"notify"`, shows administrators a
-banner in the admin UI. Other tiers can apply updates for you. See
+`settings.json` controls this. `"notify"` shows administrators a banner in the
+admin UI; it is the default for Docker and for settings files that do not set
+the tier. A `settings.json` created from `settings.json.template` (git installs,
+`.deb` and snap) sets `"auto"`: on a git install run by a process supervisor,
+signed releases are applied automatically a day after they are found. See
 [Etherpad updates](./admin/updates.md).
