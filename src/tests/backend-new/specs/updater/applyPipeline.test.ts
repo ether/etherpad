@@ -132,6 +132,29 @@ describe('applyUpdate (extracted pipeline)', () => {
     expect(r).toEqual({outcome: 'cancelled'});
   });
 
+  it.each([
+    ['the admin cancelled', {status: 'idle'}],
+    ['another release took over', {
+      status: 'scheduled', targetTag: 'v2.0.2',
+      scheduledFor: '2026-05-11T13:00:00.000Z', startedAt: '2026-05-11T12:00:00.000Z',
+    }],
+  ] as const)('does not update when %s while the drain went on', async (_why, execution) => {
+    const {deps, loadState} = baseDeps();
+    deps.executeUpdate = vi.fn();
+    deps.releaseLock = vi.fn();
+    deps.createDrainer = () => ({
+      start: async () => {
+        await deps.saveState({...loadState(), execution});
+        return {outcome: 'completed'};
+      },
+      cancel: () => {},
+    });
+    expect(await applyUpdate({targetTag: 'v2.0.1', deps})).toEqual({outcome: 'cancelled'});
+    expect(deps.executeUpdate).not.toHaveBeenCalled();
+    expect(deps.releaseLock).toHaveBeenCalledOnce();
+    expect(loadState().execution).toEqual(execution);
+  });
+
   it('returns lock-held when the lock cannot be acquired', async () => {
     const {deps} = baseDeps();
     deps.acquireLock = async () => false;

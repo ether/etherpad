@@ -16,7 +16,7 @@ import {evaluatePolicy} from '../../updater/UpdatePolicy';
 import {loadState, saveState} from '../../updater/state';
 import {acquireLock, releaseLock} from '../../updater/lock';
 import {executeUpdate, SpawnFn} from '../../updater/UpdateExecutor';
-import {createDrainer, DrainBroadcastKey, Drainer} from '../../updater/SessionDrainer';
+import {cancelActiveDrain, createDrainer, DrainBroadcastKey} from '../../updater/SessionDrainer';
 import {gitWorkingTreeClean, runPreflight} from '../../updater/preflight';
 import {defaultAllowedSignersPath, fetchAndPinTargetTag, verifyPinnedTargetTag} from '../../updater/trustedKeys';
 import {tailLines, appendLine} from '../../updater/updateLog';
@@ -32,8 +32,6 @@ const logger = log4js.getLogger('updater');
 const lockPath = (): string => path.join(settings.root, 'var', 'update.lock');
 const logPath = (): string => path.join(settings.root, 'var', 'log', 'update.log');
 const backupDir = (): string => path.join(settings.root, 'var', 'update-backup');
-
-let drainer: Drainer | null = null;
 
 const requireAdmin = (req: any, res: any): boolean => {
   // Re-check the session user against the live settings.users before trusting its flags.
@@ -249,10 +247,7 @@ export const expressCreateServer = (
               },
             );
           },
-          createDrainer: (opts) => {
-            drainer = createDrainer(opts);
-            return drainer;
-          },
+          createDrainer,
           executeUpdate: async ({targetTag: tag, initialState}) => executeUpdate({
             repoDir: settings.root,
             backupDir: backupDir(),
@@ -310,7 +305,6 @@ export const expressCreateServer = (
           },
         },
       });
-      drainer = null;
 
       // Fire the failure-notification email path for outcomes the admin needs
       // to know about even on manual apply (an admin might click Apply and
@@ -367,7 +361,7 @@ export const expressCreateServer = (
     }
     // Tier 3: drop the pending scheduler timer if we're cancelling a schedule.
     if (state.execution.status === 'scheduled') cancelScheduler();
-    if (drainer) drainer.cancel();
+    cancelActiveDrain();
     const at = new Date().toISOString();
     await saveState(stateFilePath(), {
       ...state,

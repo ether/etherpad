@@ -59,7 +59,7 @@ const ALLOWED_ENTRY: ReadonlySet<string> = new Set([
  *      preflight-failed + lastResult and return
  *   4. re-check post-preflight state (cancel detection)
  *   5. set up drainer, transition execution → 'draining', notify `onAccepted`
- *   6. await drain; cancelled → return
+ *   6. await drain; cancelled → return, also if only the state says so
  *   7. executor; on failure path performRollback runs (and exits the process)
  *   8. release lock unless rollback owns the exit
  */
@@ -132,7 +132,13 @@ export const applyUpdate = async (
       return {outcome: 'cancelled'};
     }
 
+    // The last point at which a cancel counts: the executor changes the checkout.
     const fresh = await deps.loadState();
+    if (fresh.execution.status !== 'draining' || fresh.execution.targetTag !== targetTag) {
+      deps.appendLog(
+        `[${deps.now().toISOString()}] APPLY aborted post-drain (status=${fresh.execution.status})`);
+      return {outcome: 'cancelled'};
+    }
     const r = await deps.executeUpdate({targetTag, initialState: fresh});
     if (r.outcome !== 'pending-verification') {
       const after = await deps.loadState();

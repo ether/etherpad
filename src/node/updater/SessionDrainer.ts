@@ -11,8 +11,17 @@ let acceptingConnections = true;
 
 export const isAcceptingConnections = (): boolean => acceptingConnections;
 
-/** Test-only: reset the module-level flag between tests. */
-export const _resetForTests = (): void => { acceptingConnections = true; };
+// The drain that is running. The update lock allows one at a time.
+let activeDrainer: Drainer | null = null;
+
+/** Cancel the running drain, whether the Apply button or the scheduler started it. */
+export const cancelActiveDrain = (): void => { activeDrainer?.cancel(); };
+
+/** Test-only: reset the module-level state between tests. */
+export const _resetForTests = (): void => {
+  acceptingConnections = true;
+  activeDrainer = null;
+};
 
 export type DrainBroadcastKey =
   | 'update.drain.t60'
@@ -45,6 +54,7 @@ export const createDrainer = ({drainSeconds, broadcast}: DrainerOpts): Drainer =
     if (started) return Promise.reject(new Error('drainer already started'));
     started = true;
     acceptingConnections = false;
+    activeDrainer = drainer;
     return new Promise((resolve) => {
       resolveDone = resolve;
       const ms = drainSeconds * 1000;
@@ -71,6 +81,7 @@ export const createDrainer = ({drainSeconds, broadcast}: DrainerOpts): Drainer =
         // want join handshakes to recover rather than stay wedged.
         // The lock + state.execution.status guarantee no fresh apply can race.
         acceptingConnections = true;
+        activeDrainer = null;
         resolveDone?.({outcome: 'completed'});
         resolveDone = null;
       }, ms));
@@ -83,9 +94,11 @@ export const createDrainer = ({drainSeconds, broadcast}: DrainerOpts): Drainer =
     for (const t of timers) clearTimeout(t);
     timers.length = 0;
     acceptingConnections = true;
+    if (activeDrainer === drainer) activeDrainer = null;
     resolveDone?.({outcome: 'cancelled'});
     resolveDone = null;
   };
 
-  return {start, cancel};
+  const drainer: Drainer = {start, cancel};
+  return drainer;
 };
