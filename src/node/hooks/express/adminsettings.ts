@@ -461,8 +461,9 @@ exports.socketio = (hookName: string, {io}: any) => {
      padName: string,
    }
 
-   socket.on('createPad', async ({padName}: PadCreationOptions)=>{
+   socket.on('createPad', async (data: PadCreationOptions)=>{
     try {
+     const {padName} = data;
      const padExists = await padManager.doesPadExists(padName);
      if (padExists) {
       socket.emit('results:createPad', {
@@ -476,7 +477,7 @@ exports.socketio = (hookName: string, {io}: any) => {
       success: `Pad created ${padName}`,
      });
     } catch (err: any) {
-     logger.warn(`createPad failed for "${padName}": ${safeErr(err)}`);
+     logger.warn(`createPad failed for ${JSON.stringify(data)}: ${safeErr(err)}`);
      socket.emit('results:createPad', {
       error: String(err.message || err),
      });

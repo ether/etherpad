@@ -37,11 +37,12 @@ describe(__filename, function () {
   let savedUsers: any;
   let socket: any;
 
-  const createPad = (name: unknown) => new Promise<any>((resolve, reject) => {
+  const ask = (...payload: any[]) => new Promise<any>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('no reply')), 10000);
     socket.once('results:createPad', (reply: any) => { clearTimeout(timer); resolve(reply); });
-    socket.emit('createPad', {padName: name});
+    socket.emit('createPad', ...payload);
   });
+  const createPad = (name: string) => ask({padName: name});
 
   before(async function () {
     this.timeout(60000);
@@ -49,13 +50,13 @@ describe(__filename, function () {
     savedUsers = settings.users;
     settings.users =
         {...savedUsers, 'test-admin': {password: 'test-admin-password', is_admin: true}};
-    socket = await adminSocket();
-    // An authentication plugin can turn the request above into a guest's, and
+    // An authentication plugin can turn the admin's request into a guest's, and
     // then nothing on this socket is answered.
     try {
+      socket = await adminSocket();
       await createPad(padName);
-    } catch {
-      console.warn('admin socket unavailable, skipping the createPad tests');
+    } catch (err: any) {
+      console.warn(`admin socket unavailable, skipping the createPad tests: ${err.message}`);
       this.skip();
     }
   });
@@ -72,6 +73,12 @@ describe(__filename, function () {
 
   it('refuses a name that is taken', async function () {
     assert.deepEqual(await createPad(padName), {error: 'Pad already exists'});
+  });
+
+  it('answers a request without a name', async function () {
+    const reply = await ask();
+    assert.equal(reply.success, undefined);
+    assert.ok(reply.error);
   });
 
   for (const name of ['meeting: monday', 'x'.repeat(51), 'price $5', '..', '']) {
