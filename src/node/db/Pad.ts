@@ -963,22 +963,14 @@ class Pad {
     // kick everyone from this pad
     padMessageHandler.kickSessionsFromPad(padID);
 
-    // delete all relations - the original code used async.parallel but
-    // none of the operations except getting the group depended on callbacks
-    // so the database operations here are just started and then left to
-    // run to completion
-
-    // is it a group pad? -> delete the entry of this pad in the group
-    if (padID.indexOf('$') >= 0) {
-      // it is a group pad
-      const groupID = padID.substring(0, padID.indexOf('$'));
-      const group = await db.get(`group:${groupID}`);
-
-      // remove the pad entry
-      delete group.pads[padID];
-
-      // set the new value
-      p.push(db.set(`group:${groupID}`, group));
+    const separator = padID.indexOf('$');
+    if (separator >= 0) {
+      const groupID = padID.slice(0, separator);
+      // setSub creates missing records, so skip orphaned pads. Updating just this
+      // entry keeps concurrent removals from overwriting each other.
+      if (await groupManager.doesGroupExist(groupID)) {
+        p.push(db.setSub(`group:${groupID}`, ['pads', padID], undefined));
+      }
     }
 
     // remove the readonly entries
