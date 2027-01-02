@@ -113,8 +113,26 @@ if (window.location.hash.toLowerCase() === '#skinvariantsbuilder') {
   updateSkinVariantsClasses(getNewClasses());
 }
 
+const setFullWidthEditor = (enabled: boolean) => {
+  const domsToUpdate = [
+    $('html'),
+    $('iframe[name=ace_outer]').contents().find('html'),
+    $('iframe[name=ace_outer]').contents().find('iframe[name=ace_inner]').contents().find('html'),
+  ];
+  const $hist = $('#history-frame');
+  if ($hist.length) {
+    domsToUpdate.push($hist.contents().find('html'));
+    domsToUpdate.push($hist.contents().find('iframe[name=ace_outer]').contents().find('html'));
+    domsToUpdate.push(
+        $hist.contents().find('iframe[name=ace_outer]').contents()
+            .find('iframe[name=ace_inner]').contents().find('html'));
+  }
+  domsToUpdate.forEach((el) => { el.toggleClass('full-width-editor', !!enabled); });
+};
+
 exports.isDarkMode = isDarkMode;
 exports.setDarkModeInLocalStorage = setDarkModeInLocalStorage
 exports.isWhiteModeEnabledInLocalStorage = isWhiteModeEnabledInLocalStorage
 exports.isDarkModeEnabledInLocalStorage = isDarkModeEnabledInLocalStorage
 exports.updateSkinVariantsClasses = updateSkinVariantsClasses;
+exports.setFullWidthEditor = setFullWidthEditor;
