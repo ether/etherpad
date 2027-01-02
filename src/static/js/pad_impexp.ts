@@ -64,9 +64,101 @@ const padimpexp = (() => {
     $('#importmessagefail').fadeOut('fast');
   };
 
+  const insertFileAtCursor = (file: File) => {
+    const {padeditor} = require('./pad_editor');
+    if (!padeditor?.ace) {
+      importErrorMessage('uploadFailed');
+      return;
+    }
+
+    $('#importsubmitinput').attr({disabled: true}).val(html10n.get('pad.impexp.importing'));
+    window.setTimeout(() => $('#importfileinput').attr({disabled: true}), 0);
+    $('#importarrow').stop(true, true).hide();
+    $('#importstatusball').show();
+
+    const finish = () => {
+      $('#importsubmitinput').prop('disabled', false).val(html10n.get('pad.impexp.importbutton'));
+      window.setTimeout(() => $('#importfileinput').prop('disabled', false), 0);
+      $('#importstatusball').hide();
+    };
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      let content = evt.target?.result;
+      if (typeof content !== 'string') {
+        finish();
+        importErrorMessage('convertFailed');
+        return;
+      }
+
+      if (file.name.toLowerCase().endsWith('.etherpad')) {
+        try {
+          const parsed = JSON.parse(content);
+          if (parsed?.pad?.atext?.text) {
+            content = parsed.pad.atext.text;
+          }
+        } catch (_e) {
+          // Treat as raw text if not valid .etherpad JSON
+        }
+      }
+
+      padeditor.ace.callWithAce((ace) => {
+        const rep = ace.ace_getRep();
+        const hasSelection = rep.selStart && rep.selEnd &&
+          (rep.selStart[0] !== rep.selEnd[0] || rep.selStart[1] !== rep.selEnd[1]);
+
+        let startPos = rep.selStart ? [rep.selStart[0], rep.selStart[1]] : [0, 0];
+        let endPos = rep.selEnd ? [rep.selEnd[0], rep.selEnd[1]] : startPos;
+
+        if (hasSelection) {
+          const isForward = startPos[0] < endPos[0] ||
+            (startPos[0] === endPos[0] && startPos[1] <= endPos[1]);
+          if (!isForward) {
+            [startPos, endPos] = [endPos, startPos];
+          }
+        } else {
+          const lineText = rep.lines.atIndex(startPos[0])?.text || '';
+          if (startPos[1] > 0 && lineText.substring(0, startPos[1]).trim().length > 0) {
+            content = `\n${content}`;
+          }
+          if (startPos[1] < lineText.length && lineText.substring(startPos[1]).trim().length > 0 &&
+              !content.endsWith('\n')) {
+            content = `${content}\n`;
+          }
+        }
+
+        ace.ace_replaceRange(startPos, endPos, content);
+        ace.ace_focus();
+      }, 'importAtCursor', true);
+
+      $('#import_export').removeClass('popup-show');
+      const fileInput = document.getElementById('importfileinput') as HTMLInputElement | null;
+      if (fileInput) fileInput.value = '';
+      finish();
+      $('#importsubmitinput').prop('disabled', true);
+    };
+
+    reader.onerror = () => {
+      finish();
+      importErrorMessage('uploadFailed');
+    };
+
+    reader.readAsText(file, 'UTF-8');
+  };
+
   const fileInputSubmit = function (e) {
     e.preventDefault();
     $('#importmessagefail').fadeOut('fast');
+    if ($('#importinsertatcursor').is(':checked')) {
+      const fileInput = document.getElementById('importfileinput') as HTMLInputElement | null;
+      const file = fileInput?.files?.[0];
+      if (!file) {
+        importErrorMessage('uploadFailed');
+        return;
+      }
+      insertFileAtCursor(file);
+      return;
+    }
     if (!window.confirm(html10n.get('pad.impexp.confirmimport'))) return;
     $('#importsubmitinput').attr({disabled: true}).val(html10n.get('pad.impexp.importing'));
     window.setTimeout(() => $('#importfileinput').attr({disabled: true}), 0);
