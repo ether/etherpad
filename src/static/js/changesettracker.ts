@@ -82,7 +82,7 @@ const makeChangesetTracker = (scheduler, apool, aceCallbacksProvider) => {
         userChangeset = identity(atext.text.length);
         applyingNonUserChanges = true;
         try {
-          callbacks.setDocumentAttributedText(atext);
+          callbacks.setDocumentAttributedText(cloneAText(baseAText));
         } finally {
           applyingNonUserChanges = false;
         }
@@ -202,4 +202,4 @@ const makeChangesetTracker = (scheduler, apool, aceCallbacksProvider) => {
   };
 };
 
-exports.makeChangesetTracker = makeChangesetTracker;
+export {makeChangesetTracker};
