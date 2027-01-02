@@ -90,6 +90,23 @@ describe(__filename, function () {
       let settings = exportedForTestingOnly.parseSettings(path.join(__dirname, 'settings.json'), true);
       assert.deepEqual(settings!.ep_webrtc, {"enabled": true});
     })
+
+    it('keeps the settings next to an overridden one', async function () {
+      const parse = () => exportedForTestingOnly.parseSettings(
+          path.join(__dirname, '../../../../settings.json.docker'), true)!;
+      const want = parse();
+      assert.equal(want.users.admin.is_admin, true);
+      want.users.admin.password = 'from-env';
+      want.padOptions.showChat = false;
+      try {
+        process.env.EP__users__admin__password = 'from-env';
+        process.env.EP__padOptions__showChat = 'false';
+        assert.deepEqual(parse(), want);
+      } finally {
+        delete process.env.EP__users__admin__password;
+        delete process.env.EP__padOptions__showChat;
+      }
+    });
   })
 
   // Regression test for https://github.com/ether/etherpad/issues/7543.
@@ -318,6 +335,31 @@ describe(__filename, function () {
       assert.strictEqual(over!.updates.tier, 'off');
       assert.strictEqual(over!.privacy.updateCheck, false);
       assert.strictEqual(over!.privacy.pluginCatalog, false);
+    });
+  });
+
+  // Regression test for ether/etherpad#8574. Docker deployments must expose
+  // every setting available in the source-install template, while retaining
+  // their environment-variable overrides.
+  describe('Docker settings parity (issue #8574)', function () {
+    const dockerSettings = path.join(__dirname, '../../../../settings.json.docker');
+    const templateSettings = path.join(__dirname, '../../../../settings.json.template');
+
+    const paths = (value: any, prefix = '', result = new Set<string>()) => {
+      if (value == null || typeof value !== 'object' || Array.isArray(value)) return result;
+      for (const [key, child] of Object.entries(value)) {
+        const current = prefix ? `${prefix}.${key}` : key;
+        result.add(current);
+        paths(child, current, result);
+      }
+      return result;
+    };
+
+    it('includes every template setting', function () {
+      const template = exportedForTestingOnly.parseSettings(templateSettings, true);
+      const docker = exportedForTestingOnly.parseSettings(dockerSettings, true);
+      const missing = [...paths(template)].filter((key) => !paths(docker).has(key));
+      assert.deepEqual(missing, []);
     });
   });
 

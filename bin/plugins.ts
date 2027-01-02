@@ -1,9 +1,9 @@
 'use strict';
 
-import {linkInstaller, checkForMigration} from "ep_etherpad-lite/static/js/pluginfw/installer";
-import {persistInstalledPlugins, filterUpdatablePluginNames} from "./commonPlugins";
-import fs from "node:fs";
-const settings = require('ep_etherpad-lite/node/utils/Settings');
+import {
+  linkInstaller, checkForMigration, persistInstalledPlugins, readInstalledPlugins,
+} from "ep_etherpad-lite/static/js/pluginfw/installer";
+import {filterUpdatablePluginNames} from "./commonPlugins";
 
 if (process.argv.length === 2) {
   console.error('Expected at least one argument!');
@@ -67,8 +67,8 @@ const install = ()=> {
 
 const list = ()=>{
   const walk =  async () => {
-    const plugins = fs.readFileSync(settings.root+"/var/installed_plugins.json", "utf-8")
-    const pluginNames = JSON.parse(plugins).plugins.map((plugin: any) => plugin.name).join(", ")
+    const installed = await readInstalledPlugins();
+    const pluginNames = (installed?.plugins ?? []).map((plugin) => plugin.name).join(", ")
 
     console.log("Installed plugins are:", pluginNames)
   }
@@ -86,19 +86,12 @@ const list = ()=>{
 // arbitrary npm packages, and de-duplicates repeats.
 const update = ()=> {
   (async () => {
-    const path = settings.root+"/var/installed_plugins.json";
-    let entries: Array<{name?: unknown}>;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path, "utf-8"));
-      entries = Array.isArray(parsed?.plugins) ? parsed.plugins : [];
-    } catch (err: any) {
-      if (err.code === 'ENOENT') {
-        console.log("No installed_plugins.json found — nothing to update");
-        return;
-      }
-      throw err;
+    const installed = await readInstalledPlugins();
+    if (installed === null) {
+      console.log("No installed_plugins.json found — nothing to update");
+      return;
     }
-    const names = filterUpdatablePluginNames(entries);
+    const names = filterUpdatablePluginNames(installed.plugins);
     if (names.length === 0) {
       console.log("No plugins installed — nothing to update");
       return;

@@ -39,6 +39,11 @@ import {parse as parseJsonc, printParseErrorCode, ParseError} from 'jsonc-parser
 import log4js from 'log4js';
 import {createHash} from 'node:crypto';
 import randomString from './randomstring';
+import {
+  SECURITY_CONTACT_REJECTION_TEXT,
+  securityContactRejectionReason,
+} from './securityContacts';
+import {DEFAULT_DOCX_LIMITS} from './ImportDocxLimits';
 const suppressDisableMsg = ' -- To suppress these warning messages change ' +
     'suppressErrorsInPadText to true in your settings.json\n';
 import _ from 'underscore';
@@ -195,6 +200,7 @@ export type SettingsType = {
   enablePadWideSettings: boolean,
   enablePluginPadOptions: boolean,
   allowPadDeletionByAllUsers: boolean,
+  suppressPadDeletionTokenModal: boolean,
   privacyBanner: {
     enabled: boolean,
     title: string,
@@ -206,6 +212,7 @@ export type SettingsType = {
     updateCheck: boolean,
     pluginCatalog: boolean,
   },
+  pluginCatalogThirdParty: string,
   skinName: string | null,
   skinVariants: string,
   ip: string,
@@ -219,6 +226,9 @@ export type SettingsType = {
   socketTransportProtocols:  any[],
   socketIo: {
     maxHttpBufferSize: number,
+    allowedOrigins: string[] | string | null,
+    padAllowedOrigins: string[] | string | null,
+    crossOriginPadSockets: 'anonymous' | 'reject' | 'allow',
   },
   authenticationMethod: string,
   dbType: string,
@@ -321,6 +331,16 @@ export type SettingsType = {
     enabled: boolean,
     keepRevisions: number,
   },
+  padRetention: {
+    enabled: boolean,
+    dryRun: boolean,
+    deleteAfterDays: number,
+    warnBeforeDays: number,
+    expiredNoticeDays: number,
+    sweepIntervalHours: number,
+    excludeGroupPads: boolean,
+    excludePattern: string | null,
+  },
   gdprAuthorErasure: {
     enabled: boolean,
   },
@@ -334,16 +354,36 @@ export type SettingsType = {
     scrollWhenCaretIsInTheLastLineOfViewport: boolean,
   },
   exposeVersion: boolean,
+  adminFrameAncestors: string[] | string,
   customLocaleStrings: Record<string, string>,
   importExportRateLimiting: {
     windowMs?: number,
     max: number,
   },
+  tokenTransferRateLimiting: {
+    windowMs?: number,
+    max: number,
+  },
+  loginFailureRateLimiting: {
+    windowMs?: number,
+    maxPerIp?: number,
+    maxPerAccount?: number,
+  },
   commitRateLimiting: {
     duration: number,
     points: number,
+    burstDuration?: number,
+    burstPoints?: number,
   },
   importMaxFileSize: number,
+  importMaxUncompressedSize: number,
+  importMaxDocumentXmlSize: number,
+  importMaxDocxTextLength: number,
+  importMaxDocxXmlTags: number,
+  importMaxDocxImageSize: number,
+  importMaxDocxConversionTime: number,
+  importMaxDocxConversionMemory: number,
+  apiMaxBodySize: number,
   enableAdminUITests: boolean,
   lowerCasePadIds: boolean,
   randomVersionString: string,
@@ -365,6 +405,8 @@ export type SettingsType = {
     requireSignature: boolean,
     /** Override the OS keyring location (passed to git verify-tag via $GNUPGHOME). */
     trustedKeysPath: string | null,
+    /** Allowed-signers file for SSH-signed tags. Null = the file shipped in src/node/updater. */
+    allowedSignersPath: string | null,
     /**
      * Tier 4: nightly window during which the scheduler is allowed to fire.
      * Null = tier 4 disabled (canAutonomous is denied with reason
@@ -376,6 +418,20 @@ export type SettingsType = {
     enabled: boolean,
   },
   adminEmail: string | null,
+  /**
+   * Contacts for the RFC 9116 security.txt endpoint (/.well-known/security.txt
+   * and the legacy /security.txt). Null (the default) means no contact is
+   * configured and both paths answer 404. A value is either a single entry
+   * or an array of entries, and an entry may itself be a
+   * comma/semicolon-separated string of contacts (what the one-line admin
+   * settings field produces for several contacts);
+   * each entry is a plain email address ("admin@example.org",
+   * served as "mailto:admin@example.org") or a URI starting with "mailto:",
+   * "https://" or "tel:". Entries containing control characters or whitespace,
+   * and anything else (including http:// URLs), are skipped with a warning at
+   * settings load time. See src/node/utils/securityContacts.ts.
+   */
+  securityContact: string | string[] | null,
   /**
    * SMTP transport for outbound admin notifications (updater + future
    * features). Null `host` disables outbound mail — the Notifier still runs
@@ -391,6 +447,22 @@ export type SettingsType = {
   },
   getPublicSettings: () => Pick<SettingsType, "title" | "skinVariants"|"randomVersionString"|"skinName"|"toolbar"| "exposeVersion"| "gitVersion" | "enableDarkMode" | "enablePadWideSettings" | "enablePluginPadOptions" | "privacyBanner">,
 }
+
+/**
+ * Built-in default for `authenticationMethod`. reloadSettings() restores this
+ * before applying the configuration files, so removing an override from
+ * settings.json/credentials.json has the same effect after an in-process
+ * restart as it does after a fresh start.
+ */
+const DEFAULT_AUTHENTICATION_METHOD = 'sso';
+
+/**
+ * Built-in default for `securityContact`. reloadSettings() restores this
+ * before applying the configuration files, so removing the key from
+ * settings.json/credentials.json stops publishing security.txt after an
+ * in-process restart instead of leaving the old address public.
+ */
+const DEFAULT_SECURITY_CONTACT: string | string[] | null = null;
 
 const settings: SettingsType = {
   /* Root path of the installation */
@@ -460,6 +532,10 @@ const settings: SettingsType = {
   // state out can set this to false in settings.json.
   enablePluginPadOptions: true,
   allowPadDeletionByAllUsers: false,
+  // Hides the one-time "Save your pad deletion token" modal for creators
+  // without opening deletion to all users (issue #7996). The token is still
+  // issued and still works — it just stops interrupting every new creator.
+  suppressPadDeletionTokenModal: false,
   privacyBanner: {
     enabled: false,
     title: 'Privacy notice',
@@ -476,6 +552,18 @@ const settings: SettingsType = {
     // (installer.ts). Manual install via CLI still works.
     pluginCatalog: true,
   },
+  /*
+   * How the admin plugin catalog treats plugins that are not published by
+   * the Etherpad project (see src/static/js/pluginfw/pluginTrust.ts):
+   *  - 'label' (default): list them with a "Third-party" badge and ask for
+   *    confirmation before installing; placeholder packages (0.0.0-*
+   *    versions, no repository) only show up on an exact-name search.
+   *  - 'hide': list official plugins only (empty if npm is unreachable,
+   *    since provenance cannot then be checked).
+   *  - 'all': list everything, placeholders included.
+   * Installs from the command line are never affected.
+   */
+  pluginCatalogThirdParty: 'label',
   /*
  * Skin name.
  *
@@ -515,13 +603,38 @@ const settings: SettingsType = {
      * (malicious clients can exhaust memory).
      */
     maxHttpBufferSize: 1000000,
+    /**
+     * Extra browser origins (scheme://host[:port]) allowed to open the admin socket.io
+     * namespaces (/settings, /pluginfw/installer). The admin UI on Etherpad's own origin
+     * always works, behind any reverse proxy, without setting this. Only needed to let a
+     * page on a different origin use the admin namespaces.
+     */
+    allowedOrigins: [],
+    /**
+     * Extra browser origins allowed to open pad sockets (the default socket.io
+     * namespace) with the visitor's cookies. Etherpad's own pages, embedded
+     * pads (cross-site iframes included) and non-browser clients never need
+     * this. Origins in allowedOrigins are trusted here too.
+     */
+    padAllowedOrigins: [],
+    /**
+     * What to do with a pad socket opened by a page that is not Etherpad (a
+     * sibling subdomain, or any site when cookies are SameSite=None):
+     *   "anonymous" (default): connect, but ignore the browser's cookies, so
+     *       the page gets a fresh anonymous author instead of the visitor's
+     *       identity, group sessions or login.
+     *   "reject": refuse the connection.
+     *   "allow": trust the cookies regardless of origin (behaviour before
+     *       3.3.21; not recommended).
+     */
+    crossOriginPadSockets: 'anonymous',
   },
   /*
   The authentication method used by the server.
   The default value is sso
   If you want to use the old authentication system, change this to apikey
  */
-  authenticationMethod: 'sso',
+  authenticationMethod: DEFAULT_AUTHENTICATION_METHOD,
   /*
  * The Type of the database
  */
@@ -586,6 +699,7 @@ const settings: SettingsType = {
     diskSpaceMinMB: 500,
     requireSignature: false,
     trustedKeysPath: null,
+    allowedSignersPath: null,
     // Tier 4: night-window during which the scheduler may fire. Null disables tier 4 only.
     // Example: { start: "03:00", end: "05:00", tz: "local" } or tz: "utc".
     maintenanceWindow: null,
@@ -607,6 +721,12 @@ const settings: SettingsType = {
    * Null disables outbound mail from the updater.
    */
   adminEmail: null,
+  /**
+   * Security contacts served at /.well-known/security.txt (RFC 9116). Null
+   * disables the endpoint entirely — Etherpad never invents a contact. Set to
+   * an email address, a mailto:/https:// or tel: URI, or an array of those.
+   */
+  securityContact: DEFAULT_SECURITY_CONTACT,
   /**
    * SMTP transport for outbound admin notifications. Null `host` keeps the
    * legacy log-only behaviour. Set `host`+`from` (and optionally `auth`) to
@@ -798,6 +918,21 @@ const settings: SettingsType = {
     keepRevisions: 100,
   },
   /*
+   * Delete pads nobody has edited for `deleteAfterDays`. Off by default, and
+   * dry-run (log only) until `dryRun` is also set to false. See
+   * src/node/utils/PadRetention.ts and doc/privacy.md.
+   */
+  padRetention: {
+    enabled: false,
+    dryRun: true,
+    deleteAfterDays: 365,
+    warnBeforeDays: 7,
+    expiredNoticeDays: 7,
+    sweepIntervalHours: 1,
+    excludeGroupPads: true,
+    excludePattern: null,
+  },
+  /*
    * GDPR Art. 17 author erasure REST endpoint (anonymizeAuthor).
    * Disabled by default; operators must opt in.
    */
@@ -839,6 +974,13 @@ const settings: SettingsType = {
  */
   exposeVersion: false,
   /*
+   * Extra origins allowed to show the admin UI (/admin) in an iframe, as CSP
+   * frame-ancestors sources, e.g. ["https://portal.example.com"]. By default
+   * only Etherpad's own origin can frame the admin UI.
+   * Pads are not affected and can always be embedded.
+   */
+  adminFrameAncestors: [],
+  /*
  * Override any strings found in locale directories
  */
   customLocaleStrings: {},
@@ -858,18 +1000,50 @@ const settings: SettingsType = {
     max: 10,
   },
   /*
+ * Creating a session transfer code (POST /tokenTransfer) is rate limited per
+ * IP as well. The default is generous for normal use — a visitor transfers a
+ * session once or twice — and only bounds how fast records can be created.
+ *
+ * See https://github.com/nfriedly/express-rate-limit for more options
+ */
+  tokenTransferRateLimiting: {
+    // duration of the rate limit window (milliseconds)
+    windowMs: 300000,
+    // maximum number of requests per IP to allow during the rate limit window
+    max: 60,
+  },
+  /*
+ * Failed logins per window, per client IP and per username. See
+ * settings.json.template and doc/configuration.md.
+ */
+  loginFailureRateLimiting: {
+    // duration of the window (milliseconds)
+    windowMs: 900000,
+    // failed logins allowed per client IP per window (0 = no per-IP limit)
+    maxPerIp: 100,
+    // failed logins allowed per username per window, from any IP (0 = no per-account limit)
+    maxPerAccount: 50
+  },
+  /*
  * From Etherpad 1.9.0 onwards, commits from individual users are rate limited
  *
- * The default is to allow at most 10 changes per IP in a 1 second window.
- * After that the change is rejected.
+ * Limits apply per connection (browser tab), not per IP, so clients sharing an
+ * IP (NAT, a TCP proxy) do not share a budget. The default is a steady 10
+ * messages per second per connection, plus a burst allowance of 50 extra
+ * messages per 10 seconds for short spikes such as a WebRTC plugin negotiating
+ * with peers on join. A connection that exceeds both is disconnected.
  *
  * See https://github.com/animir/node-rate-limiter-flexible/wiki/Overall-example#websocket-single-connection-prevent-flooding for more options
  */
   commitRateLimiting: {
     // duration of the rate limit window (seconds)
     duration: 1,
-    // maximum number of changes per IP to allow during the rate limit window
+    // maximum number of messages per connection to allow during the rate limit window
     points: 10,
+    // duration of the burst window (seconds)
+    burstDuration: 10,
+    // extra messages per connection allowed in the burst window once points is used up
+    burstPoints: 50,
   },
   /*
  * From Etherpad 1.8.3 onwards, the maximum allowed size for a single imported
@@ -878,6 +1052,75 @@ const settings: SettingsType = {
  * File size is specified in bytes. Default is 50 MB.
  */
   importMaxFileSize: 50 * 1024 * 1024,
+  /*
+ * The maximum total size, in bytes, of the uncompressed contents of an
+ * imported .docx (images included). It matches the default of
+ * `importMaxFileSize`, so a .docx whose images alone reach the allowed upload
+ * size still imports. The whole King James Bible as a .docx holds about
+ * 8.3 MB of content, well under the default. Default is 50 MB.
+ */
+  importMaxUncompressedSize: DEFAULT_DOCX_LIMITS.importMaxUncompressedSize,
+  /*
+ * The maximum size, in bytes, of the uncompressed word/document.xml of an
+ * imported .docx, i.e. the document text itself, separately from the rest of
+ * the package (styles, images, ...). The whole King James Bible as a .docx
+ * holds about 7.4 MB of document.xml, so it imports with the default.
+ * Default is 9 MB.
+ */
+  importMaxDocumentXmlSize: DEFAULT_DOCX_LIMITS.importMaxDocumentXmlSize,
+  /*
+ * The maximum number of characters of text an imported .docx may produce,
+ * counted after conversion and before the pad content is built. The whole
+ * King James Bible as a .docx produces about 4.3 million characters, so it
+ * imports with the default. Length is specified in characters. Default is
+ * 5500000 characters.
+ */
+  importMaxDocxTextLength: DEFAULT_DOCX_LIMITS.importMaxDocxTextLength,
+  /*
+ * The maximum number of XML element start tags an imported .docx may hold
+ * across all of its parts (closing tags are not counted). The memory used by
+ * the conversion grows with the number of elements, not only with the size of
+ * the file. The whole King James Bible as a .docx holds about 246 thousand
+ * element start tags, so it imports with the default. Count is specified in
+ * elements (start tags). Default is 300000 elements.
+ *
+ * A server started with a much smaller heap than Node's default (~2 GB) needs
+ * lower values; on such a heap even a normal large document may not fit.
+ */
+  importMaxDocxXmlTags: DEFAULT_DOCX_LIMITS.importMaxDocxXmlTags,
+  /*
+ * The maximum number of bytes of images an imported .docx may read during one
+ * conversion. Every reference to an image reads it again, and the images reach
+ * the pad content as data URIs, which are parsed on the main thread together
+ * with the rest of the HTML, so this is bounded separately from the size of
+ * the package. A document holding some 30 MB of distinct images is refused
+ * with the default; raise it if such a document has to be accepted. Size is
+ * specified in bytes. Default is 10 MB.
+ */
+  importMaxDocxImageSize: DEFAULT_DOCX_LIMITS.importMaxDocxImageSize,
+  /*
+ * The wall-clock time limit of one native .docx conversion, in milliseconds.
+ * The conversion runs in a worker thread; when it has not finished in this
+ * much time the worker is stopped and the import is refused. The whole King
+ * James Bible as a .docx converts in well under 10 seconds. Default is 15000
+ * milliseconds.
+ */
+  importMaxDocxConversionTime: DEFAULT_DOCX_LIMITS.importMaxDocxConversionTime,
+  /*
+ * The heap limit, in megabytes, of the worker thread that converts an imported
+ * .docx. A document whose expansion does not fit is refused instead of taking
+ * memory from the rest of the server. The whole King James Bible as a .docx
+ * converts within 256 MB. Default is 512 MB.
+ */
+  importMaxDocxConversionMemory: DEFAULT_DOCX_LIMITS.importMaxDocxConversionMemory,
+  /*
+ * The maximum allowed size for a single form-encoded or multipart HTTP API
+ * request body. Endpoints of the HTTP API read form fields only and never
+ * accept an upload, so their request bodies are bounded.
+ *
+ * Size is specified in bytes. Default is 10 MB.
+ */
+  apiMaxBodySize: 10 * 1024 * 1024,
   /*
  * Disable Admin UI tests
  */
@@ -1174,12 +1417,48 @@ const lookupEnvironmentVariables = (obj: MapArrayType<any>) => {
 
     replaceEnvs(obj);
 
-    // Add plugin ENV variables
+    return applyEnvVariableOverrides(obj);
+};
 
-    /**
-     * If the key contains a double underscore, it's a plugin variable
-     * E.g.
-     */
+const isSettingsObject = (value: any) =>
+    value != null && typeof value === 'object' && !Array.isArray(value);
+
+// Keys that could reach Object.prototype are never valid settings keys.
+const UNSAFE_KEYS = ['__proto__', 'constructor', 'prototype'];
+
+/**
+ * Copies `overrides` onto `target`. Nested objects are merged, so an override
+ * only replaces its own value and not the settings next to it.
+ */
+const mergeOverrides = (
+    target: MapArrayType<any>, overrides: MapArrayType<any>): MapArrayType<any> => {
+    for (const [key, value] of Object.entries(overrides)) {
+        if (UNSAFE_KEYS.includes(key)) continue;
+        if (isSettingsObject(value) && Object.hasOwn(target, key) && isSettingsObject(target[key])) {
+            mergeOverrides(target[key], value);
+        } else {
+            target[key] = value;
+        }
+    }
+    return target;
+};
+
+/**
+ * Applies the `EP__<path>` environment variable overrides onto `obj`.
+ *
+ * A variable whose name contains a double underscore becomes a nested
+ * configuration object: `EP__ep_webrtc__enabled=true` sets
+ * `settings.ep_webrtc.enabled`, and `EP__soffice=/usr/bin/soffice` sets
+ * `settings.soffice`. This is how plugins receive their configuration from the
+ * environment, but the mechanism is not limited to `ep_*` blocks.
+ *
+ * It used to live inline in lookupEnvironmentVariables(), which meant the
+ * overrides were silently dropped whenever no settings file existed on disk:
+ * parseSettings() returns null before performing any substitution at all. That
+ * is the normal state of a bare checkout and of CI, so the loop now lives here
+ * and reloadSettings() calls it independently of the files.
+ */
+const applyEnvVariableOverrides = (obj: MapArrayType<any>): MapArrayType<any> => {
     let treeEntries = new Map<string, string | undefined>
     const root = new SettingsNode("EP")
 
@@ -1188,24 +1467,37 @@ const lookupEnvironmentVariables = (obj: MapArrayType<any>) => {
         treeEntries.set(env, envVal)
     }
     treeEntries.forEach((value, key) => {
-        let pathToKey = key.split("__")
-        let currentNode = root
-        let depth = 0
-        depth++
-        currentNode.addChild(pathToKey, value!)
+        root.addChild(key.split("__"), value!)
     })
 
-    //console.log(root.collectFromLeafsUpwards())
-    const rooting = root.collectFromLeafsUpwards()
-    obj = Object.assign(obj, rooting)
-    return obj;
+    return mergeOverrides(obj, root.collectFromLeafsUpwards());
 };
 
 
 
 export const reloadSettings = () => {
+    // storeSettings() only writes keys that are present in the files, so an
+    // override that was removed from both of them would otherwise survive an
+    // in-process restart while a fresh start would use the built-in default.
+    // Reset authenticationMethod first so the two agree.
+    settings.authenticationMethod = DEFAULT_AUTHENTICATION_METHOD;
+    // Same for securityContact: a removed contact must stop being served at
+    // /.well-known/security.txt right away, not only on the next full start.
+    settings.securityContact = DEFAULT_SECURITY_CONTACT;
+    // Same for users: storeSettings() merges objects into the current value, so an
+    // account removed from the files would otherwise survive the in-process
+    // restart (and keep logging in) until the next full start.
+    settings.users = {};
+
     const settingsParsed = parseSettings(settings?.settingsFilename, true);
     const credentials = parseSettings(settings.credentialsFilename, false);
+    if (settingsParsed == null) {
+        // No settings.json on disk (bare checkout, CI): parseSettings() returned
+        // null without performing any environment variable substitution, so apply
+        // the EP__* overrides here too. Inert unless such variables are set, and
+        // applied first so that a settings file always wins.
+        storeSettings(applyEnvVariableOverrides({}));
+    }
     storeSettings(settingsParsed);
     storeSettings(credentials);
 
@@ -1237,6 +1529,36 @@ export const reloadSettings = () => {
           `ipLogging="${settings.ipLogging}" is not one of ` +
           `${validIpLogging.join(', ')}; falling back to "anonymous".`);
       settings.ipLogging = 'anonymous';
+    }
+
+    // Validate `socketIo.crossOriginPadSockets`. A typo must not quietly pick
+    // a weaker policy than intended, so an unknown value falls back to the
+    // strictest one.
+    const validCrossOriginPadSockets = ['anonymous', 'reject', 'allow'];
+    if (settings.socketIo != null && settings.socketIo.crossOriginPadSockets != null &&
+        !validCrossOriginPadSockets.includes(settings.socketIo.crossOriginPadSockets as any)) {
+      logger.error(
+          `socketIo.crossOriginPadSockets="${settings.socketIo.crossOriginPadSockets}" is ` +
+          `not one of ${validCrossOriginPadSockets.join(', ')}; falling back to "reject".`);
+      settings.socketIo.crossOriginPadSockets = 'reject';
+    }
+
+    // Validate `securityContact`. Invalid entries are skipped by the
+    // security.txt route, so warn once here (at settings load) rather than on
+    // every request — otherwise a typo would be invisible to the operator.
+    // Each rejected value is named with the reason, so an operator who did set
+    // a contact can tell why security.txt still answers 404 (#8767).
+    const securityContact: unknown = settings.securityContact;
+    const securityContactEntries = securityContact == null ? []
+        : (Array.isArray(securityContact) ? securityContact : [securityContact]);
+    for (const entry of securityContactEntries) {
+      const reason = securityContactRejectionReason(entry);
+      // Empty means "not set" (e.g. SECURITY_CONTACT= in Docker): no warning.
+      if (reason == null || reason === 'empty') continue;
+      logger.warn(
+          `Ignoring invalid securityContact entry ${JSON.stringify(entry)}: ` +
+          `${SECURITY_CONTACT_REJECTION_TEXT[reason]}. Each entry must be an email address ` +
+          'or a mailto:, https:// or tel: URI; /.well-known/security.txt does not list it.');
     }
 
     // Validate `privacyBanner.dismissal`. The client treats every value other
@@ -1408,7 +1730,8 @@ export const reloadSettings = () => {
       const sso = (settings as any).sso;
       const ssoClients: Array<{client_id?: string, client_secret?: string}> =
         (sso && Array.isArray(sso.clients)) ? sso.clients : [];
-      const weakSecrets = new Set(['admin', 'user', 'secret', 'changeme', '']);
+      const weakSecrets = new Set(['admin', 'user', 'secret', 'changeme', 'client_credentials',
+        '<long random secret>', '']);
       const secretOffenders = ssoClients
         .filter((c) => c && typeof c.client_secret === 'string' && weakSecrets.has(c.client_secret))
         .map((c) => c.client_id || '(unnamed client)');
@@ -1484,6 +1807,7 @@ export const reloadSettings = () => {
 
 export const exportedForTestingOnly = {
     parseSettings,
+    mergeOverrides,
 };
 
 // initially load settings

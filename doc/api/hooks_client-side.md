@@ -231,7 +231,7 @@ When Enter is pressed on a line that has a registered attribute:
 * **Start of line (column 0):** the attribute moves down with the text content,
   and the now-empty line above is cleared.
 
-This is backwards compatible — on Etherpad versions that do not have this hook,
+This is backwards compatible: on Etherpad versions that do not have this hook,
 the registration is silently ignored.
 
 ## aceInitialized
@@ -350,6 +350,17 @@ This hook runs on the client side whenever the user sends a new chat message.
 Plugins can mutate the message object to change the message text or add metadata
 to control how the message will be rendered by the `chatNewMessage` hook.
 
+Only two properties of a client-sent message reach the server: `text` and
+`customMetadata`. Put rendering metadata in `message.customMetadata`; any other
+property a plugin adds (for example `authorId`, `time`, `displayName` or a field
+of its own) is not forwarded, because those are set by the server. A `customMetadata`
+value is kept only when it serializes to no more than 4,096 bytes of UTF-8 JSON;
+a larger value is dropped silently and the message is still sent without it.
+`text` must be a string, and text longer than 10,000 characters is stored truncated.
+
+These limits apply to what a client sends. Metadata that a server-side hook
+(for example `chatNewMessage`) adds to the message is not subject to them.
+
 Context properties:
 
 * `message`: The message object that will be sent to the Etherpad server.
@@ -361,7 +372,7 @@ Called from: `src/static/js/pad_userlist.ts`
 Called when the user clicks an entry in the user list. The default behavior is to
 open the chat panel and prefill the input with `@<name> `, where `<name>` is that
 user's display name (with whitespace replaced by underscores). Plugins can return
-a different prefill string from their callback — the first non-empty string
+a different prefill string from their callback; the first non-empty string
 returned wins.
 
 Typical use is by AI/bot plugins whose author display name (e.g. "AI Assistant")

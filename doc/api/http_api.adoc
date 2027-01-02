@@ -9,11 +9,29 @@ The API gives another web application control of the pads. The basic functions a
 
 The API is designed in a way, so you can reuse your existing user system with their permissions, and map it to Etherpad. Means: Your web application still has to do authentication, but you can tell Etherpad via the api, which visitors should get which permissions. This allows Etherpad to fit into any web application and extend it with real-time functionality. You can embed the pads via an iframe into your website.
 
-Take a look at https://github.com/ether/etherpad-lite/wiki/HTTP-API-client-libraries[HTTP API client libraries] to check if a library in your favorite programming language is available.
+Client libraries can be generated from the <<_openapi,OpenAPI definitions>> below.
 
 ==== OpenAPI
 
 OpenAPI (formerly swagger) definitions are exposed under `/api/openapi.json` (latest) and `/api/{version}/openapi.json`. You can use official tools like https://editor.swagger.io/[Swagger Editor] to view and explore them.
+
+==== Client libraries and integrations
+
+The API is plain HTTP, so any HTTP client works, and you can generate a client in most languages from the OpenAPI definitions. These libraries and integrations were still maintained when this list was last checked (December 2026). A library that authenticates with an API key, such as PyEtherpadLite, needs `authenticationMethod` set to `apikey` in `settings.json` (see <<_authentication,Authentication>>).
+
+Libraries:
+
+* Python: https://github.com/Alienmaster/PyEtherpadLite[PyEtherpadLite] (`pip install pyetherpadlite`).
+* Rust: https://crates.io/crates/opentalk-etherpad-client[opentalk-etherpad-client], written for OpenTalk; it covers the calls OpenTalk needs, not the whole API.
+* Node.js, real time: https://github.com/ether/etherpad-cli-client[etherpad-cli-client] does not use the HTTP API. It connects to a pad the way a browser does, to read changes as they happen or to add text, from Node.js code or the command line. It only works while `loadTest` is enabled, which turns off authentication for the whole instance, so use it on test instances only (see https://docs.etherpad.org/deployment.html#load-testing[Load testing]).
+
+Applications that embed Etherpad:
+
+* Nextcloud: https://github.com/ether/etherpad-integration-for-nextcloud[Etherpad integration for Nextcloud] and https://github.com/otetard/ownpad[Ownpad].
+* MediaWiki: https://www.mediawiki.org/wiki/Extension:EtherpadLite[Extension:EtherpadLite].
+* Moodle: https://github.com/moodlehu/moodle-mod_etherpadlite[mod_etherpadlite].
+
+If you maintain another library or integration, open a pull request that adds it here.
 
 === Examples
 
@@ -23,27 +41,27 @@ A portal (such as WordPress) wants to give a user access to a new pad. Let's ass
 
 Portal maps the internal userid to an etherpad author.
 
-> Request: `http://pad.domain/api/1/createAuthorIfNotExistsFor?apikey=secret&name=Michael&authorMapper=7`
+> Request: `http://pad.domain/api/1/createAuthorIfNotExistsFor?name=Michael&authorMapper=7`
 >
 > Response: `{code: 0, message:"ok", data: {authorID: "a.s8oes9dhwrvt0zif"}}`
 
 Portal maps the internal userid to an etherpad group:
 
-> Request: `http://pad.domain/api/1/createGroupIfNotExistsFor?apikey=secret&groupMapper=7`
+> Request: `http://pad.domain/api/1/createGroupIfNotExistsFor?groupMapper=7`
 >
 > Response: `{code: 0, message:"ok", data: {groupID: "g.s8oes9dhwrvt0zif"}}`
 
 Portal creates a pad in the userGroup
 
-> Request: `http://pad.domain/api/1/createGroupPad?apikey=secret&groupID=g.s8oes9dhwrvt0zif&padName=samplePad&text=This is the first sentence in the pad`
+> Request: `http://pad.domain/api/1/createGroupPad?groupID=g.s8oes9dhwrvt0zif&padName=samplePad&text=This is the first sentence in the pad`
 >
 > Response: `{code: 0, message:"ok", data: null}`
 
 Portal starts the session for the user on the group:
 
-> Request: `http://pad.domain/api/1/createSession?apikey=secret&groupID=g.s8oes9dhwrvt0zif&authorID=a.s8oes9dhwrvt0zif&validUntil=1312201246`
+> Request: `http://pad.domain/api/1/createSession?groupID=g.s8oes9dhwrvt0zif&authorID=a.s8oes9dhwrvt0zif&validUntil=1312201246`
 >
-> Response: `{"data":{"sessionID": "s.s8oes9dhwrvt0zif"}}`
+> Response: `{code: 0, message:"ok", data: {sessionID: "s.s8oes9dhwrvt0zif"}}`
 
 Portal places the cookie "sessionID" with the given value on the client and creates an iframe including the pad.
 
@@ -53,7 +71,7 @@ A portal (such as WordPress) wants to transform the contents of a pad that multi
 
 Portal retrieves the contents of the pad for entry into the db as a blog post:
 
-> Request: `http://pad.domain/api/1/getText?apikey=secret&padID=g.s8oes9dhwrvt0zif$123`
+> Request: `http://pad.domain/api/1/getText?padID=g.s8oes9dhwrvt0zif$123`
 >
 > Response: `{code: 0, message:"ok", data: {text:"Welcome Text"}}`
 
@@ -75,7 +93,7 @@ The API is accessible via HTTP. Starting from **1.8**, API endpoints can be invo
 
 The URL of the HTTP request is of the form: `/api/$APIVERSION/$FUNCTIONNAME`. $APIVERSION depends on the endpoint you want to use. Depending on the verb you use (GET or POST) **parameters** can be passed differently.
 
-When invoking via GET (mandatory until **1.7.5** included), parameters must be included in the query string (example: `/api/$APIVERSION/$FUNCTIONNAME?apikey=<APIKEY>&param1=value1`). Please note that starting with nodejs 8.14+ the total size of HTTP request headers has been capped to 8192 bytes. This limits the quantity of data that can be sent in an API request.
+When invoking via GET (mandatory until **1.7.5** included), parameters must be included in the query string (example: `/api/$APIVERSION/$FUNCTIONNAME?param1=value1`). Please note that starting with nodejs 8.14+ the total size of HTTP request headers has been capped to 8192 bytes. This limits the quantity of data that can be sent in an API request.
 
 Starting from Etherpad **1.8** it is also possible to invoke the HTTP API via POST. In this case, querystring parameters will still be accepted, but **any parameter with the same name sent via POST will take precedence**. If you need to send large chunks of text (for example, for `setText()`) it is advisable to invoke via POST.
 
@@ -83,21 +101,21 @@ Example with cURL using GET (toy example, no encoding):
 
 [source,bash]
 ----
-curl "http://pad.domain/api/1/setText?apikey=secret&padID=padname&text=this_text_will_NOT_be_encoded_by_curl_use_next_example"
+curl "http://pad.domain/api/1/setText?padID=padname&text=this_text_will_NOT_be_encoded_by_curl_use_next_example"
 ----
 
 Example with cURL using GET (better example, encodes text):
 
 [source,bash]
 ----
-curl "http://pad.domain/api/1/setText?apikey=secret&padID=padname" --get --data-urlencode "text=Text sent via GET with proper encoding. For big documents, please use POST"
+curl "http://pad.domain/api/1/setText?padID=padname" --get --data-urlencode "text=Text sent via GET with proper encoding. For big documents, please use POST"
 ----
 
 Example with cURL using POST:
 
 [source,bash]
 ----
-curl "http://pad.domain/api/1/setText?apikey=secret&padID=padname" --data-urlencode "text=Text sent via POST with proper encoding. For big texts (>8 KB), use this method"
+curl "http://pad.domain/api/1/setText?padID=padname" --data-urlencode "text=Text sent via POST with proper encoding. For big texts (>8 KB), use this method"
 ----
 
 ==== Response Format
@@ -135,7 +153,53 @@ image::https://i.imgur.com/d0nWp.png[API Overview]
 
 ==== Authentication
 
-Authentication works via a token that is sent with each request as a post parameter.  There is a single token per Etherpad deployment.  This token will be random string, generated by Etherpad at the first start. It will be saved in APIKEY.txt in the root folder of Etherpad. Only Etherpad and the requesting application knows this key. Token management will not be exposed through this API.
+Authentication works via an OAuth token that is sent with each request as an Authorization header, i.e. `Authorization: Bearer YOUR_TOKEN`. You can add new clients that can sign in via the API by adding new entries to the sso section in the settings.json.
+
+If `authenticationMethod` is set to `apikey` in `settings.json` (the default is `sso`), the API uses a single key instead: Etherpad reads it from `APIKEY.txt` in the Etherpad folder, and creates that file with a random key if it is missing. Send it with each request as an `apikey` parameter (query string or POST body) or `apikey` header.
+
+===== Example for browser login clients
+
+This example illustrates how to add a new client that can sign in via the API using the browser login method. This method is used for users trying to sign in to the API via the browser. You can log in with the users in the settings.json file. The redirect URI is the URL where the user is redirected after the login. This is normally your etherpad instance url.
+
+[source,json]
+----
+      {
+        "client_id": "admin_client",
+        "client_secret": "admin",
+        "grant_types": ["authorization_code"],
+        "response_types": ["code"],
+        "redirect_uris": ["http://my-etherpad-instance.com"],
+      }
+----
+
+===== Example for services
+
+This example illustrates how to add a new client that can sign in via the API using the client credentials method. This method is used for services trying to sign in to the API where there is no browser.
+E.g. a service that creates a pad for a user or a service that inserts a text into a pad. A token issued to such a client has full access to the HTTP API, so the client secret must be long and random (for example the output of `openssl rand -hex 32`); never use the placeholder below as it is.
+
+[source,json]
+----
+{
+  "client_id": "client_credentials",
+  "redirect_uris": [],
+  "response_types": [],
+  "grant_types": ["client_credentials"],
+  "client_secret": "<long random secret>",
+  "extraParams": [
+    {
+      "name": "admin",
+      "value": "true"
+    }
+  ]
+}
+----
+
+Obtain a Bearer token:
+
+[source,bash]
+----
+curl --request POST --url 'https://your.server.tld/oidc/token' --header 'content-type: application/x-www-form-urlencoded' --data grant_type=client_credentials --data client_id=client_credentials --data-urlencode 'client_secret=<long random secret>'
+----
 
 ==== Node Interoperability
 
@@ -249,12 +313,14 @@ _Example returns:_
 -> can't be deleted cause this would involve scanning all the pads where this author was
 
 ==== Session
-Sessions can be created between a group and an author. This allows an author to access more than one group. The sessionID will be set as a cookie to the client and is valid until a certain date. The session cookie can also contain multiple comma-separated sessionIDs, allowing a user to edit pads in different groups at the same time. Only users with a valid session for this group, can access group pads. You can create a session after you authenticated the user at your web application, to give them access to the pads. You should save the sessionID of this session and delete it after the user logged out.
+Sessions can be created between a group and an author. This allows an author to access more than one group. The sessionID will be set as a cookie to the client and is valid until a certain date. The session cookie can also contain multiple comma-separated sessionIDs, allowing a user to edit pads in different groups at the same time. Only users with a valid session for this group, can access group pads. At most 100 session IDs per connection are considered. You can create a session after you authenticated the user at your web application, to give them access to the pads. You should save the sessionID of this session and delete it after the user logged out.
 
 ===== createSession(groupID, authorID, validUntil)
  * API >= 1
 
 creates a new session. validUntil is an unix timestamp in seconds
+
+When validUntil passes, open pad connections that rely on the session are disconnected by the server's periodic re-check, normally within a minute (longer on a server with many open connections).
 
 _Example returns:_
 
@@ -267,6 +333,8 @@ _Example returns:_
  * API >= 1
 
 deletes a session
+
+Open pad connections that relied on this session are re-checked and disconnected straight away on the server that handles the call.
 
 _Example returns:_
 
@@ -419,6 +487,7 @@ returns an object of diffs from 2 points in a pad
 _Example returns:_
 
   * `{"code":0,"message":"ok","data":{"html":"<style>\n.authora_HKIv23mEbachFYfH {background-color: #a979d9}\n.authora_n4gEeMLsv1GivNeh {background-color: #a9b5d9}\n.removed {text-decoration: line-through; -ms-filter:'progid:DXImageTransform.Microsoft.Alpha(Opacity=80)'; filter: alpha(opacity=80); opacity: 0.8; }\n</style>Welcome to Etherpad!<br><br>This pad text is synchronized as you type, so that everyone viewing this page sees the same text. This allows you to collaborate seamlessly on documents!<br><br>Get involved with Etherpad at <a href=\"http&#x3a;&#x2F;&#x2F;etherpad&#x2e;org\">http:&#x2F;&#x2F;etherpad.org</a><br><span class=\"authora_HKIv23mEbachFYfH\">aw</span><br><br>","authors":["a.HKIv23mEbachFYfH",""]}}`
+  * `{code: 1, message:"Invalid revision range. startRev: 2 endRev: 1", data: null}`
   * `{"code":4,"message":"no or wrong API Key","data":null}`
 
 ===== restoreRevision(padId, rev, [authorId])
@@ -565,6 +634,7 @@ _Example returns:_
 
   * `{code: 0, message:"ok", data: null}`
   * `{code: 1, message:"padID does not exist", data: null}`
+  * `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 ==== copyPadWithoutHistory(sourceID, destinationID, [force=false], [authorId])
 * API >= 1.2.15
@@ -577,6 +647,7 @@ _Example returns:_
 
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 ==== movePad(sourceID, destinationID[, force=false])
  * API >= 1.2.8
@@ -587,6 +658,7 @@ _Example returns:_
 
   * `{code: 0, message:"ok", data: null}`
   * `{code: 1, message:"padID does not exist", data: null}`
+  * `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 ==== compactPad(padID, [keepRevisions])
  * API >= 1.3.1
@@ -631,6 +703,8 @@ _Example returns:_
  * API >= 1
 
 sets a boolean for the public status of a group pad
+
+Setting it to false disconnects open connections to the pad that have no valid session for its group.
 
 _Example returns:_
 

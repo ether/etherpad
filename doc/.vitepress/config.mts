@@ -15,7 +15,9 @@ export default defineConfig({
     // https://vitepress.dev/reference/default-theme-config
     nav: [
       { text: 'Home', link: '/' },
-      { text: 'Getting started', link: '/docker.md' }
+      { text: 'Getting started', link: '/install' },
+      { text: 'Plugins', link: '/plugins' },
+      { text: 'Security', link: '/security' }
     ],
     logo:'/favicon.ico',
 
@@ -25,13 +27,14 @@ export default defineConfig({
             link: '/',
             text: 'About',
             items: [
+                { text: 'Install', link: '/install' },
                 { text: 'Docker', link: '/docker.md' },
                 { text: 'Configuration', link: '/configuration.md' },
                 { text: 'Deployment', link: '/deployment.md' },
                 { text: 'Database', link: '/database.md' },
                 { text: 'Localization', link: '/localization.md' },
                 { text: 'Cookies', link: '/cookies.md' },
-                { text: 'Plugins', link: '/plugins.md' },
+                { text: 'Plugin development', link: '/plugin-development.md' },
                 { text: 'Stats', link: '/stats.md' },
                 {text: 'Skins', link: '/skins.md' },
                 { text: 'Accessibility', link: '/accessibility.md' },
@@ -39,6 +42,7 @@ export default defineConfig({
               {text: 'CLI', link: '/cli.md'},
                 { text: 'Development', link: '/development.md' },
                 { text: 'FAQ', link: '/faq.md' },
+                { text: 'Security', link: '/security' },
                 ]
           },
           {
@@ -54,6 +58,14 @@ export default defineConfig({
               {text: 'Plugins', link: '/api/pluginfw.md' },
               {text: 'Toolbar', link: '/api/toolbar.md' },
               {text: 'HTTP API', link: '/api/http_api.md' },
+            ]
+          },
+          {
+            text: 'Project',
+            items: [
+              { text: 'Why Etherpad?', link: '/why-etherpad' },
+              { text: 'About', link: '/about' },
+              { text: 'Plugin catalogue', link: '/plugins' },
             ]
           },
           {

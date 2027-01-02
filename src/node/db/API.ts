@@ -97,7 +97,23 @@ exports.padUsersCount = padMessageHandler.padUsersCount;
  ******************** */
 
 exports.createSession = sessionManager.createSession;
-exports.deleteSession = sessionManager.deleteSession;
+// Deleting a session withdraws access to the group's pads right away, so that sockets already in
+// those pads do not keep receiving updates until the next sweep.
+exports.deleteSession = async (sessionID:string) => {
+  const sessionInfo = await sessionManager.getSessionInfo(sessionID);
+  await sessionManager.deleteSession(sessionID);
+  const groupPrefix = `${sessionInfo.groupID}$`;
+  // Only re-check sockets whose cookie actually contains the deleted session ID, split the same way
+  // SessionManager.findAuthorID splits it.
+  await padMessageHandler.recheckPadAccess((padId:string, auth:{sessionID:string|null}) => {
+    if (!padId.startsWith(groupPrefix)) return false;
+    // Split and limited the same way SessionManager.findAuthorID considers the cookie.
+    const sessionIDs = [...new Set((auth.sessionID ?? '').replace(/^"|"$/g, '').split(','))]
+        .filter((id) => id !== '')
+        .slice(0, sessionManager.maxSessionIDsPerConnection);
+    return sessionIDs.includes(sessionID);
+  });
+};
 exports.getSessionInfo = sessionManager.getSessionInfo;
 exports.listSessionsOfGroup = sessionManager.listSessionsOfGroup;
 exports.listSessionsOfAuthor = sessionManager.listSessionsOfAuthor;
@@ -353,15 +369,27 @@ Example returns:
  @param {Number} start the start point of the chat-history
  @param {Number} end the end point of the chat-history
 */
-exports.getChatHistory = async (padID: string, start:number, end:number) => {
-  if (start && end) {
-    if (start < 0) {
+exports.getChatHistory = async (padID: string, start?: number|string, end?: number|string) => {
+  // Query parameters are strings, so convert them before comparing or adding.
+  const isGiven = (value?: number|string) => value != null && value !== '';
+  const hasRange = isGiven(start) && isGiven(end);
+  let first = Number(start);
+  let last = Number(end);
+
+  if (hasRange) {
+    if (!isInt(start)) {
+      throw new CustomError('start is not a number', 'apierror');
+    }
+    if (!isInt(end)) {
+      throw new CustomError('end is not a number', 'apierror');
+    }
+    if (first < 0) {
       throw new CustomError('start is below zero', 'apierror');
     }
-    if (end < 0) {
+    if (last < 0) {
       throw new CustomError('end is below zero', 'apierror');
     }
-    if (start > end) {
+    if (first > last) {
       throw new CustomError('start is higher than end', 'apierror');
     }
   }
@@ -372,20 +400,24 @@ exports.getChatHistory = async (padID: string, start:number, end:number) => {
   const chatHead = pad.chatHead;
 
   // fall back to getting the whole chat-history if a parameter is missing
-  if (!start || !end) {
-    start = 0;
-    end = pad.chatHead;
+  if (!hasRange) {
+    // A pad with no chat messages has chatHead -1. Its whole history is
+    // empty, so return that instead of rejecting start 0 as too high.
+    // An explicit range still goes through the bounds checks below.
+    if (chatHead < 0) return {messages: []};
+    first = 0;
+    last = chatHead;
   }
 
-  if (start > chatHead) {
+  if (first > chatHead) {
     throw new CustomError('start is higher than the current chatHead', 'apierror');
   }
-  if (end > chatHead) {
+  if (last > chatHead) {
     throw new CustomError('end is higher than the current chatHead', 'apierror');
   }
 
   // the whole message-log and return it to the client
-  const messages = await pad.getChatMessages(start, end);
+  const messages = await pad.getChatMessages(first, last);
 
   return {messages};
 };
@@ -614,12 +646,12 @@ exports.restoreRevision = async (padID: string, rev: number, authorId = '') => {
   const atext = await pad.getInternalRevisionAText(rev);
 
   const oldText = pad.text();
-  atext.text += '\n';
 
   const eachAttribRun = (attribs: string, func:Function) => {
     let textIndex = 0;
     const newTextStart = 0;
-    const newTextEnd = atext.text.length;
+    // The pad keeps its final newline, so don't insert another one.
+    const newTextEnd = atext.text.length - 1;
     for (const op of deserializeOps(attribs)) {
       const nextIndex = textIndex + op.chars;
       if (!(nextIndex <= newTextStart || textIndex >= newTextEnd)) {
@@ -656,13 +688,30 @@ exports.restoreRevision = async (padID: string, rev: number, authorId = '') => {
     builder.insert(atext.text.substring(start, end), map.toString());
   });
 
-  const lastNewlinePos = oldText.lastIndexOf('\n');
-  if (lastNewlinePos < 0) {
-    builder.remove(oldText.length - 1, 0);
-  } else {
-    builder.remove(lastNewlinePos, oldText.match(/\n/g).length - 1);
-    builder.remove(oldText.length - lastNewlinePos - 1, 0);
+  // Remove the old text except its final newline. An op with newlines has to end with one, so the
+  // last line needs its own op.
+  const removed = oldText.slice(0, -1);
+  const lastLineStart = removed.lastIndexOf('\n') + 1;
+  if (lastLineStart > 0) builder.remove(lastLineStart, removed.match(/\n/g).length);
+  builder.remove(removed.length - lastLineStart, 0);
+
+  // Restore the attributes on the retained final newline to match the target revision.
+  const lastCharAttribs = (attribs: string): string => {
+    let last = '';
+    for (const op of deserializeOps(attribs)) last = op.attribs;
+    return last;
+  };
+  const oldFinalAttribs = AttributeMap.fromString(lastCharAttribs(pad.atext.attribs), pad.pool);
+  const newFinalAttribs = AttributeMap.fromString(lastCharAttribs(atext.attribs), pad.pool);
+  const finalDiff = new AttributeMap(pad.pool);
+  for (const [key, value] of oldFinalAttribs) {
+    if (newFinalAttribs.get(key) !== value) finalDiff.set(key, newFinalAttribs.get(key) || '');
   }
+  for (const [key, value] of newFinalAttribs) {
+    if (oldFinalAttribs.get(key) !== value) finalDiff.set(key, value);
+  }
+  const finalDiffStr = finalDiff.toString();
+  if (finalDiffStr) builder.keep(1, 1, finalDiffStr);
 
   const changeset = builder.toString();
 
@@ -835,6 +884,11 @@ exports.setPublicStatus = async (padID: string, publicStatus: boolean|string) =>
   }
 
   await pad.setPublicStatus(publicStatus);
+
+  // A public group pad turned private must stop reaching sockets that are already in it.
+  if (!publicStatus) {
+    await padMessageHandler.recheckPadAccess((otherPadId:string) => otherPadId === padID);
+  }
 };
 
 /**
@@ -975,7 +1029,7 @@ exports.createDiffHTML = async (padID: string, startRev: number, endRev: number)
   try {
     padDiff = new PadDiff(pad, startRev, endRev);
   } catch (e:any) {
-    throw {stop: e.message};
+    throw new CustomError(e.message, 'apierror');
   }
 
   const html = await padDiff.getHtml();

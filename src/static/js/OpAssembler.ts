@@ -10,12 +10,14 @@ export class OpAssembler {
     this.serialized = ''
 
   }
-  append = (op: Op) => {
+  append(op: Op) {
     assert(op instanceof Op, 'argument must be an instance of Op');
     this.serialized += op.toString();
   }
-  toString = () => this.serialized
-  clear = () => {
+  toString() {
+    return this.serialized;
+  }
+  clear() {
     this.serialized = '';
   }
 }

@@ -125,7 +125,8 @@ input {
 .history-banner {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   padding: 10px 16px;
   background: #fff8e1;
   border-bottom: 1px solid #f0d27a;
@@ -135,8 +136,23 @@ input {
 }
 .history-banner[hidden] { display: none; }
 .history-banner-label   { font-weight: 600; }
+.history-banner-label,
 .history-banner-rev,
-.history-banner-date    { opacity: 0.85; }
+.history-banner-date    { opacity: 0.85; white-space: nowrap; }
+.history-banner-authors {
+  opacity: 0.85;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Narrow screens: the banner's other segments fill the first row; give the
+ * authors their own full-width row so they are not squeezed to a sliver. */
+@media (max-width: 600px) {
+  .history-banner-authors {
+    flex: 1 1 100%;
+  }
+}
 .history-banner #history-banner-return { margin-left: auto; }
 
 /* The history iframe takes the place of the live ACE editor by occupying the
@@ -294,6 +310,24 @@ body.history-mode #history-controls { display: flex; }
   color: inherit;
 }
 .history-follow-toggle:hover { background: rgba(0,0,0,0.06); }
+/* colibris's generic `[type="checkbox"] + label` rule (components/form.css)
+ * also matches this label, since it immediately follows the hidden
+ * #history-options-followContents checkbox. That rule adds padding-left:
+ * 2.5rem and draws its own switch in ::before/::after, which pushes the eye
+ * icon out of its 30px box — covering it, and the speed control next to it
+ * (issue #8382). Reset those colibris styles for this toggle specifically. */
+#history-options-followContents + .history-follow-toggle {
+  /* colibris sets display: inline-block, which drops the flex centring
+   * above and leaves the eye sitting high. */
+  display: inline-flex;
+  padding-left: 0;
+  height: 30px;
+  line-height: normal;
+}
+#history-options-followContents + .history-follow-toggle::before,
+#history-options-followContents + .history-follow-toggle::after {
+  content: none;
+}
 .history-follow-eye-slash { display: none; }
 #history-options-followContents:not(:checked) + .history-follow-toggle .history-follow-eye-slash {
   display: inline;
@@ -345,4 +379,19 @@ body.history-mode .history-authors-row {
   font-style: italic;
   opacity: 0.85;
   padding: 6px 8px;
+}
+/* The live user list hides #otheruserstable when you are the only person
+   connected; in history mode it carries the authors row, so keep it shown. */
+body.history-mode #otheruserstable { display: table !important; }
+/* Author names and unnamed-author swatches copied from the timeslider. */
+body.history-mode .history-authors-row .author {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+}
+body.history-mode .history-authors-row .author-anonymous {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  vertical-align: middle;
 }

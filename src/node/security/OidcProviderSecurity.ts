@@ -44,7 +44,11 @@ export const resolveOidcCookieKeys = (
   const {cookieKeys, rotatedSecrets, sessionKey} = opts;
 
   if (Array.isArray(cookieKeys)) {
-    const usable = cookieKeys.filter((k): k is string => typeof k === 'string' && k.length > 0);
+    const usable = cookieKeys
+      .filter((k): k is string | number | boolean =>
+        (typeof k === 'string' && k.length > 0) || typeof k === 'number' || typeof k === 'boolean')
+      .map(String)
+      .filter((k) => k.length > 0);
     if (usable.length > 0) return usable;
   }
 
@@ -152,6 +156,24 @@ export const verifyInteractiveLogin = (
   if (!storedOk || String(stored) === '') return null;
   if (!constantTimeEquals(passwordStr, String(stored))) return null;
   return {...(user as Record<string, unknown>), username: loginStr};
+};
+
+/**
+ * Returns the request body when an earlier middleware has already read it off
+ * the stream (Etherpad registers express.json() globally in apicalls.ts), or
+ * `null` when the stream is still unread and needs parsing.
+ *
+ * The interaction endpoint must not hand a consumed stream to formidable: it
+ * never sees an `end` event and the request hangs.
+ */
+export const alreadyParsedBody = (
+  req: {body?: unknown, readableEnded?: boolean},
+): Record<string, unknown> | null => {
+  if (req.body != null && typeof req.body === 'object') {
+    return req.body as Record<string, unknown>;
+  }
+  if (req.readableEnded) return {};
+  return null;
 };
 
 /**

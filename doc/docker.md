@@ -34,7 +34,7 @@ Edit `<BASEDIR>/settings.json.docker` at your will. When rebuilding the image, t
 This trips people up often enough that it's worth calling out explicitly (see [#7819](https://github.com/ether/etherpad/issues/7819)):
 
 * `settings.json` inside the container is a **template** containing `${VAR:default}` placeholders.
-* Environment variable substitution happens at **load time, in memory only** — env vars never overwrite `settings.json` on disk.
+* Environment variable substitution happens at **load time, in memory only**; env vars never overwrite `settings.json` on disk.
 * `docker exec <container> cat /opt/etherpad-lite/settings.json` will therefore always show the *templated* file (e.g. `"port": "${PORT:9001}"`), regardless of what `PORT` is set to in your environment. The resolved value is what Etherpad uses at runtime; the file is unchanged.
 * The admin /settings page also reads this file directly, so the raw view shows placeholders too. The page now surfaces a banner and an "Effective" tab that displays the in-memory resolved values when placeholders are present.
 
@@ -58,7 +58,7 @@ volumes:
   - ./settings.json:/opt/etherpad-lite/settings.json
 ```
 
-(Bootstrap by copying `settings.json.docker` to `./settings.json` on the host before the first `up`.) The default compose example below ships this line commented out — uncomment it if you need persistent on-disk edits.
+(Bootstrap by copying `settings.json.docker` to `./settings.json` on the host before the first `up`.) The default compose example below ships this line commented out. Uncomment it if you need persistent on-disk edits.
 
 ### Rebuilding including some plugins
 If you want to install some plugins in your container, it is sufficient to list them in the ETHERPAD_PLUGINS build variable.
@@ -68,13 +68,14 @@ Some plugins will need personalized settings. Just refer to the previous section
 
 ### Office-format import/export
 
-DOCX export, PDF export, and DOCX import work out of the box — Etherpad
+DOCX export, PDF export, and DOCX import work out of the box: Etherpad
 ships pure-JS in-process converters and needs no extra dependencies for
 those three formats.
 
-DOC/ODT/RTF export and PDF import still require LibreOffice. To enable
-them, install LibreOffice via the `INSTALL_SOFFICE` build variable (any
-value), and either set the `soffice` property in
+DOC/ODT export and DOC/ODT/RTF/PDF import still require LibreOffice
+(RTF is import-only: Etherpad does not export RTF). To enable them,
+install LibreOffice via the `INSTALL_SOFFICE` build variable (any value),
+and either set the `soffice` property in
 `<BASEDIR>/settings.json.docker` to `/usr/bin/soffice` or set the
 `SOFFICE` environment variable to `/usr/bin/soffice`.
 
@@ -99,6 +100,64 @@ docker run --detach --publish <DESIRED_PORT>:9001 <YOUR_USERNAME>/etherpad
 
 And point your browser to `http://<YOUR_IP>:<DESIRED_PORT>`
 
+### Read-only root filesystem (core-only deployment)
+
+The image can run as UID 5001 with a read-only root filesystem. Etherpad still
+needs writable runtime directories: `/tmp`, `/opt/etherpad-lite/var` (including
+the SQLite database and plugin migration state), and
+`/opt/etherpad-lite/src/plugin_packages`. If only `var/` is read-only (with the
+database stored elsewhere), the list of installed plugins is written to
+`src/plugin_packages/.installed_plugins.json` instead. In that case `var/js` must
+already exist on the volume, because Etherpad cannot create it at startup.
+
+The following core-only deployment keeps `var/` writable:
+
+```bash
+docker run --detach --name etherpad --read-only --user 5001:0 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,nodev,size=96m,mode=1777 \
+  --mount type=volume,source=etherpad-var,target=/opt/etherpad-lite/var \
+  --tmpfs /opt/etherpad-lite/src/plugin_packages:rw,nosuid,nodev,size=48m,uid=5001,gid=0 \
+  --env DB_TYPE=sqlite --env DB_FILENAME=var/etherpad.sq3 \
+  --env PRIVACY_PLUGIN_CATALOG=false --env PRIVACY_UPDATE_CHECK=false \
+  --env UPDATES_TIER=off \
+  --publish 127.0.0.1:9001:9001 etherpad/etherpad:3.3.7
+```
+
+This example disables online update/catalog checks and exposes the service only
+on the host loopback interface. Keep the `etherpad-var` volume to preserve data.
+Existing bind mounts must be writable by UID 5001; Docker initializes a new named
+volume from the image's directory ownership.
+
+This is not a guarantee for third-party plugins, legacy plugin migrations, or
+runtime plugin installation: those can require additional writable paths. The
+plugin directory above is temporary and intentionally empty; use a separate
+tested deployment plan if plugins are needed. Read-only settings also cannot be
+saved through the admin settings editor.
+
+For issue [#8084](https://github.com/ether/etherpad/issues/8084), the official
+3.3.3 image fails on first boot while `pnpm ls` opens its package-store SQLite
+index for writing. The same core-only layout boots and restarts with the official
+3.3.7 image. Do not make the entire root filesystem writable just to work around
+the older startup failure; first test an updated image against your own data and
+plugins. These two versions do not establish the first fixed release.
+
+To test an already-built image (requires Node.js and Docker, no dependency install):
+
+```bash
+ETHERPAD_TEST_IMAGE=etherpad/etherpad:3.3.7 node --test src/tests/container/readonly-root.mjs
+```
+
+The test creates an isolated core-only instance without external networking or
+published ports, verifies HTTP health and the home page, then restarts it using
+the same data volume and checks that migration state is retained. It removes only
+its own container and temporary volume. It does not test collaborative editing
+or third-party plugin behavior.
+It reports the shutdown exit code separately: the tested 3.3.7 image's cleanup
+watchdog exits with code 1 on both writable and read-only roots, even though HTTP
+and database shutdown complete. A passing restart test is not a clean-shutdown
+guarantee.
+
 ## Options available by default
 
 The `settings.json.docker` available by default allows to control almost every setting via environment variables.
@@ -113,14 +172,15 @@ The `settings.json.docker` available by default allows to control almost every s
 | `IP`               | IP which etherpad should bind at. Change to `::` for IPv6                                  | `0.0.0.0`                                                                                                                                                                                                                           |
 | `PORT`             | port which etherpad should bind at                                                         | `9001`                                                                                                                                                                                                                              |
 | `PUBLIC_URL`       | Canonical public origin of this instance, e.g. `https://pad.example.com` (no trailing slash, must include scheme). Used to build absolute URLs in link-preview meta tags. When `null`, falls back to the incoming request's protocol+Host. | `null`                                                                                                                                                                                                          |
-| `ENABLE_DARK_MODE` | Respect the end user's browser dark-mode preference. When enabled this overrides the admin-configured skin variants and skin name for that user.                                              | `true`                                                                                                                                                                                                          |
+| `ENABLE_DARK_MODE` | Respect the end user's browser dark-mode preference. When enabled this overrides the admin-configured skin variants and skin name for that user. With pad-wide settings on, the pad creator can also make dark mode the pad's default (and enforce it); when this is `false`, neither dark-mode toggle is shown.                                              | `true`                                                                                                                                                                                                          |
 | `ADMIN_PASSWORD`   | the password for the `admin` user (leave unspecified if you do not want to create it)      |                                                                                                                                                                                                                                     |
 | `USER_PASSWORD`    | the password for the first user `user` (leave unspecified if you do not want to create it) |                                                                                                                                                                                                                                     |
+| `SECURITY_CONTACT` | Contact published in `/.well-known/security.txt` (RFC 9116): an email address or a `mailto:`, `https://` or `tel:` URI. Invalid values are skipped; when unset the endpoint answers 404. See [Configuration](/configuration.md). | `null` |
 
 
 ### Updates & privacy (offline / air-gapped)
 
-Etherpad makes a small number of outbound calls (a periodic version check and the admin plugin catalogue). In an air-gapped or firewalled deployment these can be disabled entirely without editing `settings.json` inside the image — set the variables below. See [PRIVACY.md](https://github.com/ether/etherpad/blob/develop/PRIVACY.md) and [doc/admin/updates.md](admin/updates.md) for what each call sends.
+Etherpad makes a small number of outbound calls (a periodic version check and the admin plugin catalogue). In an air-gapped or firewalled deployment these can be disabled entirely without editing `settings.json` inside the image: set the variables below. See [PRIVACY.md](https://github.com/ether/etherpad/blob/develop/PRIVACY.md) and [doc/admin/updates.md](admin/updates.md) for what each call sends.
 
 | Variable                          | Description                                                                                                  | Default                          |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------- |
@@ -266,12 +326,22 @@ Optional privacy banner shown to users. See `settings.json.template` for full fi
 | `SHOW_SETTINGS_IN_ADMIN_PAGE`     | hide/show the settings.json in admin page                                                                                                                                                              | `true`                |
 | `AUTHENTICATION_METHOD`           | Authentication method used by the server. Use `sso` for the built-in OpenID Connect provider, or `apikey` for the legacy API-key authentication system.                                                | `sso`                 |
 | `ENABLE_METRICS`                  | Enable the Prometheus metrics endpoint used by monitoring plugins to collect metrics about Etherpad. Disable if you do not use any monitoring plugins.                                                  | `true`                |
-| `ENABLE_PAD_WIDE_SETTINGS`        | Enable creator-owned pad-wide settings and new-pad default seeding from My View. The pad creator gets a "Pad-wide Settings" section to set/enforce defaults; other users see only their own view options. Set to `false` for the legacy single-settings behavior. | `true`                |
+| `ENABLE_PAD_WIDE_SETTINGS`        | Enable creator-owned pad-wide settings and new-pad default seeding from My View. The pad creator gets a "Pad-wide Settings" section to set/enforce defaults; other users see only their own view options. Dark mode is one of the pad-wide settings when `ENABLE_DARK_MODE` is on: it is the default for viewers who have not picked a theme themselves, and with "Enforce settings for other users" it applies to everyone. When it is unticked, or was never set, each viewer's own preference decides as before. Set to `false` for the legacy single-settings behavior. | `true`                |
 | `GDPR_AUTHOR_ERASURE_ENABLED`     | Enable the GDPR Art. 17 author anonymize/erasure REST endpoint and admin UI. Enable only when an operator process exists to authorise erasure requests.                                                 | `false`               |
 | `TRUST_PROXY`                     | set to `true` if you are using a reverse proxy in front of Etherpad (for example: Traefik for SSL termination via Let's Encrypt). This will affect security and correctness of the logs if not done    | `false`               |
 | `IMPORT_MAX_FILE_SIZE`            | maximum allowed file size when importing a pad, in bytes.                                                                                                                                              | `52428800` (50 MB)    |
+| `IMPORT_MAX_UNCOMPRESSED_SIZE`    | maximum total size of the uncompressed contents of an imported .docx (images included), in bytes. Matches `IMPORT_MAX_FILE_SIZE`, so a .docx whose images reach the upload size still imports; the whole King James Bible as a .docx holds about 8.3 MB. | `52428800` (50 MB)    |
+| `IMPORT_MAX_DOCUMENT_XML_SIZE`   | maximum size of the uncompressed `word/document.xml` of an imported .docx, in bytes. The whole King James Bible as a .docx holds about 7.4 MB of document.xml.                                     | `9437184` (9 MB)      |
+| `IMPORT_MAX_DOCX_TEXT_LENGTH`     | maximum number of characters of text an imported .docx may produce, counted after conversion and before the pad content is built. The whole King James Bible as a .docx produces about 4.3 million characters. | `5500000`          |
+| `IMPORT_MAX_DOCX_XML_TAGS`         | maximum number of XML element start tags an imported .docx may hold across all of its parts (closing tags are not counted). Bounds the memory used by the conversion, which grows with the element count. The whole King James Bible as a .docx holds about 246 thousand. Lower it on servers with a small heap. | `300000`             |
+| `IMPORT_MAX_DOCX_IMAGE_SIZE`      | maximum number of bytes of images an imported .docx may read during one conversion. Every reference to an image reads it again and the images reach the pad content as data URIs, which are parsed on the main thread. A document holding some 30 MB of distinct images is refused with the default. | `10485760` (10 MB)    |
+| `IMPORT_MAX_DOCX_CONVERSION_TIME` | wall-clock time limit of one native .docx conversion, in milliseconds. The conversion runs in its own thread; when it has not finished in this much time that thread is stopped and the import is refused. The whole King James Bible as a .docx converts in well under 10 seconds. | `15000`              |
+| `IMPORT_MAX_DOCX_CONVERSION_MEMORY` | heap limit, in megabytes, of the thread that converts an imported .docx. A document whose expansion does not fit is refused instead of using memory that the rest of the server needs. The whole King James Bible as a .docx converts within 256 MB. | `512`                |
 | `IMPORT_EXPORT_MAX_REQ_PER_IP`    | maximum number of import/export calls per IP.                                                                                                                                                          | `10`                  |
 | `IMPORT_EXPORT_RATE_LIMIT_WINDOW` | the call rate for import/export requests will be estimated in this time window (in milliseconds)                                                                                                       | `90000`               |
+| `LOGIN_FAILURE_RATE_LIMIT_WINDOW` | window in which failed logins are counted (in milliseconds). See the login failure rate limiting section of the configuration docs. | `900000` (15 minutes)  |
+| `LOGIN_FAILURE_MAX_PER_IP`         | failed logins allowed per client IP per window. `0` turns the per-IP limit off.                                          | `100`                 |
+| `LOGIN_FAILURE_MAX_PER_ACCOUNT`    | failed logins allowed per username per window, from any IP. Anyone who knows a username can use this to keep that account from logging in; `0` turns the limit off. | `50`                   |
 | `COMMIT_RATE_LIMIT_DURATION`      | duration of the rate limit window for commits by individual users/IPs (in seconds)                                                                                                                     | `1`                   |
 | `COMMIT_RATE_LIMIT_POINTS`        | maximum number of changes per IP to allow during the rate limit window                                                                                                                                 | `10`                  |
 | `SUPPRESS_ERRORS_IN_PAD_TEXT`     | Should we suppress errors from being visible in the default Pad Text?                                                                                                                                  | `false`               |
@@ -279,7 +349,7 @@ Optional privacy banner shown to users. See `settings.json.template` for full fi
 | `EDIT_ONLY`                       | Users may edit pads but not create new ones. Pad creation is only via the API. This applies both to group pads and regular pads.                                                                       | `false`               |
 | `MINIFY`                          | If true, all css & js will be minified before sending to the client. This will improve the loading performance massively, but makes it difficult to debug the javascript/css                           | `true`                |
 | `MAX_AGE`                         | How long may clients use served javascript code (in seconds)? Not setting this may cause problems during deployment. Set to 0 to disable caching.                                                      | `21600` (6 hours)     |
-| `SOFFICE`                         | Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc, rtf). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc/rtf and pdf import remain unavailable. | `null`                |
+| `SOFFICE`                         | Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc; rtf is import-only). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc export and odt/doc/rtf/pdf import remain unavailable. | `null`                |
 | `ALLOW_UNKNOWN_FILE_ENDS`         | Allow import of file types other than the supported ones: txt, doc, docx, rtf, odt, html & htm                                                                                                         | `true`                |
 | `REQUIRE_AUTHENTICATION`          | This setting is used if you require authentication of all users. Note: "/admin" always requires authentication.                                                                                        | `false`               |
 | `REQUIRE_AUTHORIZATION`           | Require authorization by a module, or a user with is_admin set, see below.                                                                                                                             | `false`               |
@@ -290,6 +360,7 @@ Optional privacy banner shown to users. See `settings.json.template` for full fi
 | `FOCUS_LINE_DURATION`             | Time (in milliseconds) used to animate the scroll transition. Set to 0 to disable animation                                                                                                            | `0`                   |
 | `FOCUS_LINE_CARET_SCROLL`         | Flag to control if it should scroll when user places the caret in the last line of the viewport                                                                                                        | `false`               |
 | `SOCKETIO_MAX_HTTP_BUFFER_SIZE`   | The maximum size (in bytes) of a single message accepted via Socket.IO. If a client sends a larger message, its connection gets closed to prevent DoS (memory exhaustion) attacks. Larger values allow bigger pastes.                     | `1000000` (1 MB)      |
+| `SOCKETIO_ALLOWED_ORIGINS`        | Comma-separated extra origins (`scheme://host[:port]`) allowed to open the admin socket.io namespaces. The admin UI on Etherpad's own origin always works, also behind a proxy that rewrites Host; set this only to let a page on a different origin use the admin namespaces. | `""` (none)           |
 | `LOAD_TEST`                       | Allow Load Testing tools to hit the Etherpad Instance. WARNING: this will disable security on the instance.                                                                                            | `false`               |
 | `DUMP_ON_UNCLEAN_EXIT`            | Enable dumping objects preventing a clean exit of Node.js. WARNING: this has a significant performance impact.                                                                                         | `false`               |
 | `EXPOSE_VERSION`                  | Expose Etherpad version in the web interface and in the Server http header. Do not enable on production machines.                                                                                      | `false`               |

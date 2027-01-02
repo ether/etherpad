@@ -388,7 +388,15 @@ Things in context:
 2. io - the socketio object
 3. server - the http server object
 
-I have no idea what this is useful for, someone else will have to add this description.
+Plugins can use `io` to add their own namespaces or to send messages to the sockets of a pad.
+
+The sockets of a pad are in a room of the default namespace named
+`padMessageHandler.padRoom(padId)` (`pad:<padId>`), not in a room named after the bare pad id.
+To send to every socket of a pad, use
+`io.sockets.in(padMessageHandler.padRoom(padId)).emit(...)`; to list them, use
+`padMessageHandler.getPadSockets(padId)`, where `padMessageHandler` is
+`require('ep_etherpad-lite/node/handler/PadMessageHandler')`. To support older Etherpad
+versions as well, fall back to the bare pad id when `padRoom` is missing.
 
 ## `preAuthorize`
 
@@ -707,7 +715,7 @@ Context properties:
     * `padId`: The real (not read-only) ID of the pad.
     * `readOnly`: Whether the client has read-only access (true) or read/write
       access (false).
-* `socket`: The socket.io Socket object.
+* `socket`: The socket.io Socket object. If the pad socket was opened by a page on another origin and `socketIo.crossOriginPadSockets` is `"anonymous"`, `socket.request` carries no `Cookie` header and an empty `session` (no `user`), so a plugin cannot act on the visitor's cookies or login for it.
 * `client`: (**Deprecated**; use `socket` instead.) Synonym of `socket`.
 
 Example:
@@ -751,7 +759,7 @@ Context properties:
     * `padId`: The real (not read-only) ID of the pad.
     * `readOnly`: Whether the client has read-only access (true) or read/write
       access (false).
-* `socket`: The socket.io Socket object.
+* `socket`: The socket.io Socket object. If the pad socket was opened by a page on another origin and `socketIo.crossOriginPadSockets` is `"anonymous"`, `socket.request` carries no `Cookie` header and an empty `session` (no `user`), so a plugin cannot act on the visitor's cookies or login for it.
 * `client`: (**Deprecated**; use `socket` instead.) Synonym of `socket`.
 
 Example:
@@ -777,6 +785,13 @@ This hook is called after a client connects but before the initial configuration
 is sent to the client. Plugins can use this hook to manipulate the
 configuration. (Example: Add a tracking ID for an external analytics tool that
 is used client-side.)
+
+A socket can send another `CLIENT_READY` while an asynchronous hook is running.
+If that later request is authorized, the earlier join is superseded: its hook
+results are discarded, and it does not send `CLIENT_VARS` or join the old room.
+The socket leaves its previous room when the new join is authorized. A denied
+request does not supersede a pending authorized join. Use `userJoin` for work
+that requires the join to have completed.
 
 You can manipulate `clientVars` in two different ways:
 * Return an object. The object will be merged into `clientVars` via
@@ -859,8 +874,8 @@ exports.exportHTMLAdditionalContent = async (hookName, {padId}) => {
 > **Note:** markup returned by this hook is sanitized before it reaches the
 > office-export converters (DOCX/PDF/ODT/DOC). Those converters run on the
 > server and dereference subresource URLs, so any attribute or CSS `url()`
-> that resolves to an absolute URL — `<img src>`, `srcset`, `poster`,
-> `<link href>`, `style="background:url(...)"` — is removed, along with
+> that resolves to an absolute URL (`<img src>`, `srcset`, `poster`,
+> `<link href>`, `style="background:url(...)"`) is removed, along with
 > `<script>`, `<iframe>`, `<object>`, `<embed>` and `<base>`. Relative URLs,
 > `data:` URIs and ordinary `<a href>` hyperlinks are preserved. The plain
 > HTML export is not affected. The same applies to `getLineHTMLForExport` and
@@ -1081,6 +1096,49 @@ exports.import = async (hookName, {fileEnding, ImportError}) => {
 };
 ```
 
+## `importDocxParagraphStyles`
+
+Called from: `src/node/utils/ImportDocxNative.ts`
+
+Called when a `.docx` file is imported without LibreOffice (`soffice` is not
+set). Etherpad converts the file to HTML with mammoth, which leaves out
+formatting such as the alignment of a paragraph. This hook lets plugins put it
+back.
+
+Context properties:
+
+* `paragraphs`: The paragraphs of the document in their order, including those in
+  lists and tables. The list is read-only. Each one has:
+  * `index`: The number of the paragraph, starting at 0.
+  * `styleName`: The name of its style in Word, for example `'Heading 1'`, or
+    `null`.
+  * `alignment`: The value of `w:jc`, for example `'center'`, `'right'` or
+    `'both'` (justified), or `null`.
+
+The hook function should return an array with an object for every paragraph it
+wants to style, or nothing. It can be asynchronous. Each object has:
+
+* `index`: The number of the paragraph.
+* `styles`: The CSS properties and their values. They are written to the `style`
+  attribute of the paragraph or heading, and are ignored for list items. If
+  several plugins set the same property, the last one is used. Etherpad accepts
+  these properties and ignores all others:
+  * `text-align`: `'left'`, `'center'`, `'right'` or `'justify'`.
+
+Etherpad does not show any of these styles itself. A plugin reads them in the
+`collectContentPre` hook, like those of an imported HTML file.
+
+If a hook function throws, the document is imported without the styles of the
+plugins. The time limit `importMaxDocxConversionTime` includes the hook.
+
+Example:
+
+```js
+exports.importDocxParagraphStyles = async (hookName, {paragraphs}) => paragraphs
+    .filter(({alignment}) => alignment === 'center')
+    .map(({index}) => ({index, styles: {'text-align': 'center'}}));
+```
+
 ## `userJoin`
 
 Called from: `src/node/handler/PadMessageHandler.js`
@@ -1111,6 +1169,10 @@ Called from: `src/node/handler/PadMessageHandler.js`
 
 Called when a user disconnects from a pad. This is useful if you want to perform
 certain actions after a pad has been edited.
+
+This also runs when an authorized `CLIENT_READY` moves the socket to a different
+pad. In either case, the hook runs only when the author's last socket leaves the
+previous pad; other sockets for that author keep their presence.
 
 Context properties:
 

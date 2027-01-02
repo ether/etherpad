@@ -500,6 +500,42 @@ pre {
   z-index: 101;
 }
 
+
+/* Loading screen (Radix dialog shown while a page loads) */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  z-index: 50;
+}
+
+.loading-screen-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  /* Radix moves focus to Dialog.Content; never draw a ring/box around the logo */
+  outline: none;
+}
+
+.loading-screen-content:focus,
+.loading-screen-content:focus-visible {
+  outline: none;
+}
+
+/* The animated Etherpad logo (SMIL inside brand.svg) is the loading animation.
+   No width rule: render at the SVG's natural size. */
+.loading-screen-logo {
+  display: block;
+}
+
 .dialog-title {
   color: var(--etherpad-color);
   font-size: 2em;
@@ -523,7 +559,12 @@ pre {
 }
 
 .ToastRootSuccess {
-  background-color: lawngreen;
+  background-color: var(--ep-accent-tint);
+  border-left: 6px solid var(--ep-accent);
+}
+
+.ToastRootSuccess > .ToastTitle {
+  color: var(--ep-forest);
 }
 
 .ToastRootFailure {
@@ -869,6 +910,56 @@ input, button, select, optgroup, textarea {
   font-weight: 500;
 }
 
+/* updates.tier "off": informational, not a warning colour (#8573). */
+.update-banner-off {
+  align-items: flex-start;
+  justify-content: space-between;
+  background: #eef6fc;
+  color: #1f3a52;
+  border-color: #b9d8f0;
+  border-left: 4px solid #0ea5e9;
+  line-height: 1.5;
+}
+.update-banner-off code {
+  font-size: 13px;
+  padding: 0 3px;
+  background: rgba(14, 165, 233, .12);
+  border-radius: 3px;
+}
+/* Action slot of an informational banner. The button styling comes from the
+   shared .pm-btn classes; this only keeps it clear of the notice text and
+   un-underlined (the generic ".update-banner a" rule would otherwise underline
+   it, which does not read as a button). */
+.update-banner-action {
+  flex: none;
+  align-self: flex-start;
+  margin-left: 12px;
+  text-decoration: none;
+}
+/* The generic ".update-banner a" rule and the global "a:hover"/"a:focus" rule
+   are both more specific than ".pm-btn", so they would underline the action and
+   recolour it. Restate the primary-button look for every link state here. */
+.update-banner a.pm-btn-primary.update-banner-action,
+.update-banner a.pm-btn-primary.update-banner-action:link,
+.update-banner a.pm-btn-primary.update-banner-action:visited,
+.update-banner a.pm-btn-primary.update-banner-action:hover,
+.update-banner a.pm-btn-primary.update-banner-action:focus,
+.update-banner a.pm-btn-primary.update-banner-action:active {
+  color: #fff;
+  text-decoration: none;
+}
+/* Dismiss is a regular secondary button (.pm-btn .pm-btn-ghost), the same
+   height as the primary action beside it; this only stops it shrinking. */
+.update-banner-dismiss {
+  flex: none;
+}
+/* On a phone the banner text plus its action/dismiss buttons do not fit on
+   one line; let the buttons wrap below the text instead of sticking out of
+   the box (375px viewport). Wide screens are unchanged. */
+@media (max-width: 600px) {
+  .update-banner-off { flex-wrap: wrap; }
+}
+
 /* Update page layout. */
 .update-page { padding: 16px 0; }
 .update-page h1 { margin-bottom: 16px; }
@@ -944,7 +1035,8 @@ input, button, select, optgroup, textarea {
 
 .sidebar-nav .sidebar-nav-item,
 .sidebar-nav .sidebar-nav-item:link,
-.sidebar-nav .sidebar-nav-item:visited {
+.sidebar-nav .sidebar-nav-item:visited,
+.sidebar-nav .sidebar-logout {
   position: relative;
   display: flex;
   align-items: center;
@@ -959,7 +1051,8 @@ input, button, select, optgroup, textarea {
   white-space: nowrap;
   overflow: hidden;
 }
-.sidebar-nav .sidebar-nav-item:hover {
+.sidebar-nav .sidebar-nav-item:hover,
+.sidebar-nav .sidebar-logout:hover {
   background: rgba(255,255,255,.08);
   color: #fff;
   text-decoration: none;
@@ -977,6 +1070,16 @@ input, button, select, optgroup, textarea {
   width: 3px;
   border-radius: 0 3px 3px 0;
   background: var(--ep-accent-h);
+}
+
+.sidebar-nav button.sidebar-logout {
+  width: 100%;
+  margin-top: 8px;
+  border: none;
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
 .sidebar-nav-icon {
@@ -1027,7 +1130,8 @@ input, button, select, optgroup, textarea {
   justify-content: center;
   padding: 16px 0;
 }
-#wrapper.closed .sidebar-nav-item {
+#wrapper.closed .sidebar-nav-item,
+#wrapper.closed .sidebar-logout {
   justify-content: center;
   padding: 9px 0;
 }
@@ -1313,6 +1417,38 @@ a.pm-btn-primary:link, a.pm-btn-primary:visited { color: #fff; }
   border: 1px solid rgba(196,92,24,.35);
   cursor: help;
 }
+
+.pm-tag--official {
+  background: rgba(20,148,116,.12);
+  color: var(--ep-accent-d);
+  border: 1px solid rgba(20,148,116,.3);
+  cursor: help;
+}
+.pm-tag--third-party {
+  background: var(--line-2);
+  color: var(--ink-2);
+  border: 1px solid var(--line);
+  cursor: help;
+}
+
+/* Third-party install confirmation */
+.pm-dialog-content {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 101;
+  width: min(460px, calc(100vw - 32px));
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: 20px;
+  box-shadow: 0 10px 38px -10px rgba(0,0,0,.35);
+}
+.pm-dialog-title { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+.pm-dialog-body { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
+.pm-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 /* Toolbar (search + sort) */
 .pm-toolbar {

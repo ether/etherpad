@@ -91,7 +91,7 @@ pool.getAttribKey(1);   // 'bold'
 pool.getAttribValue(1); // 'true'
 ```
 
-Each attribute is a `[key, value]` pair — `['bold', 'true']`, or
+Each attribute is a `[key, value]` pair, such as `['bold', 'true']` or
 `['author', '<authorId>']`. A character can carry several attributes (bold *and*
 italic), but only one value per key (so it cannot belong to two authors).
 
@@ -107,8 +107,8 @@ const atext = {
 };
 ```
 
-The attribute string is a sequence of `+` operations — the same encoding used by
-changesets — which you can read with `deserializeOps()`:
+The attribute string is a sequence of `+` operations (the same encoding used by
+changesets), which you can read with `deserializeOps()`:
 
 ```javascript
 for (const op of Changeset.deserializeOps(atext.attribs)) {
@@ -129,5 +129,5 @@ attributes `*0*1` (author + bold), the following newline carries `*0`, and so on
 
 Detailed information about the changesets & Easysync protocol:
 
-* [Easysync Protocol](https://github.com/ether/etherpad/blob/develop/doc/easysync/easysync-notes.pdf)
-* [Etherpad and EasySync Technical Manual](https://github.com/ether/etherpad/blob/develop/doc/easysync/easysync-full-description.pdf)
+* [Easysync Protocol](https://github.com/ether/etherpad/blob/develop/doc/public/easysync/easysync-notes.pdf)
+* [Etherpad and EasySync Technical Manual](https://github.com/ether/etherpad/blob/develop/doc/public/easysync/easysync-full-description.pdf)

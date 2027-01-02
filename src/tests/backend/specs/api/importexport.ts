@@ -40,8 +40,13 @@ const testImports:MapArrayType<any> = {
   },
   'prefixcorrectlinenumbernested': {
     input: '<html><body><ol><li>should be 1</li><ol><li>foo</li></ol><li>should be 2</li></ol></body></html>',
-    wantHTML: '<!DOCTYPE HTML><html><body><ol start="1" class="number"><li>should be 1<ol start="2" class="number"><li>foo</ol><li>should be 2</ol><br></body></html>',
+    wantHTML: '<!DOCTYPE HTML><html><body><ol start="1" class="number"><li>should be 1<ol start="1" class="number"><li>foo</ol><li>should be 2</ol><br></body></html>',
     wantText: '\t1. should be 1\n\t\t1.1. foo\n\t2. should be 2\n\n',
+  },
+  'prefixcorrectlinenumber after a paragraph': {
+    input: '<html><body><ol><li>should be 1</li><li>should be 2</li></ol><p>text</p><ol><li>should be 1</li></ol></body></html>',
+    wantHTML: '<!DOCTYPE HTML><html><body><ol start="1" class="number"><li>should be 1</li><li>should be 2</ol>text<br><ol start="1" class="number"><li>should be 1</ol><br></body></html>',
+    wantText: '\t1. should be 1\n\t2. should be 2\ntext\n\t1. should be 1\n\n',
   },
 
   /*

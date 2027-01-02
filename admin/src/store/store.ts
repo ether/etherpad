@@ -92,6 +92,28 @@ type StoreState = {
   setAuthors: (authors: AuthorSearchResult)=>void,
   gdprAuthorErasureEnabled: boolean,
   setGdprAuthorErasureEnabled: (enabled: boolean)=>void,
+  // updates.tier as reported by the /settings socket. null until the first
+  // `settings` payload arrives; the update UI waits for it so it never
+  // requests /admin/update/status when the tier is "off".
+  updatesTier: string | null,
+  setUpdatesTier: (tier: string | null) => void,
+  // Whether the server has a securityContact configured (i.e. whether
+  // /.well-known/security.txt is served). null until the first `settings`
+  // payload arrives; only the boolean is sent, never the contact itself.
+  securityContactConfigured: boolean | null,
+  setSecurityContactConfigured: (configured: boolean | null) => void,
+  // Whether adminEmail / outbound mail (mail.host + mail.from) are
+  // configured, for the admin-email prompt (issue #8791). null until the
+  // first `settings` payload arrives; only booleans are sent, never the
+  // address or SMTP details.
+  adminEmailConfigured: boolean | null,
+  setAdminEmailConfigured: (configured: boolean | null) => void,
+  mailConfigured: boolean | null,
+  setMailConfigured: (configured: boolean | null) => void,
+  // Reason codes for securityContact entries the server rejected (empty when
+  // nothing was rejected). Codes only — the values stay in settings.json.
+  securityContactRejected: string[],
+  setSecurityContactRejected: (rejected: string[]) => void,
 }
 
 
@@ -125,6 +147,16 @@ export const useStore = create<StoreState>()((set) => ({
   setAuthors: (authors)=>set({authors}),
   gdprAuthorErasureEnabled: false,
   setGdprAuthorErasureEnabled: (gdprAuthorErasureEnabled)=>set({gdprAuthorErasureEnabled}),
+  updatesTier: null,
+  setUpdatesTier: (updatesTier) => set({updatesTier}),
+  securityContactConfigured: null,
+  setSecurityContactConfigured: (securityContactConfigured) => set({securityContactConfigured}),
+  adminEmailConfigured: null,
+  setAdminEmailConfigured: (adminEmailConfigured) => set({adminEmailConfigured}),
+  mailConfigured: null,
+  setMailConfigured: (mailConfigured) => set({mailConfigured}),
+  securityContactRejected: [],
+  setSecurityContactRejected: (securityContactRejected) => set({securityContactRejected}),
 }));
 
 export const useResolvedAt = (path: JSONPath): unknown =>

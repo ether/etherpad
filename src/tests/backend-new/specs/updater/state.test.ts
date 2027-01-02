@@ -102,6 +102,18 @@ describe('saveState', () => {
     const data = JSON.parse(await fs.readFile(nested, 'utf8'));
     expect(data.schemaVersion).toBe(1);
   });
+
+  it('does not follow a symlink at the tmp path', async () => {
+    const victim = path.join(dir, 'victim.txt');
+    await fs.writeFile(victim, 'do not overwrite');
+    await fs.symlink(victim, `${statePath()}.tmp`);
+    await saveState(statePath(), EMPTY_STATE);
+    expect(await fs.readFile(victim, 'utf8')).toBe('do not overwrite');
+    const st = await fs.lstat(statePath());
+    expect(st.isSymbolicLink()).toBe(false);
+    expect(JSON.parse(await fs.readFile(statePath(), 'utf8')).schemaVersion).toBe(1);
+    await expect(fs.lstat(`${statePath()}.tmp`)).rejects.toMatchObject({code: 'ENOENT'});
+  });
 });
 
 describe('Tier 2 state extensions', () => {
@@ -367,5 +379,29 @@ describe('Tier 3 state extensions', () => {
     }));
     const state = await loadState(statePath());
     expect(state).toEqual(EMPTY_STATE);
+  });
+});
+
+describe('saveState ordering (#8412)', () => {
+  it('lands concurrent fire-and-forget writes in call order', async () => {
+    // RollbackHandler fires the bootCount bump and markVerified back to back
+    // without awaiting; the later (verified) write must win.
+    for (let i = 0; i < 20; i++) {
+      const pending = {
+        ...EMPTY_STATE,
+        execution: {
+          status: 'pending-verification' as const, targetTag: 'v1.0.0', fromSha: 'x',
+          deadlineAt: '2026-05-08T00:01:00Z',
+        },
+        bootCount: 1,
+      };
+      const verified = {
+        ...EMPTY_STATE,
+        execution: {status: 'verified' as const, targetTag: 'v1.0.0', verifiedAt: '2026-05-08T00:00:30Z'},
+      };
+      await Promise.all([saveState(statePath(), pending), saveState(statePath(), verified)]);
+      const loaded = await loadState(statePath());
+      expect(loaded.execution.status).toBe('verified');
+    }
   });
 });

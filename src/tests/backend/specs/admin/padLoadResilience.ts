@@ -26,6 +26,7 @@ const common = require('../../common');
 const settings = require('../../../../node/utils/Settings');
 const padManager = require('../../../../node/db/PadManager');
 const db = require('../../../../node/db/DB');
+import readOnlyManager from '../../../../node/db/ReadOnlyManager';
 
 const adminSocket = async () => {
   settings.users = settings.users || {};
@@ -47,7 +48,7 @@ const adminSocket = async () => {
       .join('; ');
   const socket = io(`${common.baseUrl}/settings`, {
     forceNew: true,
-    query: {cookie: reqCookieHdr},
+    extraHeaders: {cookie: reqCookieHdr},
   });
   await new Promise<void>((resolve, reject) => {
     const onErr = (err: any) => { socket.off('connect', onConn); reject(err); };
@@ -176,6 +177,16 @@ describe(__filename, function () {
     const names = res.results.map((r: any) => r.padName);
     assert.ok(!names.includes(corruptId), `corrupt pad still listed: ${JSON.stringify(names)}`);
     assert.ok(names.includes(goodId), `good pad missing after delete: ${JSON.stringify(names)}`);
+  });
+
+  // Otherwise the old read-only link opens the next pad with the same name.
+  it('deleting a corrupt pad also ends its read-only link', async function () {
+    this.timeout(30000);
+    const padId = `${tag}-shared`;
+    const readOnlyId = await readOnlyManager.getReadOnlyId(padId);
+    await db.set(`pad:${padId}`, 'not a pad object');
+    assert.equal(await ask(socket, 'deletePad', padId, 'results:deletePad'), padId);
+    assert((await readOnlyManager.getPadId(readOnlyId)) == null);
   });
 
   // Regression for the isValidPadId tightening that rejects '.' and '..': a

@@ -3,6 +3,7 @@
 
 import {PAD_FILTERS, PadFilter, PadQueryResult, PadSearchQuery} from "../../types/PadSearchQuery";
 import log4js from 'log4js';
+import type {Socket} from 'socket.io';
 
 const fsp = require('fs').promises;
 const hooks = require('../../../static/js/pluginfw/hooks');
@@ -10,10 +11,15 @@ const plugins = require('../../../static/js/pluginfw/plugins');
 import settings, {getEpVersion, getGitCommit, reloadSettings} from '../../utils/Settings';
 import {getLatestVersion} from '../../utils/UpdateCheck';
 import {redactSettings} from '../../utils/AdminSettingsRedact';
+import {securityContactStatus} from '../../utils/securityContacts';
+import {revalidateSessionUser} from '../../utils/sessionUser';
+const SessionStore = require('../../db/SessionStore');
 const padManager = require('../../db/PadManager');
 const db = require('../../db/DB');
 const api = require('../../db/API');
+import readOnlyManager from '../../db/ReadOnlyManager';
 import {deleteRevisions} from '../../utils/Cleanup';
+import {loadApiKey} from '../../handler/APIKeyHandler';
 
 
 const queryPadLimit = 12;
@@ -45,6 +51,54 @@ const safeErr = (err: unknown): string => {
   return `${name}: ${msg}`;
 };
 
+// Admin sockets that passed the is_admin check, so a settings reload can push
+// refreshed derived flags to them without waiting for the client to reconnect.
+const adminSockets = new Set<Socket>();
+
+/**
+ * Tell one admin client whether /.well-known/security.txt would be served at
+ * all, plus a reason code for each entry that was set but rejected. The
+ * contact addresses themselves never cross the wire; they stay in
+ * settings.json. Sent as its own event (not only inside the `settings`
+ * payload) because `load` emits nothing when the settings file cannot be read,
+ * and because nothing re-sends it after an in-process restart.
+ */
+const emitSecurityContactFlag = (socket: Socket) => {
+  try {
+    const {configured, rejected} = securityContactStatus(settings.securityContact);
+    // `rejected` holds reason codes, never the rejected values, and is only
+    // present when something was rejected: the notice then says that a contact
+    // was set but refused, and why, instead of "no contact is configured".
+    socket.emit('securityContactConfigured', {
+      configured,
+      ...(rejected.length > 0 ? {rejected} : {}),
+    });
+  } catch (err: any) {
+    logger.error(`Could not send securityContact flag: ${err?.message ?? err}`);
+  }
+};
+
+/**
+ * Whether admin email notifications can actually reach the admin
+ * (issue #8791). Only the two booleans cross the wire — the address and the
+ * SMTP details stay in settings.json. Mail counts as configured only with
+ * both `mail.host` and `mail.from`: without either, the updater logs
+ * "(would send email)" instead of sending (see updater/index.ts).
+ */
+const adminNotificationFlags = () => ({
+  adminEmailConfigured: typeof settings.adminEmail === 'string' &&
+      settings.adminEmail.trim().length > 0,
+  mailConfigured: !!(settings.mail && settings.mail.host && settings.mail.from),
+});
+
+const emitAdminNotificationFlags = (socket: Socket) => {
+  try {
+    socket.emit('adminNotificationConfigured', adminNotificationFlags());
+  } catch (err: any) {
+    logger.error(`Could not send admin notification flags: ${err?.message ?? err}`);
+  }
+};
+
 // Concurrency-limited Promise.all replacement. Preserves the input
 // order in the returned array (caller slices later). Used by padLoad
 // to bound DB reads during hydration.
@@ -65,11 +119,21 @@ async function mapWithConcurrency<T, R>(
 }
 
 
+// Re-checks the socket's session user against the live settings.users and reports whether it is
+// still an admin. A session that outlived its account (password changed, is_admin lowered, account
+// deleted) must not keep running admin handlers just because the socket connected while it was
+// still valid.
+const stillAdmin = (socket: any): boolean => {
+  const session = socket.conn?.request?.session;
+  // A logout that ran while this socket's handshake was loading the session.
+  if (SessionStore.isRevoked(socket.conn?.request?.sessionID)) return false;
+  if (!revalidateSessionUser(session)) return false;
+  return !!session?.user?.is_admin;
+};
+
 exports.socketio = (hookName: string, {io}: any) => {
   io.of('/settings').on('connection', (socket: any) => {
-    // @ts-ignore
-    const {session: {user: {is_admin: isAdmin} = {}} = {}} = socket.conn.request;
-    if (!isAdmin) {
+    if (!stillAdmin(socket)) {
       // Previously this branch silently returned, so a non-admin client
       // (e.g. a misrouted Traefik / OIDC session that didn't carry the
       // admin cookie) would connect, emit load/save, and get nothing
@@ -81,16 +145,59 @@ exports.socketio = (hookName: string, {io}: any) => {
       return;
     }
 
+    // Sent on connect, independent of `load`: `load` emits nothing when the
+    // settings file can't be read (e.g. running on defaults without
+    // settings.json), and the update UI waits for the tier before it does
+    // anything (issue #8573).
+    socket.emit('updatesTier', settings.updates.tier);
+
+    // Same reasoning for the security-contact notice: it must appear even on a
+    // bare checkout with no settings.json.
+    emitSecurityContactFlag(socket);
+    emitAdminNotificationFlags(socket);
+    adminSockets.add(socket);
+    // The engine.io socket (`socket.conn`) emits "close", never "disconnect";
+    // registering there would leak the socket in `adminSockets` forever.
+    socket.on('disconnect', () => adminSockets.delete(socket));
+
+    // The connect check above only covers the handshake: re-check before every event this
+    // namespace handles, so a privilege change made while the socket is open takes effect too.
+    socket.use((_packet: any, next: Function) => {
+      if (!stillAdmin(socket)) {
+        socket.emit('admin_auth_error',
+            {message: 'Not authenticated as admin. Re-authenticate and retry.'});
+        socket.disconnect(true);
+        return;
+      }
+      next();
+    });
+
     socket.on('load', async (query: string): Promise<any> => {
+      // Refreshed first, so the flag never depends on the file read below.
+      emitSecurityContactFlag(socket);
+      emitAdminNotificationFlags(socket);
       let data;
       try {
         data = await fsp.readFile(settings.settingsFilename, 'utf8');
       } catch (err) {
         return logger.error(`Error loading settings: ${err}`);
       }
+      const contactStatus = securityContactStatus(settings.securityContact);
       const flags = {
         gdprAuthorErasure: !!(settings.gdprAuthorErasure &&
             settings.gdprAuthorErasure.enabled),
+        // The admin UI reads the tier from here instead of probing
+        // /admin/update/status, which is not registered when the tier is
+        // "off" (issue #8573). Sent only to admin sockets.
+        updatesTier: settings.updates.tier,
+        // Whether /.well-known/security.txt would be served at all, and a
+        // reason code for each entry that was rejected. The contact addresses
+        // themselves stay in settings.json, which the admin already sees there.
+        securityContactConfigured: contactStatus.configured,
+        securityContactRejected: contactStatus.rejected,
+        // Same reasoning for the admin-email prompt (issue #8791): only the
+        // booleans cross the wire.
+        ...adminNotificationFlags(),
       };
       if (settings.showSettingsInAdminPage === false) {
         socket.emit('settings', {results: 'NOT_ALLOWED', flags});
@@ -161,6 +268,9 @@ exports.socketio = (hookName: string, {io}: any) => {
         installedServerHooks: mapToObject(hooks),
         installedClientHooks: mapToObject(clientHooks),
         latestVersion: getLatestVersion(),
+        // False when privacy.updateCheck is off: latestVersion is then never
+        // known, so the help page must not claim the install is up to date.
+        versionCheck: settings.privacy.updateCheck !== false,
       })
     });
 
@@ -336,7 +446,7 @@ exports.socketio = (hookName: string, {io}: any) => {
           // the readonly mapping, then the main key + pad-list/cache entry.
           const subKeys: string[] = (await db.findKeys(`pad:${padId}:*`, null)) || [];
           await Promise.all(subKeys.map((k) => db.remove(k)));
-          await db.remove(`pad2readonly:${padId}`);
+          await readOnlyManager.removeReadOnlyId(padId);
           await padManager.removePad(padId);
         }
         // Always emit a terminal reply (even for an already-absent id) so the
@@ -351,19 +461,27 @@ exports.socketio = (hookName: string, {io}: any) => {
      padName: string,
    }
 
-   socket.on('createPad', async ({padName}: PadCreationOptions)=>{
-    const padExists = await padManager.doesPadExists(padName);
-    if (padExists) {
-     socket.emit('results:createPad', {
-      error: 'Pad already exists',
-     });
-     return;
-    }
-    padManager.getPad(padName);
+   socket.on('createPad', async (data: PadCreationOptions)=>{
+    try {
+     const {padName} = data;
+     const padExists = await padManager.doesPadExists(padName);
+     if (padExists) {
+      socket.emit('results:createPad', {
+       error: 'Pad already exists',
+      });
+      return;
+     }
+     // Rejects an invalid name. Unhandled, that would shut the server down.
+     await padManager.getPad(padName);
      socket.emit('results:createPad', {
       success: `Pad created ${padName}`,
      });
-     return;
+    } catch (err: any) {
+     logger.warn(`createPad failed for ${JSON.stringify(data)}: ${safeErr(err)}`);
+     socket.emit('results:createPad', {
+      error: String(err.message || err),
+     });
+    }
    })
 
     socket.on('cleanupPadRevisions', async (padId: string) => {
@@ -486,15 +604,45 @@ exports.socketio = (hookName: string, {io}: any) => {
 
     socket.on('restartServer', async () => {
       logger.info('Admin request to restart server through a socket on /admin/settings');
-      reloadSettings();
-      await plugins.update();
-      await hooks.aCallAll('loadSettings', {settings});
-      await hooks.aCallAll('restartServer');
+      await restartServerInProcess();
     });
   });
 };
 
 
+/**
+ * The in-process restart triggered from the admin settings page: reload the
+ * configuration and re-apply everything that depends on it.
+ *
+ * Settings may have changed the API auth mode or rotated the key; because this
+ * restart keeps modules cached, the key binding is refreshed explicitly so a
+ * retired key stops working right away. Exported so tests can drive the same
+ * path the socket handler uses.
+ */
+const restartServerInProcess = async () => {
+  reloadSettings();
+  loadApiKey();
+  // Derived flags (the security-contact notice among them) are computed from
+  // the configuration, so push the fresh values to the connected admin clients
+  // instead of making them reconnect to see the change. This happens before the
+  // restartServer hook below, which rebuilds the HTTP server and drops every
+  // socket — pushing afterwards would reach nobody.
+  for (const socket of Array.from(adminSockets)) {
+    emitSecurityContactFlag(socket);
+    emitAdminNotificationFlags(socket);
+  }
+  await plugins.update();
+  await hooks.aCallAll('loadSettings', {settings});
+  await hooks.aCallAll('restartServer');
+};
+
 const searchPad = async (query: PadSearchQuery) => {
 
 }
+
+// Plain CommonJS export: this module's hooks are registered through
+// exports.socketio, and an ES `export` would hide them from the loader.
+exports.restartServerInProcess = restartServerInProcess;
+
+// Test-only accessor: number of currently registered admin sockets.
+exports._adminSocketCount = () => adminSockets.size;

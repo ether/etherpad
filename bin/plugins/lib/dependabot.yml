@@ -4,8 +4,16 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    ignore:
+      # 2.x breaks the LibreOffice install in the plugin backend tests.
+      - dependency-name: "awalsh128/cache-apt-pkgs-action"
+        versions: [">=2"]
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "daily"
     versioning-strategy: "increase"
+    ignore:
+      # typescript-eslint has no release that supports TypeScript 7 yet.
+      - dependency-name: "typescript"
+        versions: [">=7"]

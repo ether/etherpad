@@ -149,6 +149,7 @@ const Ace2Editor = function () {
 
   this.getInInternationalComposition =
       () => loaded ? info.ace_getInInternationalComposition() : null;
+  this.incorporatePendingChanges = () => loaded && info.ace_incorporatePendingChanges();
 
   // prepareUserChangeset:
   // Returns null if no new changes or ACE not ready.  Otherwise, bundles up all user changes

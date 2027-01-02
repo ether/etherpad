@@ -99,7 +99,17 @@ const init = () => {
             /^(super-light|light|dark|super-dark)-(toolbar|editor|background)$/.test(c) ||
             c === 'full-width-editor');
         if (tokens.length) {
-          document.documentElement.classList.add(...tokens);
+          // Replace, not add: the pre-paint script in timeslider.html may have
+          // picked a different theme from the OS than the parent pad shows
+          // (for example a pad-wide dark mode), and mixed tokens would let
+          // whichever rule comes last in the CSS win.
+          const el = document.documentElement;
+          for (const c of [...el.classList]) {
+            if (/^(super-light|light|dark|super-dark)-(toolbar|editor|background)$/.test(c)) {
+              el.classList.remove(c);
+            }
+          }
+          el.classList.add(...tokens);
         }
       }
     } catch (_e) { /* cross-origin parent — leave defaults */ }
@@ -265,17 +275,19 @@ const handleClientVars = (message) => {
 
   // Entry points for the outer pad shell (#7659 in-place history mode) to push
   // view settings into this iframe live when the user changes them on the pad.
-  BroadcastSlider.setShowAuthorColors = (showAuthorColors) => {
+  // Pass persist=false to show a setting without saving it to the prefs
+  // cookie, e.g. when the live pad has it from a URL parameter or a plugin.
+  BroadcastSlider.setShowAuthorColors = (showAuthorColors, persist = true) => {
     applyShowAuthorColors(showAuthorColors);
-    setPadPref('showAuthorshipColors', showAuthorColors);
+    if (persist) setPadPref('showAuthorshipColors', showAuthorColors);
   };
-  BroadcastSlider.setShowLineNumbers = (showLineNumbers) => {
+  BroadcastSlider.setShowLineNumbers = (showLineNumbers, persist = true) => {
     applyShowLineNumbers(showLineNumbers);
-    setPadPref('showLineNumbers', showLineNumbers);
+    if (persist) setPadPref('showLineNumbers', showLineNumbers);
   };
-  BroadcastSlider.setPadFontFamily = (fontFamily) => {
+  BroadcastSlider.setPadFontFamily = (fontFamily, persist = true) => {
     applyPadFontFamily(fontFamily);
-    setPadPref('padFontFamily', fontFamily);
+    if (persist) setPadPref('padFontFamily', fontFamily);
   };
 
   const savedPlaybackSpeed = Cookies.get(`${cp}${playbackSpeedCookie}`) || '100';

@@ -16,6 +16,12 @@ jobs:
   withoutpluginsLinux:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # The "Install libreoffice" step below puts soffice(1) on PATH; tell
+      # Etherpad where it is so the backend specs that need LibreOffice run
+      # instead of skipping themselves. Settings.ts applies EP__* environment
+      # overrides even when there is no settings.json on disk (a CI checkout has
+      # none), so no settings file is needed here. Unset => unchanged behaviour.
+      EP__soffice: /usr/bin/soffice
     # run on pushes to any branch
     # run on PRs from external forks
     if: |
@@ -26,8 +32,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Etherpad requires Node >= 24 (see package.json engines.node).
-        node: ${{ fromJSON('[24]') }}
+        # Etherpad requires Node >= 24 (see package.json engines.node). Test the
+        # floor (24) and the current Active LTS (26).
+        node: ${{ fromJSON('[24, 26]') }}
     steps:
       -
         name: Checkout repository
@@ -39,7 +46,7 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
@@ -50,10 +57,19 @@ jobs:
           cache: pnpm
       -
         name: Install libreoffice
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: libreoffice libreoffice-pdfimport
-          version: 1.0
+        # Deliberately NOT awalsh128/cache-apt-pkgs-action: on a cache hit it
+        # only untars a stored file tree and never runs the packages' maintainer
+        # scripts, which leaves LibreOffice unusable (soffice aborts with
+        # uno::RuntimeException, exit 134) and every conversion fails. A plain
+        # apt-get install always runs postinst, so the result is deterministic.
+        # Only Writer (doc/docx/odt import+export) and Draw (the PDF import path
+        # converts via the "XHTML Draw File" filter) are needed by the backend
+        # specs; calc/impress/base would just add download time.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-writer libreoffice-draw
+          command -v soffice
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm i --frozen-lockfile
@@ -73,6 +89,9 @@ jobs:
   withpluginsLinux:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # See withoutpluginsLinux: points Etherpad at the LibreOffice installed
+      # below so the soffice-dependent backend specs run rather than skip.
+      EP__soffice: /usr/bin/soffice
     # run on pushes to any branch
     # run on PRs from external forks
     if: |
@@ -83,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ${{ fromJSON('[24]') }}
+        node: ${{ fromJSON('[24, 26]') }}
     steps:
       -
         name: Checkout repository
@@ -95,7 +114,7 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
@@ -106,10 +125,19 @@ jobs:
           cache: pnpm
       -
         name: Install libreoffice
-        uses: awalsh128/cache-apt-pkgs-action@v1.6.3
-        with:
-          packages: libreoffice libreoffice-pdfimport
-          version: 1.0
+        # Deliberately NOT awalsh128/cache-apt-pkgs-action: on a cache hit it
+        # only untars a stored file tree and never runs the packages' maintainer
+        # scripts, which leaves LibreOffice unusable (soffice aborts with
+        # uno::RuntimeException, exit 134) and every conversion fails. A plain
+        # apt-get install always runs postinst, so the result is deterministic.
+        # Only Writer (doc/docx/odt import+export) and Draw (the PDF import path
+        # converts via the "XHTML Draw File" filter) are needed by the backend
+        # specs; calc/impress/base would just add download time.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-writer libreoffice-draw
+          command -v soffice
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile
@@ -120,6 +148,8 @@ jobs:
         name: Install Etherpad plugins
         run: >
           pnpm add -w
+          ep_ai_core
+          ep_ai_mcp
           ep_align
           ep_author_hover
           ep_cursortrace
@@ -129,6 +159,7 @@ jobs:
           ep_headings2
           ep_markdown
           ep_guest
+          ep_post_data
           ep_set_title_on_pad
           ep_spellcheck
           ep_subscript_and_superscript
@@ -149,19 +180,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Etherpad requires Node >= 24 (see package.json engines.node).
-        # Windows pins Node 24.16.0, not the runner-default 24.15.0. Node 24.15.0's
-        # bundled libuv (1.51.0) has a stack buffer overrun in the Windows TCP-connect
-        # path (uv__tcp_connect), proven by a /GS __fastfail full-memory dump under the
-        # backend suite's heavy localhost connection churn -- the long-standing Windows
-        # backend silent-ELIFECYCLE flake (memory corruption, so no JS/Node
-        # observability). Bisect: 24.15.0 crashes (4/4 on 127.0.0.1), 24.16.0
-        # (libuv 1.52.1) is clean (0/8). Stays on the 24 LTS line. Pin explicitly
-        # because setup-node's default check-latest:false reuses the runner's
-        # pre-cached 24.15.0 for a bare "24".
-        # Tracking: https://github.com/nodejs/node/issues/63620 — drop this pin
-        # back to plain "24" once the fix is across the supported 24.x baseline.
-        node: ${{ fromJSON('["24.16.0"]') }}
+        # Etherpad requires Node >= 24 (see package.json engines.node). Test the
+        # floor (24) and the current Active LTS (26).
+        # Windows needs libuv >= 1.52.1 (Node >= 24.16.0). Node 24.15.0's
+        # bundled libuv 1.51.0 has a stack buffer overrun in the Windows
+        # TCP-connect path (uv__tcp_connect) that the backend suite's localhost
+        # connection churn hits as a silent ELIFECYCLE crash
+        # (nodejs/node#63620, fixed in 24.16.0). The runner image can still
+        # pre-cache 24.15.0 for a bare "24", so this job sets check-latest: true
+        # to always resolve the newest 24.x / 26.x release instead of pinning.
+        node: ${{ fromJSON('[24, 26]') }}
     name: Windows without plugins
     runs-on: windows-latest
     steps:
@@ -175,7 +203,7 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
@@ -183,6 +211,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
+          check-latest: true
           cache: pnpm
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
@@ -214,19 +243,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Etherpad requires Node >= 24 (see package.json engines.node).
-        # Windows pins Node 24.16.0, not the runner-default 24.15.0. Node 24.15.0's
-        # bundled libuv (1.51.0) has a stack buffer overrun in the Windows TCP-connect
-        # path (uv__tcp_connect), proven by a /GS __fastfail full-memory dump under the
-        # backend suite's heavy localhost connection churn -- the long-standing Windows
-        # backend silent-ELIFECYCLE flake (memory corruption, so no JS/Node
-        # observability). Bisect: 24.15.0 crashes (4/4 on 127.0.0.1), 24.16.0
-        # (libuv 1.52.1) is clean (0/8). Stays on the 24 LTS line. Pin explicitly
-        # because setup-node's default check-latest:false reuses the runner's
-        # pre-cached 24.15.0 for a bare "24".
-        # Tracking: https://github.com/nodejs/node/issues/63620 — drop this pin
-        # back to plain "24" once the fix is across the supported 24.x baseline.
-        node: ${{ fromJSON('["24.16.0"]') }}
+        # Etherpad requires Node >= 24 (see package.json engines.node). Test the
+        # floor (24) and the current Active LTS (26).
+        # Windows needs libuv >= 1.52.1 (Node >= 24.16.0). Node 24.15.0's
+        # bundled libuv 1.51.0 has a stack buffer overrun in the Windows
+        # TCP-connect path (uv__tcp_connect) that the backend suite's localhost
+        # connection churn hits as a silent ELIFECYCLE crash
+        # (nodejs/node#63620, fixed in 24.16.0). The runner image can still
+        # pre-cache 24.15.0 for a bare "24", so this job sets check-latest: true
+        # to always resolve the newest 24.x / 26.x release instead of pinning.
+        node: ${{ fromJSON('[24, 26]') }}
     name: Windows with Plugins
     runs-on: windows-latest
 
@@ -241,7 +267,7 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
@@ -249,6 +275,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
+          check-latest: true
           cache: pnpm
       - name: Install dependencies
         run: pnpm install
@@ -259,6 +286,8 @@ jobs:
         name: Install Etherpad plugins
         run: >
           pnpm add -w
+          ep_ai_core
+          ep_ai_mcp
           ep_align
           ep_author_hover
           ep_cursortrace
@@ -268,6 +297,7 @@ jobs:
           ep_headings2
           ep_markdown
           ep_guest
+          ep_post_data
           ep_set_title_on_pad
           ep_spellcheck
           ep_subscript_and_superscript

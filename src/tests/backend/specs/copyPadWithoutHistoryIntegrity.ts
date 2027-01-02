@@ -23,6 +23,10 @@ const db = require('../../../node/db/DB');
 const api = require('../../../node/db/API');
 const settings = require('../../../node/utils/Settings');
 const Changeset = require('../../../static/js/Changeset');
+const AttributeMap = require('../../../static/js/AttributeMap').default;
+const authorManager = require('../../../node/db/AuthorManager');
+const exportEtherpad = require('../../../node/utils/ExportEtherpad');
+const importEtherpad = require('../../../node/utils/ImportEtherpad');
 
 describe(__filename, function () {
   let cleanupEnabledBackup: boolean;
@@ -106,6 +110,84 @@ describe(__filename, function () {
       padManager.unloadPad(dstId);
       const dst = await padManager.getPad(dstId);
       assert.deepEqual(dst.getAllAuthors().sort(), authors.sort());
+    });
+  });
+
+  // The copy is created with a revision 0 of its own, which refers to its
+  // author by number in the copy's attribute pool. That pool used to be
+  // replaced with the source's, where the same number is another attribute and
+  // the author may not exist at all. The pads above don't show it: their text
+  // is from the system author, which is also the default author of the copy.
+  describe('copyPadWithoutHistory() of a pad written by named authors', function () {
+    let alice: string;
+    let bob: string;
+
+    before(async function () {
+      alice = (await authorManager.createAuthor('Alice')).authorID;
+      bob = (await authorManager.createAuthor('Bob')).authorID;
+    });
+
+    const copyOf = async (srcId: string, authorId?: string) => {
+      const dstId = common.randomString();
+      await api.copyPadWithoutHistory(srcId, dstId, false, authorId);
+      padManager.unloadPad(dstId);
+      return await padManager.getPad(dstId);
+    };
+
+    const makeAuthoredPad = async () => {
+      const padId = common.randomString();
+      await api.createPad(padId, 'written by alice', alice);
+      return padId;
+    };
+
+    it('leaves the copy passing pad.check()', async function () {
+      const dst = await copyOf(await makeAuthoredPad());
+      await dst.check();
+      assert.equal(dst.atext.text, 'written by alice\n');
+    });
+
+    it('leaves the copy passing pad.check() when another author makes it', async function () {
+      const dst = await copyOf(await makeAuthoredPad(), bob);
+      await dst.check();
+      assert.equal(await dst.getRevisionAuthor(0), bob);
+    });
+
+    it('records the author of revision 0 in its changeset', async function () {
+      const dst = await copyOf(await makeAuthoredPad(), bob);
+      const [op] = Changeset.deserializeOps(
+          Changeset.unpack(await dst.getRevisionChangeset(0)).ops);
+      assert.equal(op.attribs, `*${dst.pool.putAttrib(['author', bob], true).toString(36)}`);
+    });
+
+    it('writes a copy whose .etherpad export can be imported', async function () {
+      const dst = await copyOf(await makeAuthoredPad());
+      const exported = await exportEtherpad.getPadRaw(dst.id, null);
+      const importedId = common.randomString();
+      await importEtherpad.setPadRaw(importedId, JSON.stringify(exported));
+      assert.equal((await padManager.getPad(importedId)).atext.text, 'written by alice\n');
+    });
+
+    it('keeps formatting and who wrote what', async function () {
+      const padId = common.randomString();
+      await api.createPad(padId);
+      await api.setHTML(padId,
+          '<html><body>plain <b>bold</b><ul><li>item</li></ul></body></html>', alice);
+      await api.appendText(padId, 'and bob', bob);
+      const dst = await copyOf(padId);
+      await dst.check();
+      const src = await padManager.getPad(padId);
+      assert.equal((await api.getHTML(dst.id)).html, (await api.getHTML(padId)).html);
+      const attribs = (pad: any) => [...Changeset.opsFromAText(pad.atext)].map((op: any) => [
+        op.chars, [...AttributeMap.fromString(op.attribs, pad.pool)].sort()]);
+      assert.deepEqual(attribs(dst), attribs(src));
+    });
+
+    it('still lists authors whose text is gone', async function () {
+      const padId = await makeAuthoredPad();
+      await api.setText(padId, 'replaced by bob\n', bob);
+      const dst = await copyOf(padId);
+      assert(dst.getAllAuthors().includes(alice));
+      assert(dst.getAllAuthors().includes(bob));
     });
   });
 

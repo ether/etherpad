@@ -33,7 +33,7 @@ const ulHtml = '<!doctype html><html><body><ul class="bullet"><li>one</li><li>tw
  * textually, but at least it remains standard compliant and has an equal DOM
  * structure.
  */
-const expectedHtml = '<!doctype html><html><body><ul class="bullet"><li>one</li><li>two</li><li>0</li><li>1</li><li>2<ul class="bullet"><li>3</li><li>4</ul></li></ul><ol start="1" class="number"><li>item<ol start="2" class="number"><li>item1</li><li>item2</ol></li></ol></body></html>';
+const expectedHtml = '<!doctype html><html><body><ul class="bullet"><li>one</li><li>two</li><li>0</li><li>1</li><li>2<ul class="bullet"><li>3</li><li>4</ul></li></ul><ol start="1" class="number"><li>item<ol start="1" class="number"><li>item1</li><li>item2</ol></li></ol></body></html>';
 
 /*
  * Html document with space between list items, to test its import and

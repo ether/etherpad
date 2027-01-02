@@ -7,6 +7,11 @@
   z-index: 500;
 }
 
+html[dir="rtl"] body:not(.mobile-layout) #settings {
+  right: auto;
+  left: 30px;
+}
+
 .popup:not(.popup-show):not(#users.chatAndUsers) {
   opacity: 0;
   transform: scale(0.7);

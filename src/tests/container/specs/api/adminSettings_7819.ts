@@ -47,7 +47,7 @@ const adminCookieHeader = async (): Promise<string> => {
 const settingsSocket = async (cookieHdr: string) => {
   const socket = io(`${BASE_URL}/settings`, {
     forceNew: true,
-    query: {cookie: cookieHdr},
+    extraHeaders: {cookie: cookieHdr},
     transports: ['websocket'],
   });
   await new Promise<void>((res, rej) => {

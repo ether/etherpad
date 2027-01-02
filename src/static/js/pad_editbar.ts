@@ -25,11 +25,61 @@
 
 const hooks = require('./pluginfw/hooks');
 import {getHomeUrl} from './getHomeUrl';
+import {focusedLineNode} from './scroll';
+import {getReturnToPadUrl} from './timesliderReturnUrl';
 import padutils from "./pad_utils";
 const padeditor = require('./pad_editor').padeditor;
 const padsavedrevs = require('./pad_savedrevs');
 const _ = require('underscore');
 require('./vendors/nice-select');
+
+// Height of one of the two pinned bars, or 0 when the pad does not show it
+// (?showControls / ?showMenuRight hide them): an element that is not rendered
+// has no box, and reserving space for a bar that isn't there would leave the
+// editor short of the keyboard.
+const renderedHeight = (selector: string): number => {
+  const element = document.querySelector(selector);
+  return element ? Math.round(element.getBoundingClientRect().height) : 0;
+};
+
+// Whether the on-screen keyboard, if one is open, is there for a text field
+// other than the pad: the chat box, a popup's input, a plugin's field. Asked
+// the other way round (is the pad focused?), a tap on a button — the chat
+// icon, a toolbar button — would count as leaving the pad, and bring the
+// bottom bar back in the middle of that very tap; the chat icon sits on the
+// editor's box, so it moves with the bar and the tap would miss it.
+const keyboardIsForAnotherField = (): boolean => {
+  const element = document.activeElement;
+  if (!element || element === document.body) return false;
+  return element.matches(
+      'textarea, select, [contenteditable]:not([contenteditable="false"]), ' +
+      'input:not([type="button"], [type="submit"], [type="reset"], [type="checkbox"], ' +
+      '[type="radio"], [type="range"], [type="color"], [type="file"], [type="image"], ' +
+      '[type="hidden"])');
+};
+
+// Whether the line being edited is on screen at this very moment, i.e. inside
+// the box layout.css leaves the editor between the two pinned bars. Overlap,
+// not containment: a paragraph taller than the screen is never contained in
+// it, and what has to come back is the row the caret is on.
+//
+// False when there is nothing being edited to bring back, or when it cannot be
+// found: moving the pad is only ever justified by a change that took the line
+// out of sight, so an unanswered question must not be read as "it did".
+const caretIsOnScreen = (): boolean => {
+  const outerFrame = document.getElementsByName('ace_outer')[0];
+  const innerFrame = outerFrame?.contentDocument?.getElementsByName('ace_inner')[0];
+  const innerDoc = innerFrame?.contentDocument;
+  if (!outerFrame || !innerFrame || !innerDoc) return false;
+  const lineNode = focusedLineNode(innerDoc);
+  if (!lineNode) return false;
+  // Window coordinates: each rectangle is relative to its own viewport, and
+  // they compose by simple addition.
+  const editorBox = outerFrame.getBoundingClientRect();
+  const lineBox = lineNode.getBoundingClientRect();
+  const top = editorBox.top + innerFrame.getBoundingClientRect().top + lineBox.top;
+  return top + lineBox.height >= editorBox.top && top <= editorBox.bottom;
+};
 
 class ToolbarItem {
   constructor(element) {
@@ -145,6 +195,12 @@ exports.padeditbar = new class {
     this.dropdowns = [];
     this._lastTrigger = null;
     this._openedPopup = false;
+    this._lastKeyboardState = '';
+    // The one pending animation frame of an update, if there is one.
+    this._keyboardInsetFrame = null;
+    // Timestamp until which the geometry is re-sampled every frame (see
+    // startKeyboardInsetResampling).
+    this._resampleUntil = 0;
   }
 
   init() {
@@ -198,8 +254,67 @@ exports.padeditbar = new class {
       const expanded = $('.toolbar').toggleClass('full-icons').hasClass('full-icons');
       $('.show-more-icon-btn').attr('aria-expanded', String(expanded));
     });
+    // The pinned toolbar's height is published as --editbar-height so the
+    // editor can stay clear of it (see updateKeyboardInset). It changes
+    // without any viewport event when the toolbar is expanded or collapsed,
+    // so watch its size rather than sampling it only on viewport updates.
+    if (typeof ResizeObserver !== 'undefined') {
+      // The bottom bar is out of flow like the toolbar, so a skin or a plugin
+      // can change its height without any viewport event either. The border
+      // box, not the content box: padding is what a skin usually adds, and it
+      // leaves the content box untouched.
+      const observed = [document.getElementById('editbar'),
+        document.querySelector('.toolbar .menu_right')].filter(Boolean) as Element[];
+      const observer = new ResizeObserver(() => this.updateKeyboardInset());
+      observed.forEach((element) => observer.observe(element, {box: 'border-box'}));
+    }
     this.checkAllIconsAreDisplayedInToolbar();
     $(window).on('resize', _.debounce(() => this.checkAllIconsAreDisplayedInToolbar(), 100));
+
+    // The on-screen keyboard of a phone shrinks the *visual* viewport only, so
+    // anything pinned with `bottom: 0` ends up behind it. Track it here and let
+    // CSS move the mobile bottom bar above the keyboard (see toolbar.css).
+    this.updateKeyboardInset();
+    // Publish synchronously on every event, so that anything reading the
+    // geometry right after one sees it; the re-sampling only adds frames on
+    // top of that, it does not replace it.
+    // A resize means something is being laid out — most often the on-screen
+    // keyboard coming in, which iOS animates over several frames and reports
+    // only part way through. Re-sample for a while afterwards so the final
+    // geometry is published even when no further event ever arrives.
+    window.visualViewport?.addEventListener('resize', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
+    // A pan moves the visible area without changing what the bars leave for
+    // the editor, so it never brings the caret back; it still has to be
+    // followed, or the pinned bars lag behind the pan.
+    window.visualViewport?.addEventListener('scroll', () => {
+      // Only the coalesced frame update: a pan cannot keep changing silently
+      // the way a keyboard animating in can, and measuring twice per event —
+      // once here, once on the frame the resampler schedules — would put two
+      // layout reads into every frame of a drag.
+      this.scheduleKeyboardInsetUpdate();
+    });
+    // Same for the two events that happen outside the Visual Viewport API but
+    // mean the same thing: the window was resized, or focus went somewhere
+    // that raises a keyboard.
+    $(window).on('resize', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
+    $(document).on('focusin', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
+    // Focus moving into the editor's iframes fires no focusin up here, only a
+    // blur of this window (and a focus when it comes back). Both can change
+    // which field the keyboard is open for, which hides or shows the bottom
+    // bar.
+    $(window).on('blur focus', () => {
+      this.updateKeyboardInset();
+      this.startKeyboardInsetResampling();
+    });
 
     this._registerDefaultCommands();
 
@@ -374,6 +489,134 @@ exports.padeditbar = new class {
       $('#linkinput').val(padUrl);
     }
   }
+  // Publish how much of the window the on-screen keyboard covers as
+  // --keyboard-inset, where the top of the visible area sits as
+  // --viewport-top, plus a body class so the rules only apply while a
+  // keyboard is actually open. Browsers without the Visual Viewport API keep
+  // the current behaviour, and so does every browser whose visual viewport is
+  // the full window (desktops, phones with the keyboard closed).
+  updateKeyboardInset() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    // Whether the keyboard layout applies at all. A keyboard shrinks the
+    // visual viewport while the layout viewport keeps its size; so does a
+    // pinch zoom, but there the visual viewport is magnified by vv.scale, so
+    // what it covers of the layout viewport (vv.height * scale) is unchanged —
+    // which keeps a zoom without a keyboard out of the keyboard layout. Safari
+    // also pans the page under the pinned bars, and at full pan nothing is left
+    // over below the visible area even though the keyboard is still open, so
+    // this is judged on sizes only and the pan is handled below.
+    const covered = Math.round(window.innerHeight - vv.height * (vv.scale || 1));
+    // Where the top of the visible area sits inside the layout viewport: 0
+    // unless the browser panned the page to show the caret.
+    const viewportTop = Math.round(vv.offsetTop);
+    // Where the visible area ends. A magnified viewport reports its own size
+    // in the zoomed space, but the pinned bars are positioned in the layout
+    // space, and what a real 2x page zoom in Chromium shows is offsetTop plus
+    // the reported height — not that height multiplied by the scale.
+    const visibleBottom = viewportTop + Math.round(vv.height);
+    // How much of the bottom of the window the keyboard hides behind the pan.
+    const inset = Math.max(0, window.innerHeight - visibleBottom);
+    // Heights of the two pinned bars, so layout.css can keep the editor clear
+    // of them: the formatting toolbar's, and the bottom bar's, so the editor
+    // ends right where that bar starts, whatever height the skin or the font
+    // size gives it.
+    const editbarHeight = renderedHeight('#editbar');
+    // While the keyboard is open for the pad itself on a phone, the bottom bar
+    // is hidden (toolbar.css): typing only needs the formatting toolbar, the
+    // pad gets the bar's height back, and a bar that is not there can neither
+    // end up behind the keyboard's suggestion strip nor jump about when a
+    // finger that meant to scroll lands on it. #8597. It comes back as soon as
+    // the keyboard closes or another text field (the chat box, a popup's
+    // input) takes the focus.
+    // Set before the bar is measured, so the height reserved for it below is
+    // that of the collapsed bar in the same update that hides it.
+    const typingInPad = covered > 0 &&
+        document.body.classList.contains('mobile-layout') && !keyboardIsForAnotherField();
+    document.body.classList.toggle('keyboard-open-in-pad', typingInPad);
+    const actionBarHeight = renderedHeight('.toolbar .menu_right');
+    // The pinned bars leave the editor only the part of the window that is
+    // still visible (see toolbar.css / layout.css), so moving or resizing them
+    // can push the line being edited out of sight. Bring it back — with a
+    // caret-relative scroll: the caret may be on any line, not just the last.
+    //
+    // Only when the change is what took it out of sight, though. The bars are
+    // restyled while the pad is scrolled (a skin draws a border on the toolbar
+    // once the editor has moved), which changes their height without anything
+    // about the visible area changing — and pulling the caret back after the
+    // user has scrolled away from it fights them, every time they scroll. So
+    // ask whether the line is on screen *before* publishing anything below:
+    // that is the last moment the geometry it was measured against can still
+    // be seen.
+    //
+    // Only what can take the line out of sight belongs in that comparison: how
+    // much keyboard there is, and how tall the two bars are. Where the visible
+    // area sits, and how much of the window the keyboard hides behind a pan,
+    // do not — a pan leaves the band the editor gets exactly as it was (the
+    // body is pinned at --viewport-top with the bars), yet counting one as a
+    // change dragged the pad back to the caret every time the user scrolled
+    // away from it, because iOS fires visualViewport 'scroll' for every pan,
+    // including the ones that only reach the pad's scroll limit. #8597.
+    const state = `${covered}:${editbarHeight}:${actionBarHeight}`;
+    const changed = state !== this._lastKeyboardState;
+    const bringCaretBack = changed && covered > 0 && caretIsOnScreen();
+    if (changed) this._lastKeyboardState = state;
+    // Everything above was measured against the geometry as it is; nothing is
+    // published until then, so that the decision cannot be made half way
+    // through an update. All four go on before the class does, so the first
+    // paint with the keyboard open already has the right numbers, and they are
+    // published whatever the state is, so a bar that appears or disappears
+    // (showControls=false, showMenuRight=false, a skin changing its padding)
+    // never leaves a stale height reserved behind it.
+    document.body.style.setProperty('--keyboard-inset', `${inset}px`);
+    document.body.style.setProperty('--viewport-top', `${viewportTop}px`);
+    document.body.style.setProperty('--editbar-height', `${editbarHeight}px`);
+    document.body.style.setProperty('--actionbar-height', `${actionBarHeight}px`);
+    document.body.classList.toggle('keyboard-open', covered > 0);
+    if (bringCaretBack && padeditor?.ace) {
+      padeditor.ace.callWithAce((ace) => ace.ace_scrollSelectionIntoView(false));
+    }
+  }
+
+  // Run an update on the next animation frame, at most one pending at a time.
+  // Events arrive in bursts (a pan fires 'scroll' every frame, a resize several
+  // times while the keyboard animates in) and each update measures the layout,
+  // so they are coalesced rather than run once per event.
+  scheduleKeyboardInsetUpdate() {
+    if (this._keyboardInsetFrame !== null) return;
+    this._keyboardInsetFrame = requestAnimationFrame(() => {
+      this._keyboardInsetFrame = null;
+      this.updateKeyboardInset();
+      this._continueKeyboardInsetResampling();
+    });
+  }
+
+  // Keep re-sampling the geometry every frame for about a second after
+  // something started moving it. iOS Safari fires visualViewport 'resize' while
+  // the keyboard, its suggestion strip and the accessory bar are still
+  // animating in, and often fires nothing at all once that has finished — so
+  // sampling only on events publishes the first, too small, height and leaves
+  // the bottom bar behind the keyboard until the next event happens to come.
+  // Samples for the whole window rather than stopping as soon as a few frames
+  // agree: iOS reports the keyboard's height in steps, and the step that
+  // matters (the final one, with the suggestion strip and the accessory bar in
+  // place) can arrive silently well after the movement has looked finished.
+  // Stopping on "nothing changed for a while" then leaves the bottom bar
+  // behind the keyboard for good, until some later event happens to come.
+  startKeyboardInsetResampling(durationMs = 1000) {
+    this._resampleUntil = Date.now() + durationMs;
+    this.scheduleKeyboardInsetUpdate();
+  }
+
+  _continueKeyboardInsetResampling() {
+    if (this._resampleUntil === 0) return;
+    if (Date.now() >= this._resampleUntil) {
+      this._resampleUntil = 0;
+      return;
+    }
+    this.scheduleKeyboardInsetUpdate();
+  }
+
   checkAllIconsAreDisplayedInToolbar() {
     // reset style
     $('.toolbar').removeClass('cropped');
@@ -603,14 +846,7 @@ exports.padeditbar = new class {
     });
 
     this.registerCommand('timeslider_returnToPad', (cmd) => {
-      if (document.referrer.length > 0 &&
-          document.referrer.substring(document.referrer.lastIndexOf('/') - 1,
-              document.referrer.lastIndexOf('/')) === 'p') {
-        document.location = document.referrer;
-      } else {
-        document.location = document.location.href
-            .substring(0, document.location.href.lastIndexOf('/'));
-      }
+      document.location = getReturnToPadUrl(document.referrer, document.location.href);
     });
   }
 }();

@@ -213,10 +213,6 @@ const makeContentCollector = (collectStyles, abrowser, apool, className2Author) 
     const oldListType = state.lineAttributes.list;
     if (listType !== 'none') {
       state.listNesting = (state.listNesting || 0) + 1;
-      // reminder that listType can be "number2", "number3" etc.
-      if (listType.indexOf('number') !== -1) {
-        state.start = (state.start || 0) + 1;
-      }
     }
 
     if (listType === 'none') {
@@ -291,7 +287,30 @@ const makeContentCollector = (collectStyles, abrowser, apool, className2Author) 
     state.attribString = attribs.toString();
   };
 
+  // Numbers list lines the way renumberList() in ace2_inner.ts does: every level counts on its
+  // own, a deeper level starts again at 1, switching between bullet and number at the same level
+  // starts again at 1, and any line that is not a bullet or numbered item ends the list.
+  const _setListStart = (state) => {
+    const lineNum = lines.length() - 1;
+    const m = /^([a-z]+)([0-9]+)$/.exec(state.lineAttributes.list || '');
+    if (!m || m[1] === 'indent' || state.listLine !== lineNum - 1) state.listPositions = [];
+    delete state.lineAttributes.start;
+    if (!m || m[1] === 'indent') return;
+    const [, type, levelStr] = m;
+    // The level comes from untrusted HTML (e.g. `list-number4294967295`), so clamp it to the
+    // maximum list level; otherwise assigning a huge array length throws and breaks the whole
+    // document import.
+    const level = Math.min(_MAX_LIST_LEVEL, Number(levelStr));
+    const positions = state.listPositions;
+    positions.length = level + 1; // deeper levels start again
+    const pos = positions[level];
+    positions[level] = {type, n: pos && pos.type === type ? pos.n + 1 : 1};
+    if (type === 'number') state.lineAttributes.start = positions[level].n;
+    state.listLine = lineNum;
+  };
+
   const _produceLineAttributesMarker = (state) => {
+    _setListStart(state);
     // TODO: This has to go to AttributeManager.
     const attribs = new AttributeMap(apool)
         .set('lmkr', '1')
@@ -532,40 +551,7 @@ const makeContentCollector = (collectStyles, abrowser, apool, className2Author) 
             if (!state.lineAttributes.list) {
               oldListTypeOrNull = (_enterList(state, 'bullet1') || 'none');
             }
-            state.lineAttributes.start = state.start || 0;
-            _recalcAttribString(state);
-            if (state.lineAttributes.list && state.lineAttributes.list.indexOf('number') !== -1) {
-              /*
-               Nested OLs are not --> <ol><li>1</li><ol>nested</ol></ol>
-               They are           --> <ol><li>1</li><li><ol><li>nested</li></ol></li></ol>
-               Note how the <ol> item has to be inside a <li>
-               Because of this we don't increment the start number
-              */
-              if (node.parentNode && tagName(node.parentNode) !== 'ol') {
-                /*
-                TODO: start number has to increment based on indentLevel(numberX)
-                This means we have to build an object IE
-                {
-                 1: 4
-                 2: 3
-                 3: 5
-                }
-                But the browser seems to handle it fine using CSS..  Why can't we do the same
-                with exports?  We can..  But let's leave this comment in because it might be useful
-                in the future..
-                */
-                state.start++; // not if it's parent is an OL or UL.
-              }
-            }
-            // UL list items never modify the start value.
-            if (node.parentNode && tagName(node.parentNode) === 'ul') {
-              state.start++;
-              // TODO, this is hacky.
-              // Because if the first item is an UL it will increment a list no?
-              // A much more graceful way would be to say, ul increases if it's within an OL
-              // But I don't know a way to do that because we're only aware of the previous Line
-              // As the concept of parent's doesn't exist when processing each domline...
-            }
+            // The `start` line attribute is set later, by _setListStart().
           } else {
             // Below needs more testin if it's necessary as _exitList should take care of this.
             // delete state.start;

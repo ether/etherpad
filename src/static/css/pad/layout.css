@@ -53,3 +53,47 @@ body {
 .mobile-layout #editorcontainerbox {
   margin-bottom: 39px; /* Leave space for the bottom toolbar on mobile */
 }
+
+/* While an on-screen keyboard is open both bars are pinned to the screen (see
+   toolbar.css). The formatting toolbar then leaves the flow, and the editor
+   would run right up against the keyboard: the first line would hide
+   underneath the toolbar and the last lines could not be scrolled into the
+   part of the pad that is still visible. Reserve the toolbar's space on <body>
+   rather than on #editorcontainerbox, so that any content a plugin puts
+   between the two (the afterEditbar hook) is pushed below the pinned toolbar
+   instead of sliding under it. --viewport-top, --editbar-height,
+   --actionbar-height and --keyboard-inset are published by pad_editbar.ts;
+   --viewport-top matters because Safari pans the page under the pinned bars
+   while the keyboard is open, so the top of the visible area is no longer the
+   top of the window.
+
+   <body> itself is pinned to that same visible area: a `position: fixed` box
+   does not move when the page scrolls, so the editor cannot end up sliding
+   underneath the pinned toolbar (or off the bottom of the screen) when the
+   browser scrolls the document to bring the caret into view. Nothing needs to
+   scroll there anyway — the pad scrolls inside its own iframe — and pinning
+   the body also stops the reserved toolbar space from making the document
+   taller than the window. Starting the box at the top of the visible area is
+   what puts --viewport-top there once, so the padding below only has to carry
+   the toolbar's own height.
+
+   Its bottom edge has to be lifted by --keyboard-inset as well, or the box
+   would still reach down into the part of the window the keyboard covers (and
+   past it, when the page is panned): the editor would then run behind the
+   bottom bar and off the screen. Lifting the box is all that is needed for
+   that — the editor's own margin below must not add the inset a second time.
+   `height: auto` undoes the `height: 100%` html.pad gives <body>, which would
+   otherwise win over `bottom` and stretch the box back to the full window. */
+.mobile-layout.keyboard-open {
+  position: fixed;
+  top: var(--viewport-top, 0px);
+  left: 0;
+  right: 0;
+  bottom: var(--keyboard-inset, 0px);
+  height: auto;
+  overflow: hidden;
+  padding-top: var(--editbar-height, 39px);
+}
+.mobile-layout.keyboard-open #editorcontainerbox {
+  margin-bottom: var(--actionbar-height, 39px);
+}

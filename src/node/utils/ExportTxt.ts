@@ -195,7 +195,6 @@ const getTXTFromAtext = (pad: PadType, atext: AText, authorColors?:string) => {
   // => keeps track of the parents level of indentation
 
   const listNumbers:MapType = {};
-  let prevListLevel;
 
   for (let i = 0; i < textLines.length; i++) {
     const line = _analyzeLine(textLines[i], attribLines[i], apool);
@@ -205,9 +204,16 @@ const getTXTFromAtext = (pad: PadType, atext: AText, authorColors?:string) => {
       lineContent = `* ${lineContent}`; // add a bullet
     }
 
-    if (line.listTypeName !== 'number') {
-      // We're no longer in an OL so we can reset counting
-      for (const key of Object.keys(listNumbers)) {
+    // Keep the counters in step with the editor's renumberList() in
+    // ace2_inner.ts: a line that is not a bullet or numbered item ends the
+    // list, deeper levels start again from 1 once a shallower item comes
+    // back, and a different list type at a level restarts that level. Items
+    // nested under a numbered item do not interrupt its numbering.
+    const inList = line.listTypeName === 'number' || line.listTypeName === 'bullet';
+    for (const key of Object.keys(listNumbers)) {
+      const level = Number(key);
+      if (!inList || level > line.listLevel ||
+          (level === line.listLevel && line.listTypeName !== 'number')) {
         delete listNumbers[key];
       }
     }
@@ -230,14 +236,7 @@ const getTXTFromAtext = (pad: PadType, atext: AText, authorColors?:string) => {
         *  1.1 bah
         * 2. latte
         *  2.1 latte
-        *
-        * To handle going back to 2.1 when prevListLevel is lower number
-        * than current line.listLevel then reset the object value
         */
-        if (line.listLevel < prevListLevel) {
-          delete listNumbers[prevListLevel];
-        }
-
         // @ts-ignore
         listNumbers[line.listLevel]++;
         if (line.listLevel > 1) {
@@ -250,7 +249,6 @@ const getTXTFromAtext = (pad: PadType, atext: AText, authorColors?:string) => {
           }
         }
         pieces.push(`${listNumbers[line.listLevel]}. `);
-        prevListLevel = line.listLevel;
       }
 
       pieces.push(lineContent, '\n');

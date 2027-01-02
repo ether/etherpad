@@ -25,15 +25,19 @@ export class StringIterator {
     this.str = str
     this.newLines = str.split('\n').length - 1;
   }
-  remaining = () => this.str.length - this.curIndex;
+  remaining() {
+    return this.str.length - this.curIndex;
+  }
 
-  getnewLines = () => this.newLines;
+  getnewLines() {
+    return this.newLines;
+  }
 
-  assertRemaining = (n: number) => {
+  assertRemaining(n: number) {
     assert(n <= this.remaining(), `!(${n} <= ${this.remaining()})`);
   }
 
-  take = (n: number) => {
+  take(n: number) {
     this.assertRemaining(n);
     const s = this.str.substring(this.curIndex, this.curIndex+n);
     this.newLines -= s.split('\n').length - 1;
@@ -41,12 +45,12 @@ export class StringIterator {
     return s;
   }
 
-  peek = (n: number) => {
+  peek(n: number) {
     this.assertRemaining(n);
     return this.str.substring(this.curIndex, this.curIndex+n);
   }
 
-  skip = (n: number) => {
+  skip(n: number) {
     this.assertRemaining(n);
     this.curIndex += n;
   }

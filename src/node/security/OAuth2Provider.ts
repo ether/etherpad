@@ -1,15 +1,16 @@
 import {ArgsExpressType} from "../types/ArgsExpressType";
 import Provider, {Account, Configuration} from 'oidc-provider';
 import {generateKeyPair, exportJWK, CryptoKey} from 'jose'
-import MemoryAdapter from "./OIDCAdapter";
+import MemoryAdapter, {createAdapter as createOidcAdapter} from "./OIDCAdapter";
 import path from "path";
 import settings from '../utils/Settings';
-import {IncomingForm} from 'formidable'
 import express from 'express';
 import {format} from 'url'
 import {ParsedUrlQuery} from "node:querystring";
-import {verifyInteractiveLogin, resolveOidcCookieKeys, isOriginAllowedForOidcClient, clientCredentialsClaims} from "./OidcProviderSecurity";
+import {alreadyParsedBody, verifyInteractiveLogin, resolveOidcCookieKeys, isOriginAllowedForOidcClient, clientCredentialsClaims} from "./OidcProviderSecurity";
 import SecretRotator from "./SecretRotator";
+import {parseFieldsOnly, parseFailureStatus} from '../utils/multipartForm';
+import * as loginFailureLimiter from './loginFailureLimiter';
 
 // Held at module scope so the rotator (and its refresh timer) is not garbage
 // collected for the lifetime of the process, mirroring express.ts.
@@ -76,8 +77,64 @@ const configuration: Configuration = {
 };
 
 
+// Provider endpoints (relative to /oidc) that never authenticate a client: the authorization
+// endpoint, userinfo (a 401 there is a bad bearer token, not a client secret), logout and dynamic
+// registration. They are neither counted nor refused, so a used-up counter does not block logins
+// and logouts. Every other POST endpoint is counted, so an endpoint enabled later is covered.
+const NO_CLIENT_AUTHENTICATION = [/^\/auth(\/|$)/i, /^\/me\/?$/i, /^\/session(\/|$)/i, /^\/reg(\/|$)/i];
+
+const authenticatesClient = (path: unknown): boolean =>
+    typeof path !== 'string' || !NO_CLIENT_AUTHENTICATION.some((re) => re.test(path));
+
+/**
+ * Express middleware in front of the provider's endpoints. Each POST takes a point from the
+ * client IP's counter before oidc-provider checks the client's credentials; a response other than
+ * 401 (the status oidc-provider uses for a failed client authentication) gives the point back, so
+ * only failures count. Once the counter is used up, requests are refused with 429 and a
+ * Retry-After header without being passed to the provider. A request holds its point until it is
+ * answered, so many slow requests in flight from one IP count against the limit too.
+ */
+export const limitFailedClientAuthentication = async (req: any, res: any, next: Function) => {
+    if (req.method !== 'POST' || !authenticatesClient(req.path)) return next();
+    let retryAfter = 0;
+    try {
+        retryAfter = await loginFailureLimiter.attempt(req.ip, null, 'oidcclient');
+    } catch (err) {
+        return next(err);
+    }
+    if (retryAfter > 0) {
+        res.statusCode = 429;
+        res.setHeader('Retry-After', String(retryAfter));
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify({
+            error: 'too_many_requests',
+            error_description: 'Too many failed client authentication attempts',
+        }));
+        return;
+    }
+    res.once('finish', () => {
+        if (res.statusCode === 401) return;
+        loginFailureLimiter.recordSuccess(req.ip, null, 'oidcclient').catch(() => {});
+    });
+    return next();
+};
+
 export let publicKeyExported: CryptoKey|null
 export let privateKeyExported: CryptoKey|null
+
+// For tests that build a provider of their own: put back the keys of the provider they replaced,
+// so the API goes on checking tokens against the running server's key.
+export const restoreKeyPairForTests = (keys: {publicKey: CryptoKey|null, privateKey: CryptoKey|null}) => {
+  publicKeyExported = keys.publicKey;
+  privateKeyExported = keys.privateKey;
+};
+
+// The timer of the rotator would keep the process running after the server is closed.
+export const expressCloseServer = async () => {
+    oidcCookieSecretRotator?.stop();
+    oidcCookieSecretRotator = null;
+};
 
 /*
 This function is used to initialize the OAuth2 provider
@@ -113,6 +170,13 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
 
     const oidc = new Provider(settings.sso.issuer, {
         ...configuration,
+        // Settings (and with them settings.users) are only reloaded by a restart. A login session,
+        // grant or token stored by the previous provider was issued for the accounts as they were
+        // then: a changed password, a removed account or a lowered is_admin must not let it go on
+        // issuing tokens, so every build starts from empty storage of its own, as a full process
+        // restart does. The signing key above is new too, so tokens the previous provider issued
+        // are not accepted any more either.
+        adapter: createOidcAdapter(),
         cookies: {
             // Secret, deployment-stable signing keys — never a committed literal.
             // See resolveOidcCookieKeys().
@@ -141,7 +205,11 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
             clientCredentials: {enabled: true},
             devInteractions: {enabled: false},
           resourceIndicators: {enabled: true,   defaultResource(ctx) {
-                  return ctx.origin;
+                  // A service needs a token for the API. The token of a person who logs in to an
+                  // application must have no resource, or /oidc/me does not accept it.
+                  if (ctx.oidc.params?.grant_type !== 'client_credentials') return undefined as any;
+                  // Not ctx.origin: since Koa 3 that is the Origin header, which is usually missing.
+                  return ctx.URL.origin;
               },
               getResourceServerInfo(ctx, resourceIndicator, client) {
                   return {
@@ -193,10 +261,24 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
 
 
     args.app.post('/interaction/:uid', async (req, res, next) => {
-        const formid = new IncomingForm();
         try {
-            // @ts-ignore
-            const {login, password} = (await formid.parse(req))[0]
+            // The login page posts JSON, which the global express.json() in
+            // apicalls.ts has already read off the stream. Handing a consumed
+            // stream to formidable makes it wait forever, so use req.body then.
+            let fields: any = alreadyParsedBody(req);
+            if (fields == null) {
+                // The login form has no file parts. A multipart body carrying
+                // one is rejected instead of buffered, and anything formidable
+                // created is removed again by parseFieldsOnly. The body cap is
+                // read at request time so a changed setting takes effect
+                // immediately.
+                try {
+                    fields = await parseFieldsOnly(req, {maxBodyBytes: settings.apiMaxBodySize});
+                } catch (err: any) {
+                    return res.writeHead(parseFailureStatus(err)).end('Invalid request body');
+                }
+            }
+            const {login, password} = fields;
             const {prompt, jti, session,cid, params, grantId} = await oidc.interactionDetails(req, res);
 
             const client = await oidc.Client.find(params.client_id as string);
@@ -208,6 +290,16 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
                             password: string;
                             admin: boolean;
                         }
+                    }
+                    // Refuse once this IP or account has too many failed
+                    // logins, before the credentials are checked.
+                    const retryAfter = await loginFailureLimiter.attempt(req.ip, login);
+                    if (retryAfter > 0) {
+                        res.statusCode = 429;
+                        res.setHeader('Retry-After', String(retryAfter));
+                        res.setHeader('Content-Type', 'application/json');
+                        res.end(JSON.stringify({error: "Too many failed login attempts"}));
+                        break;
                     }
                     // Own-property lookup plus a constant-time compare that
                     // fails closed when the account has no usable string
@@ -223,6 +315,7 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
                         break;
                     }
 
+                    await loginFailureLimiter.recordSuccess(req.ip, login);
                     await oidc.interactionFinished(req, res, {
                         login: {accountId: account.username}
                     }, {mergeWithLastSubmission: false});
@@ -318,6 +411,10 @@ export const expressCreateServer = async (hookName: string, args: ArgsExpressTyp
     oidc.on('revocation.error', (ctx, error) => {
         console.log('revocation.error', error);
     })
+    // oidc-provider checks client secrets (token, introspection and revocation endpoints) with no
+    // limit of its own, so failed client authentications are counted per client IP like failed
+    // logins. Only POST requests carry client credentials.
+    args.app.use('/oidc', limitFailedClientAuthentication);
     args.app.use("/oidc", oidc.callback());
     //cb();
 }

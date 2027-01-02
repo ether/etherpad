@@ -1,4 +1,5 @@
 import {Func} from "mocha";
+import {supplementalLanguages} from '../supplementalLanguages';
 
 
 type PluralFunc = (n: number) => string
@@ -19,11 +20,16 @@ export class Html10n {
     this.translations = new Map()
     this.macros = new Map()
 
-    this.macros.set('plural', (_key: string, param:string, opts: any)=>{
+    this.macros.set('plural', (key: string, param:string, opts: any)=>{
       let str
         , n = parseFloat(param);
-      if (isNaN(n))
-        return;
+      if (isNaN(n)) {
+        // No number to choose a form by, for example when a translation renamed the macro's
+        // parameter. Use the general form rather than inserting the text "undefined", and say so
+        // so that the translation can be found and fixed.
+        console.warn(`No number for the plural macro in [${key}]; using its general form`)
+        return typeof opts['other'] === 'string' ? opts['other'] : '';
+      }
 
       // initialize _pluralRules
       if (this._pluralRules === undefined) {
@@ -40,6 +46,9 @@ export class Html10n {
         str = opts['two'];
       } else if (index in opts) {
         str = opts[index];
+      } else {
+        // Serbian asks for "few"/"many", which its translations don't provide.
+        str = opts['other'];
       }
 
       return str;
@@ -475,15 +484,18 @@ export class Html10n {
     if ('string' === typeof langs) {
       langs = [langs];
     }
-    let i = 0
-    langs.forEach((lang) => {
-      if(!lang) return;
-      langs[i++] = lang;
-      if(~lang.indexOf('-')) langs[i++] = lang.substring(0, lang.indexOf('-'));
-    })
+    // Follow each tag with its base language ('pt-br' -> 'pt') in a new list, so
+    // later fallbacks (such as 'en') are never overwritten.
+    const expanded: string[] = []
+    for (const lang of langs) {
+      if (!lang) continue;
+      expanded.push(lang)
+      if (lang.includes('-')) expanded.push(lang.substring(0, lang.indexOf('-')))
+    }
 
-    this.build(langs, (er: null, translations: Map<string, any>) =>{
+    this.build(expanded, (er: null, translations: Map<string, any>) =>{
       this.translations = translations
+      this._pluralRules = undefined
       this.translateElement(translations)
       this.mt.trigger('localized')
     })
@@ -530,29 +542,20 @@ export class Html10n {
       if(!lang) return next();
       this.loader!.load(lang, next)
     }, () =>{
-      let lang;
-      langs.reverse()
+      // Use the locale each requested tag was loaded as ('sr-Cyrl-RS' -> 'sr-ec', 'zh-CN' -> 'zh-hans').
+      const loaded = langs.map((lang) => lang && this.loader!.resolve(lang)).reverse()
 
       // loop through the priority array...
-      for (let i=0, n=langs.length; i < n; i++) {
-        lang = langs[i]
+      for (let i=0, n=loaded.length; i < n; i++) {
+        const lang = loaded[i]
         if(!lang) continue;
-        if(!langs.includes(lang)) {// uh, we don't have this lang availbable..
-          // then check for related langs
-          if(~lang.indexOf('-') != -1) {
-            lang = lang.split('-')[0];
-          }
-          let l: string|undefined = ''
-          for(l of langs) {
-            if(l && lang != l && l.indexOf(lang) === 0) {
-              lang = l
-              break;
-            }
-          }
-
-          // @ts-ignore
-          if(lang != l) continue;
-        }
+        // Don't fill gaps with another variant of a language that a higher-priority
+        // entry provides: 'sr' includes 'sr-ec', which must not mix Cyrillic into
+        // 'sr-el' (likewise 'zh-hans' into 'zh-hant').
+        const base = lang.split('-')[0]
+        if (lang === 'sr' && loaded.slice(i + 1).includes('sr-el')) continue;
+        if (lang !== base && loaded.slice(i + 1).some((higher) => higher && higher !== lang &&
+            higher.split('-')[0] === base && this.loader!.langs.has(higher))) continue;
 
 
         // ... and apply all strings of the current lang in the list
@@ -591,6 +594,8 @@ export class Html10n {
    */
   getDirection() {
     if(!this.language) return
+    const info = supplementalLanguages.get(this.language.toLowerCase())
+    if (info) return info.direction
     const langCode = this.language.indexOf('-') == -1? this.language : this.language.substring(0, this.language.indexOf('-'))
     return this.rtl.indexOf(langCode) == -1? 'ltr' : 'rtl'
   }
@@ -651,7 +656,9 @@ export class Html10n {
         , "value": 1
         , "placeholder": 1
       }
-    if (index > 0 && str.id.substring(index + 1) in attrList) {
+    if (node.hasAttribute('data-l10n-text')) {
+      prop = 'textContent'
+    } else if (index > 0 && str.id.substring(index + 1) in attrList) {
       // an attribute has been specified (example: "my_translation_key.placeholder")
       prop = str.id.substring(index + 1)
     } else { // no attribute: assuming text content by default
@@ -727,10 +734,15 @@ export class Html10n {
   }
 
   substMacros(key: string, str:string, args:any) {
-    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((\s*([a-zA-Z]+)\: ?([ a-zA-Z{}]+),?)+)*\s*\]\}/ //.exec('{[ plural(n) other: are {{n}}, one: is ]}')
+    // Keep all options in capture 3 and require a separator so they can't be split ambiguously.
+    let regex = /\{\[\s*([a-zA-Z]+)\(([a-zA-Z]+)\)((?:\s*[a-zA-Z]+:[^,:[\]]+(?:,|(?=\])))*)\s*\]\}/u
       , match
 
-    while(match = regex.exec(str)) {
+    // Where the next search starts. Advanced past unknown macros so they are
+    // left in the string instead of matching forever.
+    let start = 0
+
+    while(match = regex.exec(start > 0 ? str.substring(start) : str)) {
       // a macro has been found
       // Note: at the moment, only one parameter is supported
       let macroName = match[1]
@@ -738,55 +750,48 @@ export class Html10n {
         , optv = match[3]
         , opts: {[key:string]:any} = {}
 
-      if (!(this.macros.has(macroName))) continue
+      if (!(this.macros.has(macroName))) {
+        // Unknown macro: keep it as-is and look for the next one after it.
+        start += match.index + match[0].length
+        continue
+      }
+      const index = match.index + start
 
-      if(optv) {
-        optv.match(/(?=\s*)([a-zA-Z]+)\: ?([ a-zA-Z{}]+)(?=,?)/g)!.forEach(function(arg) {
-          const parts = arg.split(':')
-            , name = parts[0];
-          opts[name] = parts[1].trim()
-        })
+      for (const [, name, value] of optv.matchAll(/([a-zA-Z]+):([^,]+)/g)) {
+        opts[name] = value.trim()
       }
 
       let param
-      if (args && paramName in args) {
+      if (args && Object.prototype.hasOwnProperty.call(args, paramName)) {
         param = args[paramName]
-      } else if (paramName in this.translations) {
+      } else if (this.translations.has(paramName)) {
         param = this.translations.get(paramName)
       }
 
       // there's no macro parser: it has to be defined in html10n.macros
       let macro = this.macros.get(macroName)!
-      str = str.substring(0, match.index) + macro(key, param, opts) + str.substring(match.index+match[0].length)
+      str = str.substring(0, index) + macro(key, param, opts) + str.substring(index+match[0].length)
     }
 
     return str
   }
 
   substArguments(str: string, args:any) {
-    let reArgs = /\{\{\s*([a-zA-Z\.]+)\s*\}\}/
-      , match
-    let translations = this.translations;
-    while (match = reArgs.exec(str)) {
-      if (!match || match.length < 2)
-        return str // argument key not found
-
-      let arg = match[1]
-        , sub = ''
-      if (args && arg in args) {
-        sub = args[arg]
-      } else if (translations && arg in translations) {
-        sub = translations.get(arg)
-      } else {
-        console.warn('Could not find argument {{' + arg + '}}')
-        return str
+    const translations = this.translations
+    // One pass over the string: inserted values are never scanned again, so a value that
+    // contains a placeholder (even its own) is inserted as-is.
+    return str.replace(/\{\{\s*([a-zA-Z\.]+)\s*\}\}/g, (placeholder: string, arg: string) => {
+      if (args && Object.prototype.hasOwnProperty.call(args, arg)) {
+        return `${args[arg]}`
       }
-
-      str = str.substring(0, match.index) + sub + str.substring(match.index + match[0].length)
-    }
-
-    return str
+      if (translations && translations.has(arg)) {
+        return `${translations.get(arg)}`
+      }
+      console.warn('Could not find argument {{' + arg + '}}')
+      return placeholder
+    })
   }
+
 
 }
 
@@ -846,11 +851,18 @@ class Loader {
   private resources: any
   private cache: Map<string, any>
   langs: Map<string, any>
+  // Requested tag -> locale code its strings are stored under in `langs`.
+  private resolved: Map<string, string>
 
   constructor(resources: any) {
     this.resources = resources;
     this.cache = new Map();
     this.langs = new Map();
+    this.resolved = new Map();
+  }
+
+  resolve(lang: string) {
+    return this.resolved.get(lang) ?? lang
   }
 
   load(lang: string, callback: LoaderFunc) {
@@ -929,10 +941,14 @@ class Loader {
     // NOTE: translatewiki.net use all lowercase form by default ('en-gb' insted of 'en-GB')
     function getJsonLangCode(bcp47Lang: string) {
       const jsonLang = bcp47Lang.toLowerCase();
+      // A plugin may provide its own locales/sr.json.
+      if (jsonLang === 'sr' && data[jsonLang]) return jsonLang;
       // BCP 47 => JSON
       const langCodeMap = new Map([
-        ['sr-ec', 'sr-cyrl'],
-        ['sr-el', 'sr-latn'],
+        ['sr', 'sr-ec'],
+        ['sr-cyrl', 'sr-ec'],
+        ['sr-latn', 'sr-el'],
+        ['sr-me', 'sr-el'],
         ['zh-hk', 'zh-hant-hk'],
       ])
 
@@ -986,6 +1002,7 @@ class Loader {
     }
 
 
+    this.resolved.set(lang, jsonLangCode)
     lang = jsonLangCode
 
     if('string' === typeof data[lang]) {

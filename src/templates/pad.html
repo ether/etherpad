@@ -215,6 +215,7 @@
     <span class="history-banner-label" data-l10n-id="pad.historyMode.banner">Viewing history</span>
     <span class="history-banner-rev" id="history-banner-rev"></span>
     <span class="history-banner-date" id="history-banner-date"></span>
+    <span class="history-banner-authors" id="history-banner-authors"></span>
     <button type="button" id="history-banner-return" class="btn btn-primary"
             data-l10n-id="pad.historyMode.return">Return to live</button>
   </div>
@@ -263,7 +264,7 @@
       <!------------------------------------------------------------->
 
       <div id="settings" class="popup" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div class="popup-content">
-          <h1 id="settings-title" data-l10n-id="pad.settings.title">Settings</h1>
+          <h1 id="settings-title" data-l10n-id="pad.settings.title" data-l10n-text>Settings</h1>
           <div class="settings-sections">
             <div id="user-settings-section" class="settings-section">
             <% e.begin_block("mySettings"); %>
@@ -304,6 +305,24 @@
                 <input type="checkbox" id="options-darkmode">
                 <label for="options-darkmode" data-l10n-id="pad.settings.darkMode">Dark mode</label>
             </p>
+            <!-- When suppressPadDeletionTokenModal is on (#7996) the token is
+                 still issued but the modal that shows it is not. The server
+                 sends the plaintext once and keeps only a hash, so pad.ts keeps
+                 it in this browser and unhides this toggle wherever this
+                 browser can delete the pad. Turning it on shows the token and
+                 copies it to the clipboard. -->
+            <p id="delete-pad-token-reveal" hidden>
+                <input type="checkbox" id="delete-pad-token-toggle"
+                       aria-controls="delete-pad-token-reveal-panel">
+                <label for="delete-pad-token-toggle" data-l10n-id="pad.deletionToken.reveal">Show and copy deletion token</label>
+            </p>
+            <div id="delete-pad-token-reveal-panel" hidden>
+                <p data-l10n-id="pad.deletionToken.revealHelp">This token is the only way to delete this pad if you lose your browser session or switch device. It is only kept in this browser, so save it somewhere safe.</p>
+                <label for="delete-pad-token-reveal-value" class="sr-only"
+                       data-l10n-id="pad.deletionToken.tokenValueLabel">Your pad deletion token (read-only)</label>
+                <input type="text" id="delete-pad-token-reveal-value" readonly>
+                <span id="delete-pad-token-reveal-status" role="status" aria-live="polite"></span>
+            </div>
             <% if (settings.enablePadWideSettings) { %><p id="enforce-settings-notice" class="settings-notice" hidden
                data-l10n-id="pad.settings.enforcedNotice">
               These settings are locked for you by this pad's creator. Ask the pad creator if you need them changed.
@@ -365,6 +384,12 @@
                   <input type="checkbox" id="padsettings-options-rtlcheck">
                   <label for="padsettings-options-rtlcheck" data-l10n-id="pad.settings.rtlcheck"></label>
               </p>
+              <% if (settings.enableDarkMode) { %>
+              <p>
+                  <input type="checkbox" id="padsettings-options-darkmode">
+                  <label for="padsettings-options-darkmode" data-l10n-id="pad.settings.darkMode">Dark mode</label>
+              </p>
+              <% } %>
               <p>
                   <input type="checkbox" id="padsettings-enforcecheck">
                   <label for="padsettings-enforcecheck" data-l10n-id="pad.settings.enforceSettings">Enforce settings for other users</label>
@@ -445,7 +470,8 @@
           <div class="acl-write">
               <% e.begin_block("importColumn"); %>
               <h2 data-l10n-id="pad.importExport.import"></h2>
-              <div class="importmessage" id="importmessagenoconverter" data-l10n-id="pad.importExport.noConverter.innerHTML" hidden></div>
+              <div class="importmessage" id="importmessagenoconverter" hidden></div>
+              <template id="importmessagenoconverter-link"><a href="https://docs.etherpad.org/"></a></template>
               <form id="importform" method="post" action="" target="importiframe" enctype="multipart/form-data">
                   <div class="importformdiv" id="importformfilediv">
                       <input type="file" name="file" size="10" id="importfileinput">
@@ -614,7 +640,7 @@
                 </div></div>
                 <div id="myswatchbox"><div id="myswatch"></div></div>
                 <div id="myusernameform">
-                  <input type="text" id="myusernameedit" disabled="disabled" data-l10n-id="pad.userlist.entername">
+                  <input type="text" id="myusernameedit" maxlength="128" disabled="disabled" data-l10n-id="pad.userlist.entername">
                 </div>
             </div>
             <div id="otherusers" role="region" aria-live="polite" aria-label="Active users on this pad">

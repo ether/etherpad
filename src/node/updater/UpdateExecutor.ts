@@ -7,6 +7,9 @@ import {assertValidTag, refsTagsForm} from './refSafety';
 
 const logger = log4js.getLogger('updater');
 
+/** SHA-1 or SHA-256 object id. */
+const HEX_OID = /^[0-9a-f]{40}$|^[0-9a-f]{64}$/i;
+
 export interface SpawnedChild {
   stdout: {on: (event: 'data', cb: (chunk: Buffer) => void) => void};
   stderr: {on: (event: 'data', cb: (chunk: Buffer) => void) => void};
@@ -39,6 +42,13 @@ export interface ExecutorDeps {
   now: () => Date;
   /** process.exit injection so tests can assert exit code without actually exiting. */
   exit: (code: number) => void;
+  /**
+   * Optional pinned resolution of the target tag: fetch + signature verify +
+   * return the commit to check out. When given, the executor skips
+   * `git fetch --tags origin` and checks out that exact commit instead of the
+   * tag name, so what was verified is what runs. A not-ok result aborts.
+   */
+  resolveTarget?: () => Promise<{ok: true; commit: string} | {ok: false}>;
 }
 
 export type ExecutorResult =
@@ -156,15 +166,31 @@ export const executeUpdate = async (deps: ExecutorDeps): Promise<ExecutorResult>
       return {outcome, reason};
     };
 
-    let r = await runStep(deps.spawnFn, deps.repoDir, logPath, 'git', ['fetch', '--tags', 'origin']);
-    if (r.code !== 0) return fail('failed-checkout', `git fetch exit ${r.code}: ${r.stderr.trim()}`);
+    let r: {code: number | null; stderr: string};
 
-    // Use the refs/tags/<tag> form so even an unforeseen edge-case in the tag
-    // string can't be parsed as a git option. assertValidTag above already
-    // rules out leading '-' / whitespace / shell metacharacters.
-    r = await runStep(
-      deps.spawnFn, deps.repoDir, logPath, 'git', ['checkout', refsTagsForm(safeTag)]);
-    if (r.code !== 0) return fail('failed-checkout', `git checkout exit ${r.code}: ${r.stderr.trim()}`);
+    if (deps.resolveTarget) {
+      // Signature-required path: resolve (fetch + verify) the target tag to a
+      // single object id and check out exactly that commit. No `git fetch
+      // --tags`, which would also pull in unrelated tags.
+      const resolved = await deps.resolveTarget();
+      if (!resolved.ok) return fail('failed-checkout', 'tag signature verification failed');
+      if (!HEX_OID.test(resolved.commit)) {
+        return fail('failed-checkout', `invalid commit id from signature verification: ${resolved.commit}`);
+      }
+      r = await runStep(
+        deps.spawnFn, deps.repoDir, logPath, 'git', ['checkout', '--detach', resolved.commit]);
+      if (r.code !== 0) return fail('failed-checkout', `git checkout exit ${r.code}: ${r.stderr.trim()}`);
+    } else {
+      r = await runStep(deps.spawnFn, deps.repoDir, logPath, 'git', ['fetch', '--tags', 'origin']);
+      if (r.code !== 0) return fail('failed-checkout', `git fetch exit ${r.code}: ${r.stderr.trim()}`);
+
+      // Use the refs/tags/<tag> form so even an unforeseen edge-case in the tag
+      // string can't be parsed as a git option. assertValidTag above already
+      // rules out leading '-' / whitespace / shell metacharacters.
+      r = await runStep(
+        deps.spawnFn, deps.repoDir, logPath, 'git', ['checkout', refsTagsForm(safeTag)]);
+      if (r.code !== 0) return fail('failed-checkout', `git checkout exit ${r.code}: ${r.stderr.trim()}`);
+    }
 
     r = await runStep(deps.spawnFn, deps.repoDir, logPath, 'pnpm', ['install', '--frozen-lockfile']);
     if (r.code !== 0) return fail('failed-install', `pnpm install exit ${r.code}: ${r.stderr.trim()}`);

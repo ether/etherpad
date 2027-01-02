@@ -101,6 +101,15 @@ export const generateJWTTokenAdminFalse = () => {
   return jwt.sign(privateKeyExported!);
 };
 
+// Failed logins from 127.0.0.1 add up across the whole suite, and some specs reload settings (which
+// brings back the defaults), so turn the failed-login limit off before every test. Specs that test
+// the limit set their own values in their own beforeEach, which runs after this one.
+if (typeof beforeEach === 'function') {
+  beforeEach(function () {
+    settings.loginFailureRateLimiting = {maxPerIp: 0, maxPerAccount: 0};
+  });
+}
+
 export const init = async function () {
   if (agentPromise != null) return await agentPromise;
   let agentResolve;
@@ -217,9 +226,9 @@ export const connect = async (res:any = null) => {
   }
   const socket = io(`${baseUrl}/`, {
     forceNew: true, // Different tests will have different query parameters.
-    // socketio.js-client on node.js doesn't support cookies (see https://git.io/JU8u9), so the
-    // express_sid cookie must be passed as a query parameter.
-    query: {cookie: reqCookieHdr, padId},
+    query: {padId},
+    // The server only reads cookies from the Cookie header.
+    extraHeaders: reqCookieHdr ? {cookie: reqCookieHdr} : {},
   });
   try {
     // Connect is a known slow path on loaded CI runners — give it a longer budget than the

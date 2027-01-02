@@ -151,7 +151,7 @@ contentcollector.ts
   `ExportEtherpad.ts` for the native `.etherpad` format) turn the attributed
   text (`atext`) into the final HTML or plain text.
 - `src/node/handler/ExportHandler.ts` receives the export request and dispatches
-  on the requested format — for instance, office formats such as `.docx` and
+  on the requested format. For instance, office formats such as `.docx` and
   `.pdf` are routed through the native converters / LibreOffice rather than
   through the plain HTML/text path.
 
@@ -205,6 +205,35 @@ calling `await db.setSub('author_key', ['email'], 'tutti@frutti.org')` yields:
 ```json
 {"colorId":"#79d9d9","name":"tutti","timestamp":1364832712430,"padIDs":{"mypad":1},"email":"tutti@frutti.org"}
 ```
+
+### Finding keys
+
+`findKeys(key, notKey)` returns the keys that match the pattern `key` and do
+not match the pattern `notKey` (pass `null` to exclude nothing). In a pattern,
+`*` stands for any run of characters, including `:`, and the whole key has to
+match. Given the keys
+
+```
+test:id1
+test:id1:chat:id2
+chat:id3:test:id4
+```
+
+`await db.findKeys('test:*', null)` returns the first two, because `*` also
+matches `id1:chat:id2`. To get only keys with one part after `test:`, exclude
+keys with more colons: `await db.findKeys('test:*', '*:*:*')` returns just
+`test:id1`. On SQL databases the patterns become `LIKE` and `NOT LIKE`
+conditions; on the others, a regular expression.
+
+Some backends only support some patterns (Redis, for example, only patterns
+of the form `*:*:*`), and keys containing any of `\^$.|?*+()[{` can make
+`findKeys` fail; see the
+[ueberDB README](https://github.com/ether/ueberDB#limitations). Every key is
+returned at once, so on a large instance use
+`findKeysPaged(key, notKey, {limit, after})` instead. It returns at most
+`limit` keys in sorted order, starting after the key `after`; pass the last
+key of one page as `after` to get the next page, until a page comes back
+empty.
 
 ::: warning
 Keys are namespaced (for example `pad:<padId>`,

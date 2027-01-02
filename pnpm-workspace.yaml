@@ -48,6 +48,11 @@ overrides:
   vite@>=7.0.0 <7.3.2: '>=7.3.2'
   ws@>=8.0.0 <8.21.0: '>=8.21.0'
 minimumReleaseAgeExclude:
+  - 'ueberdb2@6.1.19'
+  - 'ep_ai_mcp@1.0.5'
+  # Our own plugin; its test fix was blocking develop CI. Safe to remove
+  # once 11.0.97 is over 24h old (after 2027-01-02 15:25 UTC).
+  - 'ep_align@11.0.97'
   - '@radix-ui/primitive@1.1.5'
   - '@radix-ui/react-collection@1.1.12'
   - '@radix-ui/react-context@1.2.0'

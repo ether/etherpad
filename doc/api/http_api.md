@@ -10,11 +10,29 @@ The API gives another web application control of the pads. The basic functions a
 
 The API is designed in a way, so you can reuse your existing user system with their permissions, and map it to Etherpad. Means: Your web application still has to do authentication, but you can tell Etherpad via the api, which visitors should get which permissions. This allows Etherpad to fit into any web application and extend it with real-time functionality. You can embed the pads via an iframe into your website.
 
-Take a look at [HTTP API client libraries](https://github.com/ether/etherpad-lite/wiki/HTTP-API-client-libraries) to check if a library in your favorite programming language is available.
+Client libraries can be generated from the [OpenAPI definitions](#openapi) below.
 
 ### OpenAPI
 
 OpenAPI (formerly swagger) definitions are exposed under `/api/openapi.json` (latest) and `/api/{version}/openapi.json`. You can use official tools like [Swagger Editor](https://editor.swagger.io/) to view and explore them.
+
+### Client libraries and integrations
+
+The API is plain HTTP, so any HTTP client works, and you can generate a client in most languages from the OpenAPI definitions. These libraries and integrations were still maintained when this list was last checked (December 2026). A library that authenticates with an API key, such as PyEtherpadLite, needs `authenticationMethod` set to `apikey` in `settings.json` (see [Authentication](#authentication)).
+
+Libraries:
+
+* Python: [PyEtherpadLite](https://github.com/Alienmaster/PyEtherpadLite) (`pip install pyetherpadlite`).
+* Rust: [opentalk-etherpad-client](https://crates.io/crates/opentalk-etherpad-client), written for OpenTalk; it covers the calls OpenTalk needs, not the whole API.
+* Node.js, real time: [etherpad-cli-client](https://github.com/ether/etherpad-cli-client) does not use the HTTP API. It connects to a pad the way a browser does, to read changes as they happen or to add text, from Node.js code or the command line. It only works while `loadTest` is enabled, which turns off authentication for the whole instance, so use it on test instances only (see [Load testing](../deployment.md#load-testing)).
+
+Applications that embed Etherpad:
+
+* Nextcloud: [Etherpad integration for Nextcloud](https://github.com/ether/etherpad-integration-for-nextcloud) and [Ownpad](https://github.com/otetard/ownpad).
+* MediaWiki: [Extension:EtherpadLite](https://www.mediawiki.org/wiki/Extension:EtherpadLite).
+* Moodle: [mod_etherpadlite](https://github.com/moodlehu/moodle-mod_etherpadlite).
+
+If you maintain another library or integration, open a pull request that adds it here.
 
 ## Examples
 
@@ -87,7 +105,7 @@ A portal (such as WordPress) wants to transform the contents of a pad that multi
 
 Portal retrieves the contents of the pad for entry into the db as a blog post:
 
-> Request: `http://pad.domain/api/1/getText?&padID=g.s8oes9dhwrvt0zif$123`
+> Request: `http://pad.domain/api/1/getText?padID=g.s8oes9dhwrvt0zif$123`
 >
 > Response: `{code: 0, message:"ok", data: {text:"Welcome Text"}}`
 
@@ -163,6 +181,8 @@ Responses are valid JSON in the following format:
 
 Authentication works via an OAuth token that is sent with each request as an Authorization header, i.e. `Authorization: Bearer YOUR_TOKEN`. You can add new clients that can sign in via the API by adding new entries to the sso section in the settings.json.
 
+If `authenticationMethod` is set to `apikey` in `settings.json` (the default is `sso`), the API uses a single key instead: Etherpad reads it from `APIKEY.txt` in the Etherpad folder, and creates that file with a random key if it is missing. Send it with each request as an `apikey` parameter (query string or POST body) or `apikey` header.
+
 
 #### Example for browser login clients
 
@@ -182,15 +202,15 @@ This example illustrates how to add a new client that can sign in via the API us
 #### Example for services
 
 This example illustrates how to add a new client that can sign in via the API using the client credentials method. This method is used for services trying to sign in to the API where there is no browser.
-E.g. a service that creates a pad for a user or a service that inserts a text into a pad. Just make sure that the secret is complex enough as anybody who knows the secret can access the API.
+E.g. a service that creates a pad for a user or a service that inserts a text into a pad. A token issued to such a client has full access to the HTTP API, so the client secret must be long and random (for example the output of `openssl rand -hex 32`); never use the placeholder below as it is.
 
 ```json
       {
   "client_id": "client_credentials",
   "redirect_uris": [],
   "response_types": [],
-  "grant_types": ["code"],
-  "client_secret": "client_credentials",
+  "grant_types": ["client_credentials"],
+  "client_secret": "<long random secret>",
   "extraParams": [
     {
       "name": "admin",
@@ -202,7 +222,7 @@ E.g. a service that creates a pad for a user or a service that inserts a text in
 
 Obtain a Bearer token:
 
-`curl --request POST --url 'https://your.server.tld/oidc/token' --header 'content-type: application/x-www-form-urlencoded' --data grant_type=client_credentials --data client_id=client_credentials --data client_secret=client_credentials`
+`curl --request POST --url 'https://your.server.tld/oidc/token' --header 'content-type: application/x-www-form-urlencoded' --data grant_type=client_credentials --data client_id=client_credentials --data-urlencode 'client_secret=<long random secret>'`
 
 
 ### Node Interoperability
@@ -319,12 +339,14 @@ This endpoint is **disabled by default** and is gated on `gdprAuthorErasure.enab
 * `{code: 1, message:"authorID is required", data: null}`
 
 ### Session
-Sessions can be created between a group and an author. This allows an author to access more than one group. The sessionID will be set as a cookie to the client and is valid until a certain date. The session cookie can also contain multiple comma-separated sessionIDs, allowing a user to edit pads in different groups at the same time. Only users with a valid session for this group, can access group pads. You can create a session after you authenticated the user at your web application, to give them access to the pads. You should save the sessionID of this session and delete it after the user logged out.
+Sessions can be created between a group and an author. This allows an author to access more than one group. The sessionID will be set as a cookie to the client and is valid until a certain date. The session cookie can also contain multiple comma-separated sessionIDs, allowing a user to edit pads in different groups at the same time. Only users with a valid session for this group, can access group pads. At most 100 session IDs per connection are considered. You can create a session after you authenticated the user at your web application, to give them access to the pads. You should save the sessionID of this session and delete it after the user logged out.
 
 #### createSession(groupID, authorID, validUntil)
 * API >= 1
 
 creates a new session. validUntil is an unix timestamp in seconds
+
+When validUntil passes, open pad connections that rely on the session are disconnected by the server's periodic re-check, normally within a minute (longer on a server with many open connections).
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {sessionID: "s.s8oes9dhwrvt0zif"}}`
@@ -337,6 +359,8 @@ creates a new session. validUntil is an unix timestamp in seconds
 * API >= 1
 
 deletes a session
+
+Open pad connections that relied on this session are re-checked and disconnected straight away on the server that handles the call.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
@@ -478,6 +502,7 @@ returns an object of diffs from 2 points in a pad
 
 *Example returns:*
 * `{"code":0,"message":"ok","data":{"html":"<style>\n.authora_HKIv23mEbachFYfH {background-color: #a979d9}\n.authora_n4gEeMLsv1GivNeh {background-color: #a9b5d9}\n.removed {text-decoration: line-through; -ms-filter:'progid:DXImageTransform.Microsoft.Alpha(Opacity=80)'; filter: alpha(opacity=80); opacity: 0.8; }\n</style>Welcome to Etherpad!<br><br>This pad text is synchronized as you type, so that everyone viewing this page sees the same text. This allows you to collaborate seamlessly on documents!<br><br>Get involved with Etherpad at <a href=\"http&#x3a;&#x2F;&#x2F;etherpad&#x2e;org\">http:&#x2F;&#x2F;etherpad.org</a><br><span class=\"authora_HKIv23mEbachFYfH\">aw</span><br><br>","authors":["a.HKIv23mEbachFYfH",""]}}`
+* `{code: 1, message:"Invalid revision range. startRev: 2 endRev: 1", data: null}`
 * `{"code":4,"message":"no or wrong API Key","data":null}`
 
 #### restoreRevision(padId, rev, [authorId])
@@ -544,7 +569,7 @@ pad without the creator's author cookie.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {deletionToken: "…32-char random string…"}}`
-* `{code: 0, message:"ok", data: {deletionToken: null}}` — pad already existed
+* `{code: 0, message:"ok", data: {deletionToken: null}}` if the pad already existed
 * `{code: 1, message:"padID does already exist", data: null}`
 * `{code: 1, message:"malformed padID: Remove special characters", data: null}`
 
@@ -609,7 +634,7 @@ deletes a pad.
 
 `deletionToken` is the one-shot recovery token returned by `createPad` /
 `createGroupPad`. An apikey-authenticated caller can pass any (or no) token
-and the call still succeeds — trusted admins bypass the check. An
+and the call still succeeds: trusted admins bypass the check. An
 unauthenticated caller (or a caller that explicitly passes a wrong token)
 is rejected with `invalid deletionToken` unless the operator has set
 `allowPadDeletionByAllUsers: true` in `settings.json`, in which case the
@@ -628,6 +653,7 @@ copies a pad with full history and chat. If force is true and the destination pa
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 #### copyPadWithoutHistory(sourceID, destinationID, [force=false], [authorId])
 * API >= 1.2.15
@@ -639,6 +665,7 @@ Note that all the revisions will be lost! In most of the cases one should use `c
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 #### movePad(sourceID, destinationID[, force=false])
 * API >= 1.2.9
@@ -649,12 +676,13 @@ A move is a rename, so the pad's `deletionToken` travels with it: the token
 issued for `sourceID` keeps working against `destinationID`, and the creator is
 not handed a second token when they open the renamed pad. When `force`
 overwrites an existing destination pad, that pad's own token is discarded along
-with its content. **copyPad** does not do this — a copy is a separate pad and
+with its content. **copyPad** does not do this: a copy is a separate pad and
 gets its own token.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
+* `{code: 1, message:"destinationID is the same as sourceID", data: null}`
 
 #### compactPad(padID, [keepRevisions])
 * API >= 1.3.1
@@ -663,9 +691,9 @@ collapses the pad's revision history to reclaim database space (issue #6194). Wr
 
 **Gated on `settings.cleanup.enabled = true`** (matches the admin/Cleanup path). The endpoint returns an error if cleanup isn't enabled in `settings.json`, so the public API can't bypass the same opt-in switch the admin UI requires.
 
-When `keepRevisions` is omitted (or null), all history is collapsed into a single base revision that reproduces the current pad text — equivalent to a freshly-imported pad. When set to a positive integer N, the pad keeps only its last N revisions.
+When `keepRevisions` is omitted (or null), all history is collapsed into a single base revision that reproduces the current pad text, equivalent to a freshly-imported pad. When set to a positive integer N, the pad keeps only its last N revisions.
 
-Pad text and chat are preserved in both modes. Saved-revision bookmarks are cleared. **This operation is destructive — export the pad first (for example via the `/p/:padID/export/etherpad` export endpoint) if you need a full-history backup.**
+Pad text and chat are preserved in both modes. Saved-revision bookmarks are cleared. **This operation is destructive: export the pad first (for example via the `/p/:padID/export/etherpad` export endpoint) if you need a full-history backup.**
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {ok: true, mode: "all"}}`
@@ -697,6 +725,8 @@ returns the id of the pad mapped to the given read-only id. The query parameter 
 
 sets a boolean for the public status of a group pad
 
+Setting it to false disconnects open connections to the pad that have no valid session for its group.
+
 *Example returns:*
 * `{code: 0, message:"ok", data: null}`
 * `{code: 1, message:"padID does not exist", data: null}`
@@ -717,7 +747,7 @@ return true of false
 
 returns an array of authors who contributed to this pad
 
-The synthetic `a.etherpad-system` author (used internally when content is inserted without an explicit `authorId` — HTTP API `setText`/`appendText`/`setHTML` calls without `authorId`, server-side imports, plugins like `ep_post_data`) is omitted from the returned list.
+The synthetic `a.etherpad-system` author (used internally when content is inserted without an explicit `authorId`, e.g. HTTP API `setText`/`appendText`/`setHTML` calls without `authorId`, server-side imports, plugins like `ep_post_data`) is omitted from the returned list.
 
 *Example returns:*
 * `{code: 0, message:"ok", data: {authorIDs : ["a.s8oes9dhwrvt0zif", "a.akf8finncvomlqva"]}`
@@ -802,5 +832,5 @@ Returns an outdated-version signal intended for the pad-side gritter.
 }
 ```
 
-`outdated` is `"minor"` only when the running server is at least one minor version behind the latest published release AND the request resolves to the pad's first author. Otherwise it is `null`. Result is cached per `(padId, authorId)` for 60s. The endpoint is disabled entirely when `updates.tier = 'off'`.
+`outdated` is `"minor"` only when the running server is at least one minor version behind the latest published release AND the request resolves to the pad's first author. Otherwise it is `null`. Result is cached per `(padId, authorId)` for 60s. The endpoint is disabled entirely when `updates.tier = 'off'`; the pad client then receives `clientVars.updateCheck: false` and does not call it.
 

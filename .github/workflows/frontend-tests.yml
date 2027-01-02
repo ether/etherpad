@@ -15,6 +15,8 @@ jobs:
   playwright-chrome:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # Fail, not skip, oidc_login_state.spec.ts if the OIDC UI is missing.
+      CI_REQUIRE_OIDC_UI: "true"
     name: Playwright Chrome
     runs-on: ubuntu-latest
     steps:
@@ -35,18 +37,21 @@ jobs:
           key: ${{ runner.os }}-playwright-${{ hashFiles('src/package.json', 'pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-playwright-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
       - name: Use Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: '26'
           cache: pnpm
       -
         name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile
+      -
+        name: Build the OIDC login pages
+        run: pnpm --filter ui run build-copy
       -
         name: Create settings.json
         run: cp ./src/tests/settings.json settings.json
@@ -88,6 +93,8 @@ jobs:
   playwright-firefox:
     env:
         PNPM_HOME: ~/.pnpm-store
+        # Fail, not skip, oidc_login_state.spec.ts if the OIDC UI is missing.
+        CI_REQUIRE_OIDC_UI: "true"
     name: Playwright Firefox
     runs-on: ubuntu-latest
     steps:
@@ -107,17 +114,19 @@ jobs:
           key: ${{ runner.os }}-playwright-${{ hashFiles('src/package.json', 'pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-playwright-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
       - name: Use Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: '26'
           cache: pnpm
       - name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile
+      - name: Build the OIDC login pages
+        run: pnpm --filter ui run build-copy
       - name: Create settings.json
         run: cp ./src/tests/settings.json settings.json
       - name: Run the frontend tests
@@ -164,6 +173,8 @@ jobs:
   playwright-chrome-with-plugins:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # Fail, not skip, oidc_login_state.spec.ts if the OIDC UI is missing.
+      CI_REQUIRE_OIDC_UI: "true"
     name: Playwright Chrome with plugins
     runs-on: ubuntu-latest
     steps:
@@ -183,14 +194,14 @@ jobs:
           key: ${{ runner.os }}-playwright-${{ hashFiles('src/package.json', 'pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-playwright-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
       - name: Use Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: '26'
           cache: pnpm
       - name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile
@@ -224,6 +235,8 @@ jobs:
           ep_spellcheck
           ep_subscript_and_superscript
           ep_table_of_contents
+      - name: Build the OIDC login pages
+        run: pnpm --filter ui run build-copy
       - name: Create settings.json
         run: cp ./src/tests/settings.json settings.json
       - name: Run the frontend tests
@@ -265,6 +278,8 @@ jobs:
   playwright-firefox-with-plugins:
     env:
       PNPM_HOME: ~/.pnpm-store
+      # Fail, not skip, oidc_login_state.spec.ts if the OIDC UI is missing.
+      CI_REQUIRE_OIDC_UI: "true"
     name: Playwright Firefox with plugins
     runs-on: ubuntu-latest
     steps:
@@ -284,14 +299,14 @@ jobs:
           key: ${{ runner.os }}-playwright-${{ hashFiles('src/package.json', 'pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-playwright-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
       - name: Use Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: '26'
           cache: pnpm
       - name: Install all dependencies and symlink for ep_etherpad-lite
         run: pnpm install --frozen-lockfile
@@ -313,6 +328,8 @@ jobs:
           ep_spellcheck
           ep_subscript_and_superscript
           ep_table_of_contents
+      - name: Build the OIDC login pages
+        run: pnpm --filter ui run build-copy
       - name: Create settings.json
         run: cp ./src/tests/settings.json settings.json
       - name: Run the frontend tests

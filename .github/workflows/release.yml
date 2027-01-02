@@ -13,6 +13,11 @@ on:
           - patch
           - minor
           - major
+      allow_signers_change:
+        description: 'Set only for a release that intentionally adds or removes a signing key in src/node/updater/allowed_signers'
+        required: false
+        default: false
+        type: boolean
 
 env:
   PNPM_HOME: ~/.pnpm-store
@@ -21,12 +26,15 @@ jobs:
   releases:
     runs-on: ubuntu-latest
     steps:
+      # Read-only checkouts with the default token: this job runs third-party
+      # install scripts, so it must never hold a write-capable token. Nothing
+      # is pushed here anyway - the bundles go to sign-and-push.
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-            repository: ether/etherpad-lite
+            repository: ether/etherpad
             path: etherpad
-            token: '${{ secrets.ETHER_RELEASE_TOKEN }}'
+            persist-credentials: false
             fetch-depth: '0'
             fetch-tags: 'true'
       - name: Checkout master
@@ -46,7 +54,7 @@ jobs:
         with:
           repository: ether/ether.github.com
           path: ether.github.com
-          token: '${{ secrets.ETHER_RELEASE_TOKEN }}'
+          persist-credentials: false
       - uses: actions/cache@v6
         name: Cache pnpm store
         with:
@@ -54,7 +62,7 @@ jobs:
           key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
           restore-keys: |
             ${{ runner.os }}-pnpm-store-
-      - uses: pnpm/action-setup@v6.1.0
+      - uses: pnpm/action-setup@v6.1.1
         name: Install pnpm
         with:
           run_install: false
@@ -64,7 +72,7 @@ jobs:
       - name: Use Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: '26'
           cache: pnpm
           cache-dependency-path: etherpad/pnpm-lock.yaml
       - name: Install dependencies ether.github.com
@@ -87,11 +95,147 @@ jobs:
           version: 2.0.18
       - name: Prepare release
         working-directory: etherpad
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
         run: |
           cd bin
           pnpm install
-          pnpm run release ${{ inputs.release_type }}
-      - name: Push after release
-        working-directory: etherpad
+          pnpm run release "$RELEASE_TYPE"
+      # Bundle the result instead of pushing it: signing happens on a separate
+      # runner that never runs dependency install scripts, so the signing key
+      # is not present while third-party code runs.
+      - name: Bundle release refs
         run: |
-          ./bin/push-after-release.sh
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release"
+          VERSION=$(jq -r .version etherpad/src/package.json)
+          echo "$VERSION" > "$RUNNER_TEMP/release/version"
+          (cd etherpad && git bundle create "$RUNNER_TEMP/release/etherpad.bundle" \
+            refs/heads/master refs/heads/develop \
+            "refs/tags/$VERSION" "refs/tags/v$VERSION" \
+            ^origin/master ^origin/develop)
+          (cd ether.github.com && git bundle create "$RUNNER_TEMP/release/website.bundle" \
+            refs/heads/master ^origin/master)
+      - name: Upload release bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundles
+          path: ${{ runner.temp }}/release
+          retention-days: 1
+
+  # Signs the release tags and pushes them. Fresh runner, no setup-node, no
+  # pnpm: only git and the bundled refs from the previous job.
+  sign-and-push:
+    needs: releases
+    runs-on: ubuntu-latest
+    # The tag-signing key is an environment secret, limited to this job.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Get release token from GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ether
+          repositories: etherpad,ether.github.com
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+            repository: ether/etherpad
+            path: etherpad
+            token: ${{ steps.app-token.outputs.token }}
+            fetch-depth: '0'
+            fetch-tags: 'true'
+      - name: Checkout website repository
+        uses: actions/checkout@v7
+        with:
+          repository: ether/ether.github.com
+          path: ether.github.com
+          token: ${{ steps.app-token.outputs.token }}
+      - name: Download release bundles
+        uses: actions/download-artifact@v8
+        with:
+          name: release-bundles
+          path: ${{ runner.temp }}/release
+      - name: Sign tags and push
+        env:
+          SIGNING_KEY: ${{ secrets.RELEASE_TAG_SIGNING_KEY }}
+          REQUIRE_SIGNED: ${{ vars.RELEASE_REQUIRE_SIGNED_TAGS }}
+          ALLOW_SIGNERS_CHANGE: ${{ inputs.allow_signers_change }}
+        run: |
+          set -euo pipefail
+          VERSION=$(cat "$RUNNER_TEMP/release/version")
+          # The version comes from an artifact; never let it become a ref name.
+          if ! printf '%s' "$VERSION" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::unexpected version in the release bundle: '$VERSION'"
+            exit 1
+          fi
+          git config --global user.name "Etherpad Release Bot"
+          git config --global user.email "noreply@etherpad.org"
+
+          # Where origin/master points before the bundle lands. bin/release.ts
+          # always makes the release commit with `git merge --no-ff`, so its
+          # first parent must be this commit.
+          (cd etherpad && git fetch origin master)
+          OLD_MASTER=$(cd etherpad && git rev-parse refs/remotes/origin/master)
+
+          # Detach first so fetching can update the checked-out branch.
+          (cd etherpad && git checkout --detach)
+          (cd etherpad && git fetch "$RUNNER_TEMP/release/etherpad.bundle" \
+            refs/heads/master:refs/heads/master \
+            refs/heads/develop:refs/heads/develop \
+            "refs/tags/$VERSION:refs/tags/$VERSION" \
+            "refs/tags/v$VERSION:refs/tags/v$VERSION")
+
+          # The release commit must be a merge on top of the real master.
+          FIRST_PARENT=$(cd etherpad && git rev-parse refs/heads/master^1 || true)
+          if [ "$FIRST_PARENT" != "$OLD_MASTER" ]; then
+            echo "::error::release commit is not a merge of $OLD_MASTER (first parent: ${FIRST_PARENT:-none})"
+            exit 1
+          fi
+
+          # Both tags must point at the very commit master points at.
+          MASTER=$(cd etherpad && git rev-parse refs/heads/master)
+          for T in "$VERSION" "v$VERSION"; do
+            TAG_COMMIT=$(cd etherpad && git rev-parse "refs/tags/$T^{commit}")
+            if [ "$TAG_COMMIT" != "$MASTER" ]; then
+              echo "::error::tag $T does not point at the release commit ($TAG_COMMIT != $MASTER)"
+              exit 1
+            fi
+          done
+
+          # A tree that already lists trusted keys must be signed: otherwise
+          # anyone who can drop a key into allowed_signers gets an unsigned
+          # release that later installs trust.
+          KEYS=$(cd etherpad && { git show "refs/tags/v$VERSION:src/node/updater/allowed_signers" 2>/dev/null || true; } \
+            | { grep -cvE '^[[:space:]]*(#|$)' || true; })
+          TRUSTS_KEYS=0
+          if [ "${KEYS:-0}" -gt 0 ]; then TRUSTS_KEYS=1; fi
+          REQUIRE_SIGNED_NORMALISED=$(echo "${REQUIRE_SIGNED:-}" | tr '[:upper:]' '[:lower:]')
+
+          if [ -n "$SIGNING_KEY" ]; then
+            KEY_FILE="$RUNNER_TEMP/release-tag-signing-key"
+            (umask 077; printf '%s\n' "$SIGNING_KEY" > "$KEY_FILE")
+            trap 'rm -f "$KEY_FILE"' EXIT
+            (cd etherpad && ./bin/sign-release-tags.sh "$VERSION" "$KEY_FILE")
+          elif [ "$TRUSTS_KEYS" = "1" ] || \
+               [ "$REQUIRE_SIGNED_NORMALISED" = "true" ] || \
+               [ "$REQUIRE_SIGNED_NORMALISED" = "1" ] || \
+               [ "$REQUIRE_SIGNED_NORMALISED" = "yes" ]; then
+            echo "::error::RELEASE_TAG_SIGNING_KEY is not set but this release needs signed tags (trusted keys in allowed_signers: $TRUSTS_KEYS, RELEASE_REQUIRE_SIGNED_TAGS: ${REQUIRE_SIGNED:-unset})"
+            exit 1
+          else
+            echo "::warning::RELEASE_TAG_SIGNING_KEY is not set; release tags will be unsigned"
+          fi
+
+          # Same order as bin/push-after-release.sh: etherpad first, then website.
+          (cd etherpad && git push --atomic origin master develop "$VERSION" "v$VERSION")
+          (cd ether.github.com && git fetch "$RUNNER_TEMP/release/website.bundle" \
+            refs/heads/master:refs/remotes/bundle/master)
+          (cd ether.github.com && git push origin refs/remotes/bundle/master:refs/heads/master)
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-tag-signing-key"

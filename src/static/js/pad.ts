@@ -56,6 +56,7 @@ const socketio = require('./socketio');
 const hooks = require('./pluginfw/hooks');
 import {showPrivacyBannerIfEnabled} from './privacy_banner';
 import {maybeShowOutdatedNotice} from './pad_outdated_notice';
+import {showPadRetentionNotice} from './pad_retention_notice';
 
 // This array represents all GET-parameters which can be used to change a setting.
 //   name:     the parameter-name, eg  `?noColors=true`  =>  `noColors`
@@ -256,11 +257,84 @@ const normalizeChatOptions = (options) => {
   return options;
 };
 
+// When suppressPadDeletionTokenModal is on (#7996) the creator still receives
+// the token in clientVars on first arrival, but the modal that would normally
+// display it is hidden. The server keeps only a hash and never sends the token
+// again, so this browser keeps it (see saveDeletionToken) and offers it as a
+// toggle in the user settings instead: turning it on shows the token and
+// copies it to the clipboard.
+const revealDeletionTokenInSettings = (token: string) => {
+  const $row = $('#delete-pad-token-reveal');
+  if ($row.length === 0) return;
+  const $toggle = $('#delete-pad-token-toggle');
+  const $panel = $('#delete-pad-token-reveal-panel');
+  const $input = $('#delete-pad-token-reveal-value');
+  const $status = $('#delete-pad-token-reveal-status');
+  $row.prop('hidden', false);
+  $toggle.prop('checked', false).off('change.gdpr').on('change.gdpr', async () => {
+    $status.text('');
+    if (!$toggle.prop('checked')) {
+      $input.val('');
+      $panel.prop('hidden', true);
+      return;
+    }
+    $input.val(token);
+    $panel.prop('hidden', false);
+    const input = $input[0] as HTMLInputElement;
+    // Select the value so it can still be copied by hand if the clipboard
+    // write below is refused (e.g. on a non-secure origin).
+    input.select();
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(token);
+      copied = true;
+    } catch (_e) {
+      input.select();
+      copied = document.execCommand('copy');
+    }
+    if (copied) $status.text(html10n.get('pad.deletionToken.copied'));
+  });
+};
+
+// Under suppressPadDeletionTokenModal the creator may want the token long after
+// the one load it was sent on, so keep it in this browser, keyed by pad. Anyone
+// able to read this storage could already delete the pad as the creator.
+const deletionTokenStorageKey = () => `padDeletionToken:${clientVars.padId}`;
+const saveDeletionToken = (token: string) => {
+  try {
+    localStorage.setItem(deletionTokenStorageKey(), token);
+  } catch (_e) { /* storage unavailable: the toggle lasts this page load only */ }
+};
+const savedDeletionToken = (): string | null => {
+  try {
+    return localStorage.getItem(deletionTokenStorageKey());
+  } catch (_e) {
+    return null;
+  }
+};
+const forgetDeletionToken = () => {
+  try {
+    localStorage.removeItem(deletionTokenStorageKey());
+  } catch (_e) { /* nothing stored */ }
+};
+
 // Surfaces the one-time pad deletion token when the server sends it in
 // clientVars (creator session, first CLIENT_READY). The token is cleared from
 // clientVars on acknowledgement so it is not re-exposed to later code paths.
 const showDeletionTokenModalIfPresent = () => {
-  const token: string | null = (window as any).clientVars?.padDeletionToken;
+  const cv = (window as any).clientVars;
+  // Operators can hide the interrupting modal without widening deletion rights
+  // (issue #7996): the token is still issued and still works, it is offered
+  // from the user settings instead of pushed in the creator's face on arrival.
+  if (cv?.suppressPadDeletionTokenModal) {
+    if (cv.padDeletionToken) saveDeletionToken(cv.padDeletionToken);
+    const saved = cv.padDeletionToken || savedDeletionToken();
+    // Only where this browser can delete the pad, so a token saved for a pad
+    // that was since deleted and recreated by someone else is not offered.
+    if (saved && cv.canDeletePad) revealDeletionTokenInSettings(saved);
+    return;
+  }
+  const token: string | null = cv?.padDeletionToken;
   if (!token) return;
   const $modal = $('#deletiontoken-modal');
   const $input = $('#deletiontoken-value');
@@ -505,7 +579,10 @@ const handshake = async () => {
       }
 
     } else if (obj.disconnect) {
-      if (obj.disconnect === 'deleted') forgetRecentPad();
+      if (obj.disconnect === 'deleted') {
+        forgetRecentPad();
+        forgetDeletionToken();
+      }
       padconnectionstatus.disconnected(obj.disconnect);
       socket.disconnect();
 
@@ -610,6 +687,7 @@ const pad = {
         .prop('checked', view.fadeInactiveAuthorColors !== false);
     $('#padsettings-options-linenoscheck').prop('checked', view.showLineNumbers !== false);
     $('#padsettings-options-rtlcheck').prop('checked', !!view.rtlIsTrue);
+    $('#padsettings-options-darkmode').prop('checked', view.darkMode === true);
     $('#padsettings-viewfontmenu').val(view.padFontFamily || '');
     // When no pad-wide lang is set, reflect the language html10n actually
     // detected and rendered (e.g. from the browser) instead of defaulting the
@@ -619,6 +697,48 @@ const pad = {
     $('#padsettings-options-stickychat, #padsettings-options-chatandusers')
         .prop('disabled', padOptions.showChat === false);
     if ($('select').niceSelect) $('select').niceSelect('update');
+  },
+  // Pad-wide dark mode (view.darkMode). Only a ticked box (true) does
+  // anything: it makes dark the default for viewers who have not picked a
+  // theme themselves, and with enforce on it applies to everyone. Unticked
+  // (false), never set, pad-wide settings off or dark mode off on the server
+  // all return null, which keeps the old behaviour: the viewer's OS preference
+  // and their own toggle decide.
+  getEffectiveDarkMode: () => {
+    const cv = window.clientVars;
+    if (!cv.enableDarkMode || !cv.enablePadWideSettings) return null;
+    if (pad.padOptions?.view?.darkMode !== true) return null;
+    if (pad.isPadSettingsEnforcedForMe()) return true;
+    // Not enforced: the viewer's own choice wins over the pad default.
+    if (skinVariants.isWhiteModeEnabledInLocalStorage()) return false;
+    return true;
+  },
+  _padDarkModeApplied: false,
+  applyDarkMode: (initial = false) => {
+    if (!window.clientVars.enableDarkMode) return;
+    if (window.location.hash.toLowerCase() === '#skinvariantsbuilder') return;
+    let dark = pad.getEffectiveDarkMode();
+    if (dark == null) {
+      // The theme is the viewer's own business, as before this option. Decide
+      // it on first load, or when a pad-wide dark mode has just been removed;
+      // otherwise leave it to the viewer's toggle.
+      if (!initial && !pad._padDarkModeApplied) return;
+      pad._padDarkModeApplied = false;
+      dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) &&
+          !skinVariants.isWhiteModeEnabledInLocalStorage();
+    } else {
+      pad._padDarkModeApplied = true;
+    }
+    // Always re-apply dark: it also reaches the editor iframes, which do not
+    // exist yet when the pre-paint script in pad.html runs.
+    if (dark) {
+      skinVariants.updateSkinVariantsClasses(
+          ['super-dark-editor', 'dark-background', 'super-dark-toolbar']);
+    } else if (skinVariants.isDarkMode()) {
+      skinVariants.updateSkinVariantsClasses(
+          ['super-light-toolbar super-light-editor light-background']);
+    }
+    $('#options-darkmode').prop('checked', skinVariants.isDarkMode());
   },
   refreshMyViewControls: () => {
     const effectiveOptions = pad.getEffectivePadOptions();
@@ -663,6 +783,14 @@ const pad = {
         break;
       case 'showAuthorColors':
         padcookie.setPref('showAuthorshipColors', value);
+        break;
+      case 'darkMode':
+        // Called when the creator changes the pad-wide value. Their own choice
+        // (ep_darkMode in localStorage, read by the no-flash script in
+        // pad.html) is cleared rather than set, so their view follows the pad
+        // value when ticked and goes back to their OS preference when
+        // unticked, without pinning a theme on every other pad.
+        localStorage.removeItem('ep_darkMode');
         break;
       default:
         padcookie.setPref(key, value);
@@ -717,7 +845,7 @@ const pad = {
       $('#colorpicker').farbtastic({callback: '#mycolorpickerpreview', width: 220});
       $('#readonlyinput').on('click', () => { padeditbar.setEmbedLinks(); });
       padcookie.init();
-      padMode.init();
+      padMode.init(() => pad.collabClient?.flushPendingChanges());
       await handshake();
       this._afterHandshake();
     })());
@@ -731,6 +859,10 @@ const pad = {
     padcookie.init(); // initialize the cookies
     pad.initTime = +(new Date());
     pad.padOptions = clientVars.initialOptions;
+    // Apply a pad-wide dark mode as soon as the pad options are known, before
+    // the editor loads, so the loading screen is already in the right theme.
+    // postAceInit applies it again to reach the editor iframes.
+    if (pad.getEffectiveDarkMode() != null) pad.applyDarkMode();
 
     pad.myUserInfo = {
       userId: clientVars.userId,
@@ -777,6 +909,10 @@ const pad = {
       if (settings.useMonospaceFontGlobal === true) {
         pad.changeViewOption('padFontFamily', 'RobotoMono');
       }
+      // The live view is now in place, so history mode can copy it. History
+      // keeps following the editor after this, so plugins that change the
+      // view later (e.g. in postAceInit) are picked up as well.
+      padMode.onLiveViewReady();
 
       // Prevent sticky chat or chat and users to be checked for mobiles
       const checkChatAndUsersVisibility = (x) => {
@@ -791,9 +927,7 @@ const pad = {
 
       $('#editorcontainer').addClass('initialized');
 
-      if (window.location.hash.toLowerCase() !== '#skinvariantsbuilder' && window.clientVars.enableDarkMode && (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) && !skinVariants.isWhiteModeEnabledInLocalStorage()) {
-        skinVariants.updateSkinVariantsClasses(['super-dark-editor', 'dark-background', 'super-dark-toolbar']);
-      }
+      pad.applyDarkMode(true);
       if (window.clientVars.enableDarkMode) {
         $('#theme-toggle-row').prop('hidden', false);
         $('#options-darkmode').prop('checked', skinVariants.isDarkMode());
@@ -801,6 +935,7 @@ const pad = {
 
       showDeletionTokenModalIfPresent();
       showPrivacyBannerIfEnabled((clientVars as any).privacyBanner);
+      showPadRetentionNotice((clientVars as any).padRetention);
       void maybeShowOutdatedNotice();
 
       hooks.aCallAll('postAceInit', {ace: padeditor.ace, clientVars, pad});
@@ -965,6 +1100,7 @@ const pad = {
       pad.applyChatAndUsers(!!effectiveOptions.chatAndUsers);
       if (!effectiveOptions.chatAndUsers) pad.applyStickyChat(!!effectiveOptions.alwaysShowChat);
     }
+    pad.applyDarkMode();
     pad.refreshMyViewControls();
   },
   handleOptionsChange: (opts) => {

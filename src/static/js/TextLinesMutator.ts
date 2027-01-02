@@ -196,6 +196,17 @@ class TextLinesMutator {
   }
 
   /**
+   * Gets a string of joined lines after the end of the splice.
+   *
+   * @param {number} k - number of lines
+   * @returns {string} joined lines
+   */
+  _nextKLinesText(k: number) {
+    const m = this._curSplice[0] + this._curSplice[1];
+    return this._linesSlice(m, m + k).join('');
+  }
+
+  /**
    * Remove whole lines from lines array.
    *
    * @param {number} L - number of lines to remove
@@ -205,26 +216,15 @@ class TextLinesMutator {
     if (!L) return '';
     if (!this._inSplice) this._enterSplice();
 
-    /**
-     * Gets a string of joined lines after the end of the splice.
-     *
-     * @param {number} k - number of lines
-     * @returns {string} joined lines
-     */
-    const nextKLinesText = (k: number) => {
-      const m = this._curSplice[0] + this._curSplice[1];
-      return this._linesSlice(m, m + k).join('');
-    };
-
     let removed = '';
     if (this._isCurLineInSplice()) {
       if (this._curCol === 0) {
         removed = this._curSplice[this._curSplice.length - 1] as string;
         this._curSplice.length--;
-        removed += nextKLinesText(L - 1);
+        removed += this._nextKLinesText(L - 1);
         this._curSplice[1] += L - 1;
       } else {
-        removed = nextKLinesText(L - 1);
+        removed = this._nextKLinesText(L - 1);
         this._curSplice[1] += L - 1;
         const sline = this._curSplice.length - 1;
         removed = (this._curSplice[sline] as string).substring(this._curCol) + removed;
@@ -233,7 +233,7 @@ class TextLinesMutator {
         this._curSplice[1] += 1;
       }
     } else {
-      removed = nextKLinesText(L);
+      removed = this._nextKLinesText(L);
       this._curSplice[1] += L;
     }
     return removed;

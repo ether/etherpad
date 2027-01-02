@@ -4,7 +4,8 @@ import path from 'node:path';
 import {LRUCache} from 'lru-cache';
 import {ArgsExpressType} from '../../types/ArgsExpressType';
 import settings, {getEpVersion} from '../../utils/Settings';
-import {getDetectedInstallMethod, stateFilePath} from '../../updater';
+import {revalidateSessionUser} from '../../utils/sessionUser';
+import {getDetectedInstallMethod, resolveStalePendingVerification, stateFilePath} from '../../updater';
 import {evaluatePolicy} from '../../updater/UpdatePolicy';
 import {isMinorOrMoreBehind} from '../../updater/versionCompare';
 import {loadState} from '../../updater/state';
@@ -160,13 +161,15 @@ export const expressCreateServer = (
   // release. Admins who want the endpoint gated to authenticated admin sessions —
   // without disabling the updater entirely — set updates.requireAdminForStatus=true.
   app.get('/admin/update/status', wrapAsync(async (req, res) => {
+    // Re-check the session user against the live settings.users before trusting its flags.
+    revalidateSessionUser(req.session);
     const isAdmin = !!req.session?.user?.is_admin;
     if (settings.updates.requireAdminForStatus) {
       const user = req.session?.user;
       if (!user) return res.status(401).send('Authentication required');
       if (!user.is_admin) return res.status(403).send('Forbidden');
     }
-    const state = await loadState(stateFilePath());
+    const state = await resolveStalePendingVerification();
     const current = getEpVersion();
     const installMethod = getDetectedInstallMethod();
     const policy = state.latest

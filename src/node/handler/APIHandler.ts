@@ -28,8 +28,9 @@ import {Http2ServerRequest} from "node:http2";
 import {publicKeyExported} from "../security/OAuth2Provider";
 import {isApiTokenAuthorized} from "../security/OidcProviderSecurity";
 import {jwtVerify} from "jose";
-import {APIFields, apikey} from './APIKeyHandler'
+import {APIFields, getApiKey} from './APIKeyHandler'
 import crypto from 'node:crypto';
+import * as loginFailureLimiter from '../security/loginFailureLimiter';
 // a list of all functions
 const version:MapArrayType<any> = {};
 
@@ -165,7 +166,7 @@ exports.version = version;
  * @param req express request object
  */
 exports.handle = async function (apiVersion: string, functionName: string, fields: APIFields,
-                                 req: Http2ServerRequest) {
+                                 req: Http2ServerRequest, res?: any) {
   // say goodbye if this is an unknown API version
   if (!(apiVersion in version)) {
     throw new createHTTPError.NotFound('no such api version');
@@ -178,14 +179,41 @@ exports.handle = async function (apiVersion: string, functionName: string, field
 
 
 
-  if (apikey !== null && apikey.trim().length > 0) {
+  // Branch on the live setting rather than on a key captured at import time:
+  // an admin can switch authenticationMethod or rotate the key and apply it
+  // with the in-process restart, which reloads settings but keeps modules
+  // cached. A retired key must not keep authenticating.
+  if (settings.authenticationMethod === 'apikey') {
+    const expected = getApiKey();
+    // Fail closed: apikey mode without a usable key is an error, never a
+    // reason to fall through to the OAuth branch (or to skip auth entirely).
+    if (!expected || expected.trim().length === 0) {
+      throw new createHTTPError.Unauthorized('no or wrong API Key');
+    }
     fields.apikey = fields.apikey || fields.api_key || fields.authorization;
     // Constant-time compare — see crypto.timingSafeEqual docs.
-    const provided = Buffer.from(String(fields.apikey ?? ''), 'utf8');
-    const want = Buffer.from(apikey!.trim(), 'utf8');
-    const ok = provided.length === want.length &&
-        crypto.timingSafeEqual(provided, want);
-    if (!ok) {
+    const want = Buffer.from(expected.trim(), 'utf8');
+    const isKey = (value: unknown) => {
+      const provided = Buffer.from(String(value ?? ''), 'utf8');
+      return provided.length === want.length && crypto.timingSafeEqual(provided, want);
+    };
+    // Repeated wrong keys from one IP are refused with 429 for a while. Only requests that carry a
+    // key count; the header is checked on its own, as below.
+    const keySupplied = [fields.apikey, req.headers.apikey].some((v) => v != null && v !== '');
+    if (keySupplied) {
+      const ip = (req as any).ip;
+      const retryAfter = await loginFailureLimiter.attempt(ip, null, 'apikey');
+      if (retryAfter > 0) {
+        if (typeof res?.setHeader === 'function') res.setHeader('Retry-After', String(retryAfter));
+        throw new createHTTPError.TooManyRequests('too many failed attempts');
+      }
+      if (isKey(fields.apikey) || isKey(req.headers.apikey)) {
+        await loginFailureLimiter.recordSuccess(ip, null, 'apikey');
+      }
+    }
+    // The OpenAPI documents also announce an `apikey` header. Check it on its own: a proxy may use
+    // that header, or `authorization`, for credentials of its own.
+    if (!isKey(fields.apikey) && !isKey(req.headers.apikey)) {
       throw new createHTTPError.Unauthorized('no or wrong API Key');
     }
   } else {

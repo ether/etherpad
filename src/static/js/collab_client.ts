@@ -47,6 +47,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
   let lastCommitTime = 0;
   let initialStartConnectTime = 0;
   let commitDelay = 500;
+  let pendingFlush = null;
 
   const userId = initialUserInfo.userId;
 
@@ -93,10 +94,29 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
   }
 
   const handleUserChanges = () => {
-    if (editor.getInInternationalComposition()) {
-      // handleUserChanges() will be called again once composition ends so there's no need to set up
-      // a future call before returning.
+    const composition = editor.getInInternationalComposition();
+    if (composition) {
+      // History can be requested during composition without another edit to wake the pump.
+      const flush = pendingFlush;
+      if (flush && flush.composition !== composition) {
+        flush.composition = composition;
+        void composition.then(() => {
+          if (pendingFlush === flush) handleUserChanges();
+        });
+      }
       return;
+    }
+    if (pendingFlush) {
+      // Capture local DOM edits even while a previous commit or remote revision is pending.
+      const hasUncommittedChanges = editor.incorporatePendingChanges();
+      if (!committing && !hasUncommittedChanges) {
+        pendingFlush.finish(true);
+        return;
+      }
+      if (!getSocket() || channelState !== 'CONNECTED') {
+        pendingFlush.finish(false);
+        return;
+      }
     }
     const now = Date.now();
     if ((!getSocket()) || channelState === 'CONNECTING') {
@@ -155,6 +175,27 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
       // run again in a few seconds, to detect a disconnect
       setTimeout(handleUserChanges, 3000);
     }
+  };
+
+  const flushPendingChanges = () => {
+    if (pendingFlush) return pendingFlush.promise;
+    let finish: (saved: boolean) => void;
+    const promise = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => finish(false), 15000);
+      finish = (saved) => {
+        clearTimeout(timer);
+        pendingFlush = null;
+        resolve(saved);
+      };
+    });
+    pendingFlush = {promise, finish, composition: null};
+    try {
+      handleUserChanges();
+    } catch (err) {
+      finish(false);
+      console.error('Could not flush pending pad changes', err);
+    }
+    return promise;
   };
 
   const acceptCommit = () => {
@@ -223,6 +264,9 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
           return;
         }
         rev = newRev;
+        // The user can still edit while waiting to enter History. Capture those edits
+        // before applying remote changes, even if the native selection has been cleared.
+        if (pendingFlush) editor.incorporatePendingChanges();
         editor.applyChangesToBase(changeset, author, apool);
       });
     } else if (msg.type === 'ACCEPT_COMMIT') {
@@ -258,6 +302,9 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
         if (author === pad.getUserId()) {
           acceptCommit();
         } else {
+          if (pendingFlush && !editor.getInInternationalComposition()) {
+            editor.incorporatePendingChanges();
+          }
           editor.applyChangesToBase(changeset, author, apool);
         }
         if (newRev === headRev) {
@@ -374,6 +421,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
   const setChannelState = (newChannelState, moreInfo) => {
     if (newChannelState !== channelState) {
       channelState = newChannelState;
+      if (channelState !== 'CONNECTED') pendingFlush?.finish(false);
       callbacks.onChannelStateChange(channelState, moreInfo);
     }
   };
@@ -508,6 +556,7 @@ const getCollabClient = (ace2editor, serverVars, initialUserInfo, options, _pad)
     getCurrentRevisionNumber,
     getMissedChanges,
     hasUnacceptedCommit: () => stateMessage != null,
+    flushPendingChanges,
     callWhenNotCommitting,
     addHistoricalAuthors: tellAceAboutHistoricalAuthors,
     setChannelState,

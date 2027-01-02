@@ -5,6 +5,7 @@ import {PadType} from "../../../node/types/PadType";
 const Pad = require('../../../node/db/Pad');
 import { strict as assert } from 'assert';
 import {MapArrayType} from "../../../node/types/MapType";
+const api = require('../../../node/db/API');
 const authorManager = require('../../../node/db/AuthorManager');
 const common = require('../common');
 const padManager = require('../../../node/db/PadManager');
@@ -31,8 +32,31 @@ describe(__filename, function () {
 
   afterEach(async function () {
     Object.assign(plugins.hooks, backups.hooks);
+    settings.defaultPadText = backups.defaultPadText;
     if (pad != null) await pad.remove();
     pad = null;
+  });
+
+  it('removes both pads from the group when they are deleted concurrently', async function () {
+    const {groupID} = await api.createGroup();
+    try {
+      const first = await api.createGroupPad(groupID, 'first');
+      const second = await api.createGroupPad(groupID, 'second');
+      const keep = await api.createGroupPad(groupID, 'keep');
+      await Promise.all([api.deletePad(first.padID), api.deletePad(second.padID)]);
+      assert.deepEqual(await api.listPads(groupID), {padIDs: [keep.padID]});
+    } finally {
+      await api.deleteGroup(groupID);
+    }
+  });
+
+  it('does not recreate a missing group when removing an orphaned pad', async function () {
+    const {groupID} = await api.createGroup();
+    await api.deleteGroup(groupID);
+    const orphan = await padManager.getPad(`${groupID}$orphan`);
+    await orphan.remove();
+    assert(!await padManager.doesPadExist(orphan.id));
+    await assert.rejects(api.listPads(groupID), {message: 'groupID does not exist'});
   });
 
   describe('cleanText', function () {
@@ -54,6 +78,15 @@ describe(__filename, function () {
         assert.equal(Pad.cleanText(input), want);
       });
     }
+
+    it('a new pad gets the same text as with setText', async function () {
+      const text = 'one\r\ntwo\rthree\tfour\n\nfive';
+      pad = await padManager.getPad(padId, text);
+      const created = pad!.text();
+      await pad!.setText(text);
+      assert.equal(created, 'one\ntwo\nthree        four\n\nfive\n');
+      assert.equal(pad!.text(), created);
+    });
   });
 
   describe('non-breaking space preservation (issue #3037)', function () {
@@ -200,7 +233,9 @@ describe(__filename, function () {
       // getPad(padId, null, session.author). The default welcome text is not
       // written by that user, so its insert op must not carry their author
       // attribute (which would colour it in the creator's colour). The system
-      // author owns the text instead.
+      // author owns the text instead. Set the default text explicitly: an
+      // instance configured with an empty defaultPadText has no default content.
+      settings.defaultPadText = 'Welcome to Etherpad!\n';
       const creator = await authorManager.getAuthorId(`t.${padId}`);
       pad = await padManager.getPad(padId, null, creator);
       const applied = authorsAppliedToText(pad);

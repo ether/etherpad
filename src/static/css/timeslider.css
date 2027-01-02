@@ -147,7 +147,10 @@ body.embedded-history-frame.iframe-mode #settings {
   padding-bottom: 30px;
 }
 
-#outerdocbody > #innerdocbody {
+/* .timeslider so this wins over skins that style the live editor's
+ * #outerdocbody > #innerdocbody (colibris layout.css); the 15px matches the
+ * padding the live editor has inside its iframe. */
+.timeslider #outerdocbody > #innerdocbody {
   flex: 1 1 auto;
   min-width: 0;
   padding-right: calc(var(--editor-horizontal-padding, 0px) + 15px);

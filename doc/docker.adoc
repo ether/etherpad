@@ -68,9 +68,10 @@ DOCX export, PDF export, and DOCX import work out of the box — Etherpad
 ships pure-JS in-process converters and needs no extra dependencies for
 those three formats.
 
-DOC/ODT/RTF export and PDF import still require LibreOffice. To enable
-them, install LibreOffice via the `INSTALL_SOFFICE` build variable (any
-value), and either set the `soffice` property in
+DOC/ODT export and DOC/ODT/RTF/PDF import still require LibreOffice
+(RTF is import-only: Etherpad does not export RTF). To enable them,
+install LibreOffice via the `INSTALL_SOFFICE` build variable (any value),
+and either set the `soffice` property in
 `<BASEDIR>/settings.json.docker` to `/usr/bin/soffice` or set the
 `SOFFICE` environment variable to `/usr/bin/soffice`.
 
@@ -417,6 +418,34 @@ For the editor container, you can also make it full width by adding `full-width-
 | maximum allowed file size when importing a pad, in bytes.
 | `52428800` (50 MB)
 
+| `IMPORT_MAX_UNCOMPRESSED_SIZE`
+| maximum total size of the uncompressed contents of an imported .docx (images included), in bytes. Matches `IMPORT_MAX_FILE_SIZE`, so a .docx whose images reach the upload size still imports; the whole King James Bible as a .docx holds about 8.3 MB.
+| `52428800` (50 MB)
+
+| `IMPORT_MAX_DOCUMENT_XML_SIZE`
+| maximum size of the uncompressed word/document.xml of an imported .docx, in bytes. The whole King James Bible as a .docx holds about 7.4 MB of document.xml.
+| `9437184` (9 MB)
+
+| `IMPORT_MAX_DOCX_TEXT_LENGTH`
+| maximum number of characters of text an imported .docx may produce, counted after conversion and before the pad content is built. The whole King James Bible as a .docx produces about 4.3 million characters.
+| `5500000`
+
+| `IMPORT_MAX_DOCX_XML_TAGS`
+| maximum number of XML element start tags an imported .docx may hold across all of its parts (closing tags are not counted). Bounds the memory used by the conversion, which grows with the element count. The whole King James Bible as a .docx holds about 246 thousand. Lower it on servers with a small heap.
+| `300000`
+
+| `IMPORT_MAX_DOCX_IMAGE_SIZE`
+| maximum number of bytes of images an imported .docx may read during one conversion. Every reference to an image reads it again and the images reach the pad content as data URIs, which are parsed on the main thread. A document holding some 30 MB of distinct images is refused with the default.
+| `10485760` (10 MB)
+
+| `IMPORT_MAX_DOCX_CONVERSION_TIME`
+| wall-clock time limit of one native .docx conversion, in milliseconds. The conversion runs in its own thread; when it has not finished in this much time that thread is stopped and the import is refused. The whole King James Bible as a .docx converts in well under 10 seconds.
+| `15000`
+
+| `IMPORT_MAX_DOCX_CONVERSION_MEMORY`
+| heap limit, in megabytes, of the thread that converts an imported .docx. A document whose expansion does not fit is refused instead of using memory that the rest of the server needs. The whole King James Bible as a .docx converts within 256 MB.
+| `512`
+
 | `IMPORT_EXPORT_MAX_REQ_PER_IP`
 | maximum number of import/export calls per IP.
 | `10`
@@ -424,6 +453,18 @@ For the editor container, you can also make it full width by adding `full-width-
 | `IMPORT_EXPORT_RATE_LIMIT_WINDOW`
 | the call rate for import/export requests will be estimated in this time window (in milliseconds)
 | `90000`
+
+| `LOGIN_FAILURE_RATE_LIMIT_WINDOW`
+| window in which failed logins are counted (in milliseconds). See the login failure rate limiting section of the configuration docs.
+| `900000` (15 minutes)
+
+| `LOGIN_FAILURE_MAX_PER_IP`
+| failed logins allowed per client IP per window. `0` turns the per-IP limit off.
+| `100`
+
+| `LOGIN_FAILURE_MAX_PER_ACCOUNT`
+| failed logins allowed per username per window, from any IP. Anyone who knows a username can use this to keep that account from logging in; `0` turns the limit off.
+| `50`
 
 | `COMMIT_RATE_LIMIT_DURATION`
 | duration of the rate limit window for commits by individual users/IPs (in seconds)                               | `1`
@@ -453,7 +494,7 @@ For the editor container, you can also make it full width by adding `full-width-
 | `21600` (6 hours)
 
 | `SOFFICE`
-| Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc, rtf). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc/rtf and pdf import remain unavailable.
+| Absolute path to the soffice (LibreOffice) executable. When configured, all advanced import/export formats use it (docx, pdf, odt, doc; rtf is import-only). Setting it to null falls back to in-process pure-JS converters: docx and pdf export, plus docx import, still work; odt/doc export and odt/doc/rtf/pdf import remain unavailable.
 | `null`
 
 | `ALLOW_UNKNOWN_FILE_ENDS`
@@ -495,6 +536,10 @@ For the editor container, you can also make it full width by adding `full-width-
 | `SOCKETIO_MAX_HTTP_BUFFER_SIZE`
 | The maximum size (in bytes) of a single message accepted via Socket.IO. If a client sends a larger message, its connection gets closed to prevent DoS (memory exhaustion) attacks.
 | `50000`
+
+| `SOCKETIO_ALLOWED_ORIGINS`
+| Comma-separated extra origins (`scheme://host[:port]`) allowed to open the admin socket.io namespaces. The admin UI on Etherpad's own origin always works, also behind a proxy that rewrites Host; set this only to let a page on a different origin use the admin namespaces.
+| `""` (none)
 
 | `LOAD_TEST`
 | Allow Load Testing tools to hit the Etherpad Instance. WARNING: this will disable security on the instance.

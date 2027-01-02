@@ -3,6 +3,7 @@
 const assert = require('assert').strict;
 const common = require('../common');
 const exportEtherpad = require('../../../node/utils/ExportEtherpad');
+const importEtherpad = require('../../../node/utils/ImportEtherpad');
 const padManager = require('../../../node/db/PadManager');
 const plugins = require('../../../static/js/pluginfw/plugin_defs');
 import readOnlyManager from '../../../node/db/ReadOnlyManager';
@@ -103,6 +104,88 @@ describe(__filename, function () {
       // The serialized pad must also reflect the bounded head so that
       // re-importing reconstructs the pad at the requested rev.
       assert.equal(data[`pad:${padId}`].head, bound);
+    });
+
+    it('limits exported saved revisions to revNum so the file can be imported', async function () {
+      const pad = await padManager.getPad(padId);
+      await addRevs(pad, 4);
+      for (const rev of [1, 2, 3]) await pad.addSavedRevision(rev, 'a.saver');
+      const data = await exportEtherpad.getPadRaw(padId, null, 2);
+      const importPadId = common.randomString();
+      await importEtherpad.setPadRaw(importPadId, JSON.stringify(data));
+      const importedPad = await padManager.getPad(importPadId);
+      assert.equal(importedPad.head, 2);
+      assert.deepEqual(importedPad.getSavedRevisionsList(), [1, 2]);
+      // The exported pad itself keeps all of them.
+      assert.deepEqual(pad.getSavedRevisionsList(), [1, 2, 3]);
+    });
+
+    it('limits exported chat to messages posted by revNum', async function () {
+      const pad = await padManager.getPad(padId);
+      await addRevs(pad, 3);
+      const bound = pad.head;
+      const boundTime = await pad.getRevisionDate(bound);
+      await pad.appendChatMessage('before', 'a.before', boundTime - 1);
+      await pad.appendChatMessage('at', 'a.at', boundTime);
+      await pad.appendChatMessage('after', 'a.after', boundTime + 1);
+      await addRevs(pad, 2);
+      const data = await exportEtherpad.getPadRaw(padId, null, bound);
+      const chatKeys =
+          Object.keys(data).filter((k) => k.startsWith(`pad:${padId}:chat:`)).sort();
+      assert.deepEqual(chatKeys, [`pad:${padId}:chat:0`, `pad:${padId}:chat:1`]);
+      assert.equal(data[`pad:${padId}`].chatHead, 1);
+      // An unbounded export still carries the whole chat history.
+      const full = await exportEtherpad.getPadRaw(padId, null);
+      assert(`pad:${padId}:chat:2` in full);
+    });
+
+    it('drops chat posted after the last edit when revNum is the head', async function () {
+      const pad = await padManager.getPad(padId);
+      await addRevs(pad, 2);
+      const headTime = await pad.getRevisionDate(pad.head);
+      await pad.appendChatMessage('at', 'a.at', headTime);
+      await pad.appendChatMessage('later', 'a.later', headTime + 1);
+      const data = await exportEtherpad.getPadRaw(padId, null, pad.head);
+      assert(`pad:${padId}:chat:0` in data);
+      assert(!(`pad:${padId}:chat:1` in data));
+      assert.equal(data[`pad:${padId}`].chatHead, 0);
+    });
+
+    it('keeps in-window chat that follows an out-of-order later timestamp', async function () {
+      const pad = await padManager.getPad(padId);
+      await addRevs(pad, 2);
+      const headTime = await pad.getRevisionDate(pad.head);
+      await pad.appendChatMessage('future', 'a.future', headTime + 1000);
+      await pad.appendChatMessage('past', 'a.past', headTime - 1000);
+      const data = await exportEtherpad.getPadRaw(padId, null, pad.head);
+      assert.equal(data[`pad:${padId}:chat:0`].text, 'past');
+      assert(!(`pad:${padId}:chat:1` in data));
+      assert.equal(data[`pad:${padId}`].chatHead, 0);
+    });
+
+    // A pad record written by hand (or left half-cleaned) can carry a
+    // savedRevisions value that is not an array, or one with null holes. The
+    // rev-bound export must not blow up on it: GET .../export/etherpad used to
+    // answer 200 and now would 500 if the filter dereferenced those entries.
+    it('does not throw when stored savedRevisions is corrupt', async function () {
+      const pad = await padManager.getPad(padId);
+      await addRevs(pad, 3);
+      const cases: Array<[any, any[]]> = [
+        [null, []],
+        [[null, {revNum: 1}], [{revNum: 1}]],
+        ['nope', []],
+      ];
+      for (const [broken, expected] of cases) {
+        // Write the corrupt value straight into storage and drop the cached
+        // Pad instance so getPad() re-reads (and thus re-loads) the record.
+        await pad.db.set(`pad:${padId}`, {...pad.toJSON(), savedRevisions: broken});
+        padManager.unloadPad(padId);
+        const data = await exportEtherpad.getPadRaw(padId, null, 2);
+        assert.equal(data[`pad:${padId}`].head, 2);
+        // The usable entries survive; the corrupt ones are skipped rather than
+        // taking the whole export down.
+        assert.deepEqual(data[`pad:${padId}`].savedRevisions, expected);
+      }
     });
 
     it('treats a revNum above head as equivalent to full history', async function () {

@@ -1,8 +1,9 @@
 // DB migration
 import {readFileSync} from 'node:fs'
-import {Database, DatabaseType} from "ueberdb2";
+import type {DatabaseType} from "ueberdb2";
 import path from "node:path";
 import settings from 'ep_etherpad-lite/node/utils/Settings';
+import {withDbSettingsDefaults} from 'ep_etherpad-lite/node/db/dbSettingsDefaults';
 
 
 // file1 = source, file2 = target
@@ -60,10 +61,18 @@ if ("filename" in settingsfile2.dbSettings) {
   console.log(settingsfile2.dbType + " location is "+ settingsfile2.dbSettings.filename)
 }
 
-const ueberdb1 = new Database(settingsfile.dbType as DatabaseType, settingsfile.dbSettings)
-const ueberdb2 = new Database(settingsfile2.dbType as DatabaseType, settingsfile2.dbSettings)
+const openDb = async ({dbType, dbSettings}: SettingsConfig) => {
+  // ueberdb2 is ESM-only; load it via dynamic import.
+  const {Database} = await import('ueberdb2')
+  return new Database(dbType as DatabaseType, withDbSettingsDefaults(dbType, dbSettings, console))
+}
+
+let ueberdb1: Awaited<ReturnType<typeof openDb>> | undefined
+let ueberdb2: Awaited<ReturnType<typeof openDb>> | undefined
 
 const handleSync = async ()=>{
+  ueberdb1 = await openDb(settingsfile)
+  ueberdb2 = await openDb(settingsfile2)
   await ueberdb1.init()
   await ueberdb2.init()
 
@@ -79,14 +88,14 @@ handleSync().then(async ()=>{
   // ueberdb2's keep-alive timer (added in 6.1.x). Without this the migrated
   // data may not be fully persisted and the process would hang forever
   // instead of exiting once the sync is done.
-  await ueberdb2.close()
-  await ueberdb1.close()
+  await ueberdb2?.close()
+  await ueberdb1?.close()
   console.log("Done syncing dbs")
   process.exit(0)
 }).catch(async e=>{
   console.log(`Error syncing db ${e}`)
-  await ueberdb2.close().catch(()=>{})
-  await ueberdb1.close().catch(()=>{})
+  await ueberdb2?.close().catch(()=>{})
+  await ueberdb1?.close().catch(()=>{})
   process.exit(1)
 })
 

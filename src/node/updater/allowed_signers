@@ -1,0 +1,17 @@
+# Allowed signers for Etherpad release tags (git gpg.ssh.allowedSignersFile).
+# One key per line: <principal> namespaces="git" <keytype> <base64key>
+# The base64key is the contents of the maintainer's "<key>.pub" file, without
+# its trailing comment. Lines starting with '#' are comments and ignored.
+#
+# Etherpad maintainers add the release signing public key(s) here. More than
+# one line is allowed, which makes key rotation possible; a line may also carry
+# valid-after="YYYYMMDD" or valid-before="YYYYMMDD" to limit its validity.
+#
+# This file is read from the CURRENTLY RUNNING install, so a new key must ship
+# in a release that is signed by an already-trusted key before any tag can be
+# signed with it. The very first keys are the exception: they are added in a
+# release dispatched with allow_signers_change=true. See doc/admin/updates.md.
+# Maintain two keys: the one the release workflow uses and an offline backup,
+# so a rotation can always move to a key that is already trusted here.
+release@etherpad.org namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXqEiOuYiHhp99ZMdvXflGQgikezmT+fkGzr6mLjBgG
+release@etherpad.org namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPK4ZuVgJhkI4njPiu5erKbNuXX0wRlm5PCiCh4/zow4

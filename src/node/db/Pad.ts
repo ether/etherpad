@@ -39,6 +39,10 @@ type PadViewSettings = {
   rtlIsTrue: boolean;
   padFontFamily: string;
   fadeInactiveAuthorColors: boolean;
+  // Pad-wide dark mode. Absent means the pad has no dark-mode opinion and
+  // each viewer gets their own browser/OS preference, exactly as before this
+  // option existed. Only real booleans are ever stored.
+  darkMode?: boolean;
 };
 
 type PadSettings = {
@@ -239,6 +243,7 @@ class Pad {
           !!rawView.fadeInactiveAuthorColors,
       },
     };
+    if (typeof rawView.darkMode === 'boolean') result.view.darkMode = rawView.darkMode;
     if (settings.enablePluginPadOptions) {
       let totalBytes = 0;
       for (const [k, v] of Object.entries(rawPadSettings)) {
@@ -290,12 +295,16 @@ class Pad {
   }
 
   setPadSettings(rawPadSettings: any) {
+    const rawView = {...(rawPadSettings?.view ?? {})};
+    // A non-boolean darkMode is ignored rather than allowed to wipe the value
+    // already stored for the pad.
+    if ('darkMode' in rawView && typeof rawView.darkMode !== 'boolean') delete rawView.darkMode;
     const nextPadSettings = {
       ...this.getPadSettings(),
       ...rawPadSettings,
       view: {
         ...this.getPadSettings().view,
-        ...(rawPadSettings?.view ?? {}),
+        ...rawView,
       },
     };
     this.padSettings = Pad.normalizePadSettings(nextPadSettings);
@@ -488,9 +497,9 @@ class Pad {
   }
 
   async getInternalRevisionAText(targetRev: number) {
-    const keyRev = this.getKeyRevisionNumber(targetRev);
     const headRev = this.getHeadRevisionNumber();
     if (targetRev > headRev) targetRev = headRev;
+    const keyRev = this.getKeyRevisionNumber(targetRev);
     const [keyAText, changesets] = await Promise.all([
       this._getKeyRevisionAText(keyRev),
       Promise.all(
@@ -523,7 +532,7 @@ class Pad {
   getValidRevisionRange(startRev: any, endRev:any) {
     startRev = parseInt(startRev, 10);
     const head = this.getHeadRevisionNumber();
-    endRev = endRev ? parseInt(endRev, 10) : head;
+    endRev = endRev || endRev === 0 ? parseInt(endRev, 10) : head;
 
     if (isNaN(startRev) || startRev < 0 || startRev > head) {
       startRev = null;
@@ -645,6 +654,9 @@ class Pad {
     const entry = await this.db.get(`pad:${this.id}:chat:${entryNum}`);
     if (entry == null) return null;
     const message = ChatMessage.fromObject(entry as ChatMessage);
+    // The stored text is returned verbatim: HTTP history and native pad exports read through this
+    // getter and write the result back on import, so nothing here may rewrite saved data. Bounds are
+    // applied where a record is prepared for a client (see handleGetChatMessages()).
     message.displayName = await authorManager.getAuthorName(message.authorId);
     return message;
   }
@@ -656,7 +668,7 @@ class Pad {
    *     (inclusive), in order. Note: `start` and `end` form a closed interval, not a half-open
    *     interval as is typical in code.
    */
-  async getChatMessages(start: string, end: number) {
+  async getChatMessages(start: number, end: number) {
     const entries =
         await Promise.all(Stream.range(start, end + 1).map(this.getChatMessage.bind(this)));
 
@@ -693,8 +705,9 @@ class Pad {
         const context = {pad: this, authorId, type: 'text', content: settings.defaultPadText};
         await hooks.aCallAll('padDefaultContent', context);
         if (context.type !== 'text') throw new Error(`unsupported content type: ${context.type}`);
-        text = exports.cleanText(context.content);
+        text = context.content;
       }
+      text = exports.cleanText(text);
       // The author *attribute* applied to the initial text — i.e. what colours
       // it in the editor — is the stable system author when the content is
       // auto-generated default text (#7885), or when non-empty text was
@@ -742,6 +755,11 @@ class Pad {
 
     // if it's a group pad, let's make sure the group exists.
     const destGroupID = await this.checkIfGroupExistAndReturnIt(destinationID);
+
+    // A pad can't replace itself: forcing would remove its records before they are copied.
+    if (destinationID === this.id) {
+      throw new CustomError('destinationID is the same as sourceID', 'apierror');
+    }
 
     // if force is true and already exists a Pad with the same id, remove that Pad
     await this.removePadIfForceIsTrueAndAlreadyExist(destinationID, force);
@@ -841,6 +859,11 @@ class Pad {
     // if it's a group pad, let's make sure the group exists.
     const destGroupID = await this.checkIfGroupExistAndReturnIt(destinationID);
 
+    // See copy(): forcing would remove this pad, with its chat and history, before it is copied.
+    if (destinationID === this.id) {
+      throw new CustomError('destinationID is the same as sourceID', 'apierror');
+    }
+
     // if force is true and already exists a Pad with the same id, remove that Pad
     await this.removePadIfForceIsTrueAndAlreadyExist(destinationID, force);
 
@@ -853,7 +876,13 @@ class Pad {
 
     // initialize the pad with a new line to avoid getting the defaultText
     const dstPad = await padManager.getPad(destinationID, '\n', authorId);
-    dstPad.pool = this.pool.clone();
+    // Revision 0, which getPad() has just written, refers to attributes by their
+    // number in dstPad's pool. So add the source's attributes to that pool rather
+    // than replacing it: in the source's pool the same number can be another
+    // attribute, and the system author, who writes revision 0 by default, can be
+    // missing. Then the copy fails check(), and its .etherpad export can't be
+    // imported.
+    this.pool.eachAttrib((k: string, v: string) => { dstPad.pool.putAttrib([k, v]); });
 
     const oldAText = this.atext;
 
@@ -868,11 +897,11 @@ class Pad {
     const assem = new SmartOpAssembler();
     for (const op of opsFromAText(oldAText)) {
       if (op.opcode === '+') {
-        const map = AttributeMap.fromString(op.attribs, dstPad.pool);
-        if (!map.get('author')) {
-          map.set('author', replayAuthorId);
-          op.attribs = map.toString();
-        }
+        // From the source's numbering to the copy's.
+        const map = new AttributeMap(dstPad.pool)
+            .update(AttributeMap.fromString(op.attribs, this.pool));
+        if (!map.get('author')) map.set('author', replayAuthorId);
+        op.attribs = map.toString();
       }
       assem.append(op);
     }
@@ -934,29 +963,23 @@ class Pad {
     // kick everyone from this pad
     padMessageHandler.kickSessionsFromPad(padID);
 
-    // delete all relations - the original code used async.parallel but
-    // none of the operations except getting the group depended on callbacks
-    // so the database operations here are just started and then left to
-    // run to completion
-
-    // is it a group pad? -> delete the entry of this pad in the group
-    if (padID.indexOf('$') >= 0) {
-      // it is a group pad
-      const groupID = padID.substring(0, padID.indexOf('$'));
-      const group = await db.get(`group:${groupID}`);
-
-      // remove the pad entry
-      delete group.pads[padID];
-
-      // set the new value
-      p.push(db.set(`group:${groupID}`, group));
+    const separator = padID.indexOf('$');
+    if (separator >= 0) {
+      const groupID = padID.slice(0, separator);
+      // setSub creates missing records, so skip orphaned pads. Updating just this
+      // entry keeps concurrent removals from overwriting each other.
+      if (await groupManager.doesGroupExist(groupID)) {
+        p.push(db.setSub(`group:${groupID}`, ['pads', padID], undefined));
+      }
     }
 
     // remove the readonly entries
-    p.push(readOnlyManager.getReadOnlyId(padID).then(async (readonlyID: string) => {
-      await db.remove(`readonly2pad:${readonlyID}`);
-    }));
-    p.push(db.remove(`pad2readonly:${padID}`));
+    p.push(readOnlyManager.removeReadOnlyId(padID));
+
+    // Drop any pad retention deletion record for this pad, so an explicit
+    // deletion doesn't leave one behind. (The key is written by
+    // src/node/utils/PadRetention.ts after the pad is removed.)
+    p.push(db.remove(`padRetentionDeleted:${padID}`));
 
     // delete all chat messages
     // @ts-ignore

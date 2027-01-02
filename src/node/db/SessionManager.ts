@@ -36,6 +36,10 @@ const authorManager = require('./AuthorManager');
  *     sessionCookie, and is bound to a group with the given ID, then this returns the author ID
  *     bound to the session. Otherwise, returns undefined.
  */
+// At most this many distinct session IDs per connection are looked up, so that one socket cannot
+// make every access re-check pay for a huge list.
+exports.maxSessionIDsPerConnection = 100;
+
 exports.findAuthorID = async (groupID:string, sessionCookie: string) => {
   if (!sessionCookie) return undefined;
   /*
@@ -61,7 +65,9 @@ exports.findAuthorID = async (groupID:string, sessionCookie: string) => {
    * Fixes #3819.
    * Also, see #3820.
    */
-  const sessionIDs = sessionCookie.replace(/^"|"$/g, '').split(',');
+  const sessionIDs = [...new Set(sessionCookie.replace(/^"|"$/g, '').split(','))]
+      .filter((id) => id !== '')
+      .slice(0, exports.maxSessionIDsPerConnection);
   const sessionInfoPromises = sessionIDs.map(async (id) =>
       (await getSessionInfoOrNull(id)) || undefined);
   const now = Math.floor(Date.now() / 1000);

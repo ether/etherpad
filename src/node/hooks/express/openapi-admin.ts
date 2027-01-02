@@ -48,6 +48,35 @@ export const generateAdminDefinition = (): any => ({
         },
       },
     },
+    '/admin-auth/socket-token': {
+      get: {
+        operationId: 'getAdminSocketToken',
+        summary: 'Get the token for the admin socket.io handshake',
+        description:
+          'Returns a token bound to the caller\'s admin session. The admin UI ' +
+          'passes it as `auth.adminSocketToken` when connecting to the /settings ' +
+          'and /pluginfw/installer socket.io namespaces.',
+        security: [
+          {sessionCookie: []},
+        ],
+        responses: {
+          '200': {
+            description: 'Caller is an authenticated admin.',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {token: {type: 'string'}},
+                  required: ['token'],
+                },
+              },
+            },
+          },
+          '401': {description: 'No authentication presented and no admin session exists.'},
+          '403': {description: 'Authenticated, but the user is not an admin.'},
+        },
+      },
+    },
     '/api/version-status': {
       get: {
         operationId: 'getVersionStatus',
@@ -189,7 +218,7 @@ export const expressPreSession = async (
   {app}: ArgsExpressType,
 ): Promise<void> => {
   // Behind a feature flag, default off. Etherpad policy
-  // (CONTRIBUTING.md, AGENTS.MD) requires new features to ship disabled by
+  // (CONTRIBUTING.md, AGENTS.md) requires new features to ship disabled by
   // default. The route is only useful for third-party tooling — codegen
   // imports generateAdminDefinition() in-process and does not depend on it.
   //

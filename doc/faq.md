@@ -58,7 +58,7 @@ repository to satisfy that dependency.
 
 ### From source
 
-Etherpad requires [Node.js](https://nodejs.org/) >= 24 and `pnpm`.
+Etherpad requires [Node.js](https://nodejs.org/) >= 24 (26 LTS recommended) and `pnpm`.
 
 ```bash
 git clone -b master https://github.com/ether/etherpad
@@ -84,20 +84,20 @@ Then open `http://localhost:9001`.
 Supported export types:
 
 - **Native (no extra dependencies):** `txt`, `html`, `etherpad`, `docx`, `pdf`.
-- **Via LibreOffice:** `odt`, `doc`, `rtf` — these require the `soffice` setting
-to point at a LibreOffice executable. See the office-format notes in the
-[Docker chapter](./docker.md).
+- **Via LibreOffice:** `odt`, `doc`. These require the `soffice` setting
+to point at a LibreOffice executable. See
+[How do I enable more import and export formats?](#how-do-i-enable-more-import-and-export-formats)
 
 ### Fonts in native PDF export
 
 Without LibreOffice, PDF export is rendered in-process and only the PDF
 standard fonts are guaranteed to be present. A `font-family` applied in the
 pad (for example by `ep_font_family`) is mapped onto the closest built-in
-family — Helvetica for sans-serif faces, Times for serif faces, Courier for
-monospace ones — so serif, sans and monospace text stay visually distinct
+family (Helvetica for sans-serif faces, Times for serif faces, Courier for
+monospace ones), so serif, sans and monospace text stay visually distinct
 even though the exact face is not embedded. A family that is not recognised
-leaves the text on whatever font it would otherwise use — the surrounding
-font, or monospace inside `<code>`/`<pre>` — rather than changing it.
+leaves the text on whatever font it would otherwise use (the surrounding
+font, or monospace inside `<code>`/`<pre>`) rather than changing it.
 
 To embed a real face, list the font files under `exportPdfFonts` in
 `settings.json`:
@@ -119,7 +119,7 @@ Keys are CSS family names; matching ignores case and treats `-`, `_` and
 spaces alike, so `Times New Roman` and `times-new-roman` are the same key. A
 bare string value is used for every variant. Relative paths resolve against
 the Etherpad root, and `fallback` chooses the built-in family (`helvetica`,
-`times` or `courier`) to use if a file is missing or unreadable — a bad font
+`times` or `courier`) to use if a file is missing or unreadable: a bad font
 path degrades the export, it never fails it. Etherpad ships no fonts for this
 setting; point it at fonts you are licensed to embed.
 
@@ -138,6 +138,10 @@ ETHERPAD_API_VERSION='...'  # see https://pad.example.com/api
 curl -s "${ETHERPAD_HOST}/api/${ETHERPAD_API_VERSION}/listAllPads?apikey=${ETHERPAD_API_KEY}" \
   | jq -r '.data.padIDs[]'
 ```
+
+An API key only works when `authenticationMethod` is set to `apikey` in
+`settings.json`. With the default, `sso`, send an OAuth token instead; see
+[Authentication](./api/http_api.md#authentication) in the HTTP API chapter.
 
 For an interactive list with management actions, install the `ep_adminpads2`
 plugin and browse to `/admin/pads`.
@@ -164,7 +168,7 @@ Use the HTTP API `deletePad` method:
 curl -s "${ETHERPAD_HOST}/api/${ETHERPAD_API_VERSION}/deletePad?apikey=${ETHERPAD_API_KEY}&padID=foo"
 ```
 
-The API also offers `copyPad`, `movePad`, `getRevisionsCount` and more — see the
+The API also offers `copyPad`, `movePad`, `getRevisionsCount` and more; see the
 [HTTP API chapter](./api/http_api.md).
 
 For a web UI, install the `ep_adminpads2` plugin and manage pads from
@@ -185,6 +189,28 @@ appropriate to your backend (for example `mysqldump` for MySQL/MariaDB,
 `pg_dump` for PostgreSQL, or a file copy of `var/*.db` for the file-based
 `dirty`/`rusty` engines while Etherpad is stopped). A regular, automated dump of
 the database is the canonical backup for a production instance.
+
+For example, with a database and user both called `etherpad`:
+
+```bash
+# MySQL / MariaDB: back up, then restore into an empty database
+mysqldump --single-transaction -u etherpad -p etherpad > etherpad.sql
+mysql -u etherpad -p etherpad < etherpad.sql
+
+# PostgreSQL: back up, then restore into an empty database
+pg_dump -Fc -U etherpad etherpad > etherpad.dump
+pg_restore -U etherpad -d etherpad etherpad.dump
+```
+
+Run the dump from cron or a systemd timer, keep several days of copies, and
+keep at least one copy off the server. Stop Etherpad before you restore.
+
+Besides the database, keep a copy of these files from the Etherpad folder:
+`settings.json` (and `credentials.json` if you use one), `APIKEY.txt`,
+`SESSIONKEY.txt` and `var/session-credential.key`. Without the key files a
+restored instance still has every pad, but API clients need the new key and
+everyone has to log in again. Note which plugins you installed, too
+(`pnpm run plugins ls`), so you can install them again.
 
 ### Back up a single pad
 
@@ -216,6 +242,54 @@ If a pad is corrupt, use the CLI repair tools (`checkPad`, `repairPad`,
 `rebuildPad`) documented in the [CLI chapter](./cli.md). Always back up the database before
 running write operations.
 
+## How do I enable more import and export formats?
+
+Without any extra software Etherpad imports `.txt`, `.html`, `.etherpad` and
+`.docx` files, and exports plain text, HTML, Etherpad, Word (`.docx`) and PDF.
+
+To import `.pdf`, `.odt`, `.doc` and `.rtf` files, and to export `.odt` and
+`.doc`, install [LibreOffice](https://www.libreoffice.org/) on the server and
+tell Etherpad where its `soffice` program is:
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install libreoffice
+# Fedora / RHEL
+sudo dnf install libreoffice
+
+which soffice   # for example /usr/bin/soffice
+```
+
+On macOS with Homebrew (`brew install --cask libreoffice`) the program is
+`/Applications/LibreOffice.app/Contents/MacOS/soffice`.
+
+Then set the path in `settings.json` and restart Etherpad:
+
+```json
+"soffice": "/usr/bin/soffice"
+```
+
+Once `soffice` is set, LibreOffice also handles the `.docx` and `.pdf`
+conversions that otherwise run inside Etherpad. If the path is wrong, Etherpad
+logs an error at startup and carries on without LibreOffice. For the Docker
+image, see the office-format notes in the [Docker chapter](./docker.md).
+
+## How do I stop people from creating new pads?
+
+Set `editOnly` to `true` in `settings.json`. People can still open and edit
+pads that exist, but a pad that does not exist yet can only be created through
+the [HTTP API](./api/http_api.md), for example with `createPad`.
+
+If people log in with Etherpad's own accounts (`requireAuthentication` and the
+`users` list in `settings.json`), you can decide per account instead: an
+account with `"canCreate": false` can edit but not create pads, and one with
+`"readOnly": true` can only read. See [Accounts in `users`](./configuration.md#accounts-in-users).
+
+To go further and let people into pads only through your own application, set
+`requireSession` to `true`. Then only group pads can be opened, and only by
+someone with a session that your application created through the API
+(`createSession`).
+
 ## How do I limit history or prune revisions?
 
 Etherpad keeps the full revision history of every pad, so the database grows
@@ -237,6 +311,13 @@ pnpm run --filter bin compactStalePads --older-than 90 --keep 50
 ```
 
 These tools require `cleanup.enabled = true` in `settings.json` and are
-**destructive** — history is collapsed or trimmed. Export anything you can't
+**destructive**: history is collapsed or trimmed. Export anything you can't
 afford to lose via the pad's `/export/etherpad` route first. The same primitive
 is available over the wire as the `compactPad` HTTP API method. See the [CLI chapter](./cli.md) for full details.
+
+## How do I delete pads nobody uses any more?
+
+Turn on `padRetention` in `settings.json`. It deletes pads that nobody has
+edited for `deleteAfterDays` days, and warns people who open a pad that is
+about to go. It starts in dry-run mode, which only logs what it would
+delete. See [Pad retention](./privacy.md#pad-retention-optional).

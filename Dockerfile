@@ -148,7 +148,7 @@ WORKDIR "${EP_DIR}"
 COPY --chown=etherpad:etherpad ${SETTINGS} ./settings.json
 COPY --chown=etherpad:etherpad ./var ./var
 COPY --chown=etherpad:etherpad ./bin ./bin
-COPY --chown=etherpad:etherpad ./pnpm-workspace.yaml ./package.json ./
+COPY --chown=etherpad:etherpad ./pnpm-workspace.yaml ./pnpm-lock.yaml ./package.json ./
 
 
 
@@ -203,13 +203,12 @@ ARG ETHERPAD_GITHUB_PLUGINS=
 ENV NODE_ENV=production
 ENV ETHERPAD_PRODUCTION=true
 
-# The full pnpm-workspace.yaml references admin, doc, ui which are not
-# needed at runtime. Overwrite it with a production-only version so
-# pnpm install doesn't warn about missing workspace directories.
-# Preserve the build-script policy from the source workspace file so
-# pnpm doesn't error out with ERR_PNPM_IGNORED_BUILDS for transitive
-# postinstalls (e.g. @scarf/scarf via swagger-ui-dist).
-RUN printf 'packages:\n  - src\n  - bin\nonlyBuiltDependencies:\n  - esbuild\nignoredBuiltDependencies:\n  - "@scarf/scarf"\nstrictDepBuilds: false\n' > pnpm-workspace.yaml
+# Keep the full pnpm-workspace.yaml (including the security `overrides` block)
+# and install strictly from pnpm-lock.yaml. Do NOT rewrite the workspace file
+# here: a reduced copy drops the overrides, and without the lockfile pnpm
+# re-resolves everything, which brought tar 6.2.1 into the image despite the
+# `tar >= 7.5.16` pin. Workspace globs that match no directory (admin, doc,
+# ui) are ignored by pnpm, and the extra importers in the lockfile are skipped.
 
 COPY --chown=etherpad:etherpad ./src ./src
 COPY --chown=etherpad:etherpad --from=adminbuild /opt/etherpad-lite/src/templates/admin ./src/templates/admin
@@ -225,7 +224,7 @@ COPY --chown=etherpad:etherpad ./local_plugin[s] ./local_plugins/
 
 RUN bash -c ./bin/installLocalPlugins.sh
 
-RUN bin/installDeps.sh && \
+RUN pnpm_config_frozen_lockfile=true bin/installDeps.sh && \
   if [ ! -z "${ETHERPAD_PLUGINS}" ] || [ ! -z "${ETHERPAD_GITHUB_PLUGINS}" ]; then \
       pnpm run plugins i ${ETHERPAD_PLUGINS} ${ETHERPAD_GITHUB_PLUGINS:+--github ${ETHERPAD_GITHUB_PLUGINS}}; \
   fi && \
