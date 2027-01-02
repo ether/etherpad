@@ -134,9 +134,13 @@ describe('applyUpdate (extracted pipeline)', () => {
 
   it.each([
     ['the admin cancelled', {status: 'idle'}],
-    ['another release took over', {
-      status: 'scheduled', targetTag: 'v2.0.2',
+    ['this release was scheduled again', {
+      status: 'scheduled', targetTag: 'v2.0.1',
       scheduledFor: '2026-05-11T13:00:00.000Z', startedAt: '2026-05-11T12:00:00.000Z',
+    }],
+    ['another release took over', {
+      status: 'draining', targetTag: 'v2.0.2',
+      drainEndsAt: '2026-05-11T12:01:00.000Z', startedAt: '2026-05-11T12:00:00.000Z',
     }],
   ] as const)('does not update when %s while the drain went on', async (_why, execution) => {
     const {deps, loadState} = baseDeps();

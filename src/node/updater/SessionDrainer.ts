@@ -11,7 +11,8 @@ let acceptingConnections = true;
 
 export const isAcceptingConnections = (): boolean => acceptingConnections;
 
-// The drain that is running. The update lock allows one at a time.
+// The latest drain. The update lock allows one at a time, and cancelling one
+// that is over does nothing.
 let activeDrainer: Drainer | null = null;
 
 /** Cancel the running drain, whether the Apply button or the scheduler started it. */
@@ -81,7 +82,6 @@ export const createDrainer = ({drainSeconds, broadcast}: DrainerOpts): Drainer =
         // want join handshakes to recover rather than stay wedged.
         // The lock + state.execution.status guarantee no fresh apply can race.
         acceptingConnections = true;
-        activeDrainer = null;
         resolveDone?.({outcome: 'completed'});
         resolveDone = null;
       }, ms));
@@ -94,7 +94,6 @@ export const createDrainer = ({drainSeconds, broadcast}: DrainerOpts): Drainer =
     for (const t of timers) clearTimeout(t);
     timers.length = 0;
     acceptingConnections = true;
-    if (activeDrainer === drainer) activeDrainer = null;
     resolveDone?.({outcome: 'cancelled'});
     resolveDone = null;
   };

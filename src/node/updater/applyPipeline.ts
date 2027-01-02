@@ -132,7 +132,7 @@ export const applyUpdate = async (
       return {outcome: 'cancelled'};
     }
 
-    // The last point at which a cancel counts: the executor changes the checkout.
+    // Look once more before the executor changes the checkout.
     const fresh = await deps.loadState();
     if (fresh.execution.status !== 'draining' || fresh.execution.targetTag !== targetTag) {
       deps.appendLog(
