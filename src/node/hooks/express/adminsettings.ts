@@ -461,19 +461,27 @@ exports.socketio = (hookName: string, {io}: any) => {
      padName: string,
    }
 
-   socket.on('createPad', async ({padName}: PadCreationOptions)=>{
-    const padExists = await padManager.doesPadExists(padName);
-    if (padExists) {
-     socket.emit('results:createPad', {
-      error: 'Pad already exists',
-     });
-     return;
-    }
-    padManager.getPad(padName);
+   socket.on('createPad', async (data: PadCreationOptions)=>{
+    try {
+     const {padName} = data;
+     const padExists = await padManager.doesPadExists(padName);
+     if (padExists) {
+      socket.emit('results:createPad', {
+       error: 'Pad already exists',
+      });
+      return;
+     }
+     // Rejects an invalid name. Unhandled, that would shut the server down.
+     await padManager.getPad(padName);
      socket.emit('results:createPad', {
       success: `Pad created ${padName}`,
      });
-     return;
+    } catch (err: any) {
+     logger.warn(`createPad failed for ${JSON.stringify(data)}: ${safeErr(err)}`);
+     socket.emit('results:createPad', {
+      error: String(err.message || err),
+     });
+    }
    })
 
     socket.on('cleanupPadRevisions', async (padId: string) => {
