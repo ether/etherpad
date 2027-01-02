@@ -111,6 +111,16 @@ const testImports:MapArrayType<any> = {
     wantHTML: '<!DOCTYPE HTML><html><body>&nbsp; word1&nbsp; word2&nbsp; word3<br><br></body></html>',
     wantText: '  word1  word2  word3\n\n',
   },
+  'headings and quotes': {
+    input: '<html><body><h1>Title</h1><h2>Section</h2>text<blockquote>quote</blockquote>more</body></html>',
+    wantHTML: '<!DOCTYPE HTML><html><body>Title<br>Section<br>text<br>quote<br>more<br><br></body></html>',
+    wantText: 'Title\nSection\ntext\nquote\nmore\n\n',
+  },
+  'table': {
+    input: '<html><body>before<table><tr><th>a</th><th>b</th></tr><tr><td>c</td><td>d</td></tr></table>after</body></html>',
+    wantHTML: '<!DOCTYPE HTML><html><body>before<br>a b<br>c d<br>after<br><br></body></html>',
+    wantText: 'before\na b\nc d\nafter\n\n',
+  },
   'spacesAfterNewline': {
     description: 'Collapse spaces that follow a newline',
     input: '<!doctype html><html><body>something<br>             something<br></body></html>',
